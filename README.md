@@ -1,0 +1,686 @@
+# Storybook Manor — 3D Second Brain
+
+An explorable, multi-floor procedural 3D storybook manor knowledge base built with **Next.js 15**, **React 19**, **Three.js**, **Drizzle ORM + libSQL/SQLite**, and **Gemini (`@google/genai`)**. Each room pairs a customizable 3D interior with a dedicated knowledge vault (notes, resources, tasks) and sub-agent persona, guided by a customizable voxel fairy supervisor and an interactive **LangGraph `StateGraph`** studio.
+
+> **Engineering Review & Roadmap:** A full static audit with 16 prioritized findings (bugs, security, LangChain enhancements, 3D budgets, tests, and DX) lives in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md).
+
+---
+
+## Table of Contents
+
+- [Current Status](#current-status)
+- [Features](#features)
+- [Architecture & Diagrams](#architecture--diagrams)
+  - [1. Component Diagram](#1-component-diagram)
+  - [2. Application & Orchestration Workflow](#2-application--orchestration-workflow)
+  - [3. Proposed LangGraph StateGraph](#3-proposed-langgraph-stategraph)
+  - [4. Feature Mindmap](#4-feature-mindmap)
+  - [5. Use Case Diagram](#5-use-case-diagram)
+- [Tech Stack](#tech-stack)
+- [Getting Started](#getting-started)
+- [Controls & Shortcuts](#controls--shortcuts)
+- [API Reference](#api-reference)
+- [Database Schema](#database-schema)
+- [Project Structure](#project-structure)
+- [Known Limitations](#known-limitations)
+
+---
+
+## Current Status
+
+This repository is an active early-stage prototype. The table below distinguishes what works end-to-end today from what is currently simulated or session-only:
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Procedural 3D manor, floor cutaways, themes & furniture | **Implemented** | Built with Three.js (`lib/three/*`), 5 themes, 16-item catalog, software-WebGL pacing |
+| Voxel fairy avatar customization & `.glb` export | **Implemented** | `GLTFExporter` exports binary `.glb` directly from the live rig |
+| Custom `.glb` fairy upload | **Session-only** | Binary `ArrayBuffer` stays in browser memory; filename saves to SQLite |
+| Room knowledge vaults (notes, resources, tasks, prompts) | **Implemented** | Persisted to SQLite/libSQL via debounced `PUT /api/manor` |
+| Visual `StateGraph` canvas & TS / Python / JSON export | **Implemented** | Drag nodes, connect conditional edges, auto-layout, import/export |
+| LangGraph / DeepAgent runtime execution | **Simulated** | `/api/agent` currently runs a single `@google/genai` JSON call (`gemini-4-hydrogen`) rather than `@langchain/langgraph` |
+| VFS Vault mounts & node `tools[]` | **Metadata only** | Stored as room notes and node tool labels; not yet bound to executable tools |
+| Human-in-the-Loop (HITL) intake & approval UI | **Stateless prototype** | Works in-session; not yet backed by a LangGraph checkpointer or persisted in SQLite |
+
+---
+
+## Features
+
+### Default Manor Rooms
+| Room | ID | Floor | Default Sub-Agent | Purpose |
+| --- | --- | :---: | --- | --- |
+| **Library Hall** | `library` | 1 | Research Librarian | Timeless references, reading summaries, research notes |
+| **Cozy Parlor** | `parlor` | 1 | Daily Planner | Daily priorities, weekly reviews, routines, focus blocks |
+| **VFS Vault** | `turret` | 1 | VFS Curator | Staged links, snippets, virtual filesystem path map (`/library/`, `/parlor/`, `/vfs/`, `/atelier/`, `/basement/`) |
+| **Atelier Studio** | `atelier` | 2 | DeepAgent Orchestrator | Sprint goals, workflow blueprints, cross-room synthesis |
+| **Sky Observatory** *(optional)* | `observatory` | 3 | Strategy Seer | Long-horizon 90-day outcomes and roadmaps (toggleable in Customizer) |
+| **Garden Annex N** *(custom)* | `annex-*` | 1 | Annex Agent N | User-created annex rooms that can be added or removed |
+
+### Core Capabilities
+- **3D Diorama Viewport (`ManorViewport`):** Procedural hillside, instanced bell-cast clay shingles, arched windows, climbing ivy, wildflowers, animated chimney smoke, `RoomEnvironment` PBR reflections, 3 lighting moods (`daylight`, `sunset`, `twilight`), floor cutaway switcher (`All`, `F1`, `F2`, `F3`), camera presets, and automatic software-WebGL detection with `fenceSync` pacing.
+- **5 Storybook Color Themes (`lib/themes.ts`):** `Rosewater Cottage`, `Matcha Botanical`, `Amber Autumn`, `Twilight Enchanted` (dark), and `Mistfjord Porcelain` — coordinating sky/fog, lighting, roof shingles, exterior plaster, shutters, room harmony, and dock/chat UI tokens.
+- **Manor & Furniture Customizer (`CustomizeDrawer`):** Rename rooms, choose from 5 procedural floor textures (`oak`, `birch`, `terracotta`, `moss_stone`, `slate`), swap wall/trim/rug/roof swatches, adjust room lantern glow, add/remove custom annex rooms, toggle Floor 3, and place/move/rotate/scale/recolor/duplicate/delete from a **16-item catalog** (`bookshelf`, `scroll_rack`, `easel`, `worktable`, `round_table`, `sofa`, `chair`, `stool`, `tea_table`, `chest`, `lantern`, `floor_lamp`, `mushroom_lamp`, `plant_pot`, `crystal_orb`, `globe`; 25 items placed by default across the manor including 2 in the Observatory).
+- **Voxel Fairy Avatar & GLB Pipeline (`FairyDrawer`, `fairy-avatar.ts`):** Customize name, persona, hair (`buns`, `bob`, `pixie`, `crown`), wings (`butterfly`, `moth`, `leaf`, `starlight`), wand (`star`, `acorn`, `crystal`, `quill`), voxel detail (`fine`, `chunky`), color swatches, scale (`0.65x–1.65x`), flutter speed (`0.4x–2.2x`), and orbiting sparkles. Expressive states (`normal`, `curious` with floating 3D `?` badge, `happy`, `thinking`) and interaction modes (`roam`, `chat`, `hitl`). Export to `.glb` or load a custom `.glb` with optional nearest-neighbor/flat-shading pixelization.
+- **Knowledge Vault (`KnowledgeDrawer`):** Per-room markdown notes (search, tags, pin/unpin, inline edit), typed resources (`link`, `doc`, `book`, `snippet`), prioritized tasks (`high`, `medium`, `low`, due date, completion toggle), and editable sub-agent name/role/system prompt.
+- **Supervisor Intake & HITL Chat (`FairyChatBox`):** Click the 3D fairy to bring her beside the camera. Supports `intake`, `workflow`, `chat`, and `hitl_reply` modes, expandable workflow step traces, clickable visited-room chips, one-click add-task / save-note buttons, and interactive HITL approval cards (requirements list, selectable decision options, optional guidance input, approve/skip).
+- **LangGraph `StateGraph` Studio (`WorkflowDrawer`, `langgraph-export.ts`):** Expandable split-pane node canvas supporting 7 node types (`start`, `router`, `subagent`, `tool`, `review`, `synthesizer`, `end`), drag positioning, conditional edge creation, auto-layout, node inspector, JSON import, and live code export (copy or download) to **TypeScript (`@langchain/langgraph`)**, **Python (`langgraph`)**, and **JSON Schema (`langgraph.stategraph/v1`)**.
+- **SQLite / libSQL Persistence (`lib/db/`):** Local SQLite (`file:./data/manor.db`) or remote libSQL/Turso via `@libsql/client` and Drizzle ORM, auto-seeded on first request with debounced 650ms client auto-save and one-click reset.
+
+---
+
+## Architecture & Diagrams
+
+### 1. Component Diagram
+
+High-level runtime architecture connecting the React client, procedural Three.js engine, Next.js App Router API routes, persistence layer, and external AI/storage services.
+
+```mermaid
+flowchart TB
+    subgraph Browser["Browser Client (Next.js App Router / React 19)"]
+        Page["app/page.tsx<br/>HomePage"]
+        App["components/ManorApp.tsx<br/>Root State, Auto-Save, Hotkeys, Agent Runner"]
+
+        subgraph Drawers["UI Overlays & Drawers"]
+            Dock["Bottom Control Dock &<br/>Theme / Floor / Mood Switcher"]
+            KD["KnowledgeDrawer.tsx<br/>Notes, Resources, Tasks, Sub-Agent"]
+            CD["CustomizeDrawer.tsx<br/>Themes, Rooms, 16-Item Catalog"]
+            FD["FairyDrawer.tsx<br/>Avatar Style & GLB Import/Export"]
+            WD["WorkflowDrawer.tsx<br/>StateGraph Canvas & Code Export"]
+            FC["FairyChatBox.tsx<br/>Supervisor Intake & HITL Cards"]
+            MD["MarkdownText.tsx<br/>Inline Markdown Renderer"]
+        end
+
+        subgraph ThreeEngine["3D Rendering Engine (Three.js)"]
+            VP["ManorViewport.tsx<br/>WebGLRenderer, OrbitControls, Raycaster, Loop"]
+            MB["lib/three/manor-builder.ts<br/>Manor Shell, Roofs, Rooms, Atmosphere"]
+            FN["lib/three/furniture.ts<br/>16 Procedural Furniture Props"]
+            FA["lib/three/fairy-avatar.ts<br/>Voxel Rig, GLTFExporter, GLTFLoader"]
+            GH["lib/three/geometry-helpers.ts<br/>Bell-Cast Roof, Shingles, Terrain, Foliage"]
+            TX["lib/three/textures.ts<br/>10 Procedural CanvasTextures"]
+        end
+
+        subgraph SharedLib["Shared Client/Server Modules"]
+            Types["lib/types.ts"]
+            Defaults["lib/default-data.ts"]
+            Themes["lib/themes.ts"]
+            Exporter["lib/langgraph-export.ts<br/>TS / Python / JSON Codegen"]
+        end
+    end
+
+    subgraph Server["Next.js Server (Node.js Runtime)"]
+        ManorAPI["app/api/manor/route.ts<br/>GET / PUT / POST reset"]
+        AgentAPI["app/api/agent/route.ts<br/>POST Orchestration Endpoint"]
+        DB["lib/db/index.ts<br/>Init, Seed, Read, Transactional Write"]
+        Schema["lib/db/schema.ts<br/>8 Drizzle SQLite Tables"]
+    end
+
+    subgraph External["External & Local Storage"]
+        SQLite[("SQLite / libSQL / Turso<br/>file:./data/manor.db")]
+        Gemini["Google Gemini API<br/>@google/genai"]
+        LocalFS["User Local Filesystem<br/>.glb / .ts / .py / .json"]
+    end
+
+    Page --> App
+    App --> Dock
+    App --> KD
+    App --> CD
+    App --> FD
+    App --> WD
+    App --> FC
+    App --> VP
+    KD --> MD
+    WD --> MD
+    FC --> MD
+    WD --> Exporter
+    Exporter --> LocalFS
+    FD --> LocalFS
+
+    VP --> MB
+    VP --> FA
+    VP --> TX
+    MB --> FN
+    MB --> GH
+    FN --> GH
+    FA --> LocalFS
+
+    App --> Types
+    App --> Defaults
+    App --> Themes
+
+    App -->|"GET / PUT / POST JSON"| ManorAPI
+    App -->|"POST JSON"| AgentAPI
+    ManorAPI --> DB
+    DB --> Schema
+    DB --> Defaults
+    DB -->|"libSQL client"| SQLite
+    AgentAPI -->|"generateContent JSON schema"| Gemini
+
+    style Browser fill:#f6efe4,stroke:#b8a690,color:#2b221b
+    style Drawers fill:#efe5d6,stroke:#b8a690,color:#2b221b
+    style ThreeEngine fill:#e4ecdf,stroke:#6e8a64,color:#23301f
+    style SharedLib fill:#ece6f0,stroke:#8b789c,color:#2d2436
+    style Server fill:#e2eaf0,stroke:#5d7b94,color:#1f2e3b
+    style External fill:#f0e4df,stroke:#a3705c,color:#38231b
+```
+
+---
+
+### 2. Application & Orchestration Workflow
+
+End-to-end runtime sequence covering initial hydration, debounced persistence, clicking the 3D fairy, Human-in-the-Loop (HITL) clarification, and post-approval workflow execution (reflecting the **current** implementation).
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant VP as ManorViewport (3D)
+    participant App as ManorApp
+    participant ManorAPI as /api/manor
+    participant DB as SQLite / libSQL
+    participant AgentAPI as /api/agent
+    participant LLM as Gemini API
+
+    rect rgb(242, 236, 226)
+        Note over App,DB: 1. Initial Hydration & Auto-Save
+        App->>ManorAPI: GET /api/manor
+        ManorAPI->>DB: ensureManorDb() & read 8 tables (seed if empty)
+        DB-->>ManorAPI: ManorState (upgrade if version below 5)
+        ManorAPI-->>App: 200 OK (ManorState)
+        App->>VP: Render rooms, items, theme, fairy
+        Note over App,DB: Any later edit triggers 650ms debounced PUT /api/manor
+    end
+
+    rect rgb(232, 240, 228)
+        Note over User,LLM: 2. Supervisor Intake & HITL Pause
+        User->>VP: Click 3D pixel fairy (or submit in WorkflowDrawer)
+        VP->>App: onClickFairy() → mode: chat, expression: happy
+        User->>App: Submit goal (e.g. "Plan my week, ask me first")
+        App->>AgentAPI: POST /api/agent { goal, rooms, workflow, fairy, mode: intake }
+        AgentAPI->>LLM: generateContent() with full room context + JSON schema
+        LLM-->>AgentAPI: { needsHumanInput: true, hitlRequest, steps[0..0] }
+        AgentAPI-->>App: 200 OK (paused HITL response)
+        App->>VP: mode: hitl, expression: curious (fairy flies close with "?" badge)
+    end
+
+    rect rgb(228, 236, 244)
+        Note over User,DB: 3. HITL Resume & Action Capture
+        User->>App: Pick option + optional note → Approve & Continue
+        App->>AgentAPI: POST /api/agent { goal, mode: hitl_reply, hitlContext }
+        AgentAPI->>LLM: generateContent() with user choice (needsHumanInput: false)
+        LLM-->>AgentAPI: { finalResponse, steps[], suggestedTasks[], suggestedNote? }
+        AgentAPI-->>App: 200 OK (completed plan)
+        loop For each step in steps (900ms delay)
+            App->>VP: flyFairyToRoom(step.roomId) & highlight activeNodeId
+        end
+        User->>App: Click "+ Task" / "Save Note"
+        App->>ManorAPI: PUT /api/manor (debounced 650ms)
+        ManorAPI->>DB: Transaction: replace rows (keep last 80 chat messages)
+    end
+```
+
+---
+
+### 3. Proposed LangGraph `StateGraph`
+
+Target production orchestration graph replacing the current single-call mock in `app/api/agent/route.ts` (see findings **F-01**, **F-05**, and **F-06** in the review doc). Each sub-agent reads **only** its linked room via bounded tools, `review` uses true `interrupt()` / `Command({ resume })` checkpointing, and lifecycle events stream to the browser via SSE.
+
+```mermaid
+flowchart LR
+    START_NODE(("START"))
+    ROUTER["intake_router<br/>(temp 0.0 · structured output)<br/>Classify intent & check ambiguity"]
+    INTAKE_HITL{"hitl_clarify<br/>interrupt()"}
+
+    subgraph SubAgents["Room-Scoped Sub-Agents (parallel Send fan-out when route = all)"]
+        direction TB
+        LIB["librarian_node<br/>Room: library<br/>Tools: search_room_notes,<br/>read_resources"]
+        PAR["planner_node<br/>Room: parlor<br/>Tools: list_tasks,<br/>prioritize_matrix"]
+        VFS["vfs_curator_node<br/>Room: turret (VFS Vault)<br/>Tools: vfs_ls, vfs_read,<br/>vfs_tag_resource"]
+        OBS["strategy_seer_node<br/>Room: observatory (optional F3)<br/>Tools: read_goals,<br/>search_room_notes"]
+    end
+
+    SYNTH["synthesizer_node<br/>(temp 0.3 · Atelier Studio)<br/>Merge roomFindings → finalPlan,<br/>suggestedTasks, suggestedNote"]
+    REVIEW_HITL{"hitl_review<br/>interrupt()<br/>Approve plan / mutations"}
+    COMMIT["commit_mutations_node<br/>Optional tool execution<br/>(write approved tasks/notes/VFS)"]
+    END_NODE(("END"))
+
+    CP[("SQLite / libSQL<br/>Checkpointer<br/>thread_id + state snapshots")]
+    SSE[["SSE Event Stream<br/>node_start / node_end /<br/>interrupt / token / done"]]
+
+    START_NODE --> ROUTER
+    ROUTER -->|"ambiguous / ask first"| INTAKE_HITL
+    INTAKE_HITL -->|"Command resume"| ROUTER
+    INTAKE_HITL -.->|"dismissed"| END_NODE
+
+    ROUTER -->|"route: research / all"| LIB
+    ROUTER -->|"route: planning / all"| PAR
+    ROUTER -->|"route: harvest / all"| VFS
+    ROUTER -->|"route: strategy / all"| OBS
+
+    LIB --> SYNTH
+    PAR --> SYNTH
+    VFS --> SYNTH
+    OBS --> SYNTH
+
+    SYNTH -->|"has review node"| REVIEW_HITL
+    SYNTH -->|"no review node"| END_NODE
+    REVIEW_HITL -->|"approved"| COMMIT
+    REVIEW_HITL -->|"revise"| ROUTER
+    REVIEW_HITL -.->|"rejected / view only"| END_NODE
+    COMMIT --> END_NODE
+
+    INTAKE_HITL <--> CP
+    REVIEW_HITL <--> CP
+    ROUTER -.-> SSE
+    SubAgents -.-> SSE
+    SYNTH -.-> SSE
+
+    style START_NODE fill:#4d6b47,stroke:#2f442b,color:#ffffff
+    style END_NODE fill:#5c5248,stroke:#362f29,color:#ffffff
+    style ROUTER fill:#9c6f2d,stroke:#66471a,color:#ffffff
+    style INTAKE_HITL fill:#b07b28,stroke:#6e4b14,color:#ffffff
+    style REVIEW_HITL fill:#b07b28,stroke:#6e4b14,color:#ffffff
+    style SubAgents fill:#f2e8ee,stroke:#9e6f84,color:#3d2430
+    style LIB fill:#7d5368,stroke:#4f3240,color:#ffffff
+    style PAR fill:#7d5368,stroke:#4f3240,color:#ffffff
+    style VFS fill:#7d5368,stroke:#4f3240,color:#ffffff
+    style OBS fill:#7d5368,stroke:#4f3240,color:#ffffff
+    style SYNTH fill:#5b507a,stroke:#39314f,color:#ffffff
+    style COMMIT fill:#426b6e,stroke:#284345,color:#ffffff
+    style CP fill:#3d5a73,stroke:#26394a,color:#ffffff
+    style SSE fill:#eef3f7,stroke:#5d7b94,color:#1f2e3b
+```
+
+#### Proposed `ManorBrainState` (`Annotation.Root`)
+| Field | Type | Reducer | Notes |
+| --- | --- | --- | --- |
+| `messages` | `BaseMessage[]` | `messagesStateReducer` | Shared conversation & node history |
+| `threadId` | `string` | overwrite | Links SSE session and checkpointer |
+| `goal` | `string` | overwrite | Original user objective |
+| `activeRoomId` | `string \| null` | overwrite | Focused 3D room context |
+| `route` | `'research' \| 'planning' \| 'harvest' \| 'strategy' \| 'all'` | overwrite | Written by `intake_router` |
+| `roomFindings` | `Record<string, RoomFinding>` | shallow merge | Keyed by `nodeId`; safe for parallel `Send` fan-out |
+| `suggestedTasks` | `TaskDraft[]` | append (dedupe) | Cleared when `needsHumanInput` is true |
+| `suggestedNote` | `NoteDraft \| null` | overwrite | Optional synthesized note |
+| `hitlDecision` | `{ action, option?, note? } \| null` | overwrite | Populated via `Command({ resume })` |
+| `finalPlan` | `string` | overwrite | Markdown response returned to the UI |
+
+---
+
+### 4. Feature Mindmap
+
+Complete feature inventory across the repository.
+
+```mermaid
+mindmap
+  root((Storybook Manor))
+    3D Diorama Viewport
+      Procedural Architecture
+        Hillside & Sculpted Rocks
+        Bell-Cast Shingled Roofs
+        Arched Windows & Ivy Vines
+        Wildflowers & Chimney Smoke
+      Navigation & Views
+        OrbitControls Drag & Zoom
+        Camera Presets per Room
+        Floor Cutaways All F1 F2 F3
+        Cinema Mode Toggle H
+      Lighting & Performance
+        RoomEnvironment PBR
+        Daylight Sunset Twilight
+        Software WebGL Detection
+        WebGL Context Lost Fallback
+    Customization & Themes
+      5 Theme Presets
+        Rosewater Cottage
+        Matcha Botanical
+        Amber Autumn
+        Twilight Enchanted
+        Mistfjord Porcelain
+      Rooms & Exterior
+        Rename Rooms
+        5 Floor Materials
+        Wall Trim Rug Swatches
+        Roof & Accent Shingles
+        Lantern Glow Slider
+        Floor 3 Sky Observatory
+        Add or Delete Annex Rooms
+      16-Item Furniture Catalog
+        Knowledge: Bookshelf Scroll Rack Easel
+        Furniture: Tables Sofa Chair Stool Chest
+        Lighting: Lantern Floor Lamp Toadstool
+        Decor: Plant Crystal Orb Globe
+        Transform Recolor Move Room Duplicate
+    Voxel Fairy & GLB
+      Appearance
+        4 Hair Styles
+        4 Wing Styles
+        4 Wand Types
+        Fine or Chunky Voxels
+        Skin Hair Dress Wing Swatches
+      Motion & Expressions
+        Scale & Flutter Speed
+        Orbiting Pixel Sparkles
+        WASD Arrows Space E Shift Q
+        Normal Curious Happy Thinking
+      GLB Model Pipeline
+        Export Binary GLB
+        Upload Custom GLB
+        Pixelize Nearest Filter Toggle
+        Reset to Built-In Voxel Fairy
+    Knowledge Vaults
+      Markdown Notes
+        Create Edit Delete
+        Search & Tag Filtering
+        Pin to Top
+      Resources
+        Link Doc Book Snippet
+        URL or Shelf Reference
+        Summary for Sub-Agent
+      Tasks
+        High Medium Low Priority
+        Due Date Picker
+        Complete & Delete
+      Sub-Agent Config
+        Name & Role Summary
+        Custom System Prompt
+    Supervisor & HITL Chat
+      Fairy Click Intake
+      4 Modes: intake workflow chat hitl_reply
+      HITL Approval Cards
+        Requirements Checklist
+        Selectable Decision Options
+        Custom Guidance Input
+        Approve or Skip
+      Trace & Actions
+        Expandable Step Trace
+        Visited Room Jump Chips
+        One-Click Add Task & Save Note
+    LangGraph Studio
+      Visual Node Canvas
+        7 Node Types
+        Drag & Drop Positioning
+        Conditional Edge Wiring
+        Auto Layout
+        Expand or Shrink Drawer
+      Import & Export
+        Import Workflow JSON
+        Export TypeScript LangGraph.js
+        Export Python LangGraph
+        Export JSON Schema v1
+        Copy & Download
+    Persistence & API
+      SQLite or Remote libSQL Turso
+      Drizzle ORM 8 Tables
+      Auto-Seed & Version Upgrade
+      Debounced 650ms Auto-Save
+      Reset Manor to Defaults
+```
+
+---
+
+### 5. Use Case Diagram
+
+Actors, system boundary, and all supported use cases across the application (modeled in UML style with `<<include>>` and `<<extend>>` relationships).
+
+```mermaid
+flowchart LR
+    User(["Actor:<br/>Knowledge Worker /<br/>Manor Owner"])
+    Designer(["Actor:<br/>Workflow Designer"])
+    Gemini(["External:<br/>Google Gemini API"])
+    DB(["External:<br/>SQLite / libSQL DB"])
+    FS(["External:<br/>Local Filesystem"])
+
+    subgraph System["System Boundary: Storybook Manor (3D Second Brain)"]
+        direction TB
+        subgraph UC_Explore["3D Exploration & View"]
+            UC1(["Explore 3D Manor &<br/>Switch Floor Cutaways"])
+            UC2(["Fly Fairy Manually or<br/>Click Room to Focus"])
+            UC3(["Switch Theme &<br/>Lighting Mood"])
+            UC4(["Toggle Cinema Mode HUD"])
+        end
+
+        subgraph UC_Customize["Manor & Avatar Customization"]
+            UC5(["Customize Room Surfaces,<br/>Lighting & Roofs"])
+            UC6(["Toggle Floor 3 or<br/>Manage Annex Rooms"])
+            UC7(["Place, Transform, Recolor<br/>or Remove Furniture"])
+            UC8(["Customize Voxel Fairy<br/>Style & Persona"])
+            UC9(["Export or Upload<br/>Custom GLB Avatar"])
+        end
+
+        subgraph UC_PKM["Room Knowledge Management"]
+            UC10(["Create, Edit, Search &<br/>Pin Markdown Notes"])
+            UC11(["Manage Room Resources"])
+            UC12(["Manage Prioritized Tasks"])
+            UC13(["Configure Room<br/>Sub-Agent Prompt"])
+        end
+
+        subgraph UC_Agent["AI Orchestration & HITL"]
+            UC14(["Submit Goal via Fairy Chat<br/>or Workflow Bar"])
+            UC15(["Review & Approve/Skip<br/>HITL Request"])
+            UC16(["Inspect Executed Trace &<br/>Jump to Visited Rooms"])
+            UC17(["Accept Suggested Tasks<br/>or Save Suggested Note"])
+        end
+
+        subgraph UC_Graph["LangGraph Studio & Persistence"]
+            UC18(["Build & Edit StateGraph<br/>Nodes & Edges"])
+            UC19(["Import Workflow JSON"])
+            UC20(["Export StateGraph to<br/>TS / Python / JSON"])
+            UC21(["Hydrate, Auto-Save or<br/>Reset Manor State"])
+        end
+    end
+
+    User --> UC1
+    User --> UC2
+    User --> UC3
+    User --> UC4
+    User --> UC5
+    User --> UC6
+    User --> UC7
+    User --> UC8
+    User --> UC9
+    User --> UC10
+    User --> UC11
+    User --> UC12
+    User --> UC13
+    User --> UC14
+    User --> UC15
+    User --> UC16
+    User --> UC17
+    User --> UC21
+
+    Designer --> UC13
+    Designer --> UC18
+    Designer --> UC19
+    Designer --> UC20
+    Designer --> UC14
+
+    UC14 -.->|"«include»"| UC16
+    UC15 -.->|"«extend»"| UC14
+    UC17 -.->|"«extend»"| UC14
+    UC5 -.->|"«include»"| UC21
+    UC7 -.->|"«include»"| UC21
+    UC10 -.->|"«include»"| UC21
+    UC12 -.->|"«include»"| UC21
+    UC18 -.->|"«include»"| UC21
+
+    UC14 --> Gemini
+    UC15 --> Gemini
+    UC21 --> DB
+    UC9 --> FS
+    UC19 --> FS
+    UC20 --> FS
+
+    style User fill:#4d6b47,stroke:#2f442b,color:#ffffff
+    style Designer fill:#7d5368,stroke:#4f3240,color:#ffffff
+    style Gemini fill:#3d5a73,stroke:#26394a,color:#ffffff
+    style DB fill:#5c5248,stroke:#362f29,color:#ffffff
+    style FS fill:#5c5248,stroke:#362f29,color:#ffffff
+    style System fill:#faf4ea,stroke:#b8a690,color:#2b221b
+    style UC_Explore fill:#edf2e8,stroke:#8ea885,color:#23301f
+    style UC_Customize fill:#f5ece6,stroke:#c29d86,color:#38261c
+    style UC_PKM fill:#eef0f5,stroke:#8b9bb5,color:#1f2838
+    style UC_Agent fill:#fbf3e0,stroke:#cfa85d,color:#3d2d0f
+    style UC_Graph fill:#f0eaf5,stroke:#9c88b0,color:#2e2238
+```
+
+---
+
+## Tech Stack
+
+- **Framework:** Next.js 15 (`App Router`, `output: 'standalone'`), React 19, TypeScript 5.9 (`strict: true`)
+- **Styling:** Tailwind CSS v4 (`@tailwindcss/postcss`), `tw-animate-css`, Google Fonts (`Fraunces`, `Plus Jakarta Sans`, `JetBrains Mono`), `lucide-react`
+- **3D Rendering:** Three.js (`^0.187.0`) — `OrbitControls`, `RoomEnvironment`, `RoundedBoxGeometry`, `GLTFExporter`, `GLTFLoader`
+- **AI SDK:** `@google/genai` (`^3.9.0`)
+- **Database:** Drizzle ORM (`^1.0.0-rc.6`) + `@libsql/client` (`^0.18.0`) (local SQLite or remote libSQL/Turso)
+- **Package Manager:** `bun.lock` is checked in (Node.js 20+ with `npm` also works)
+
+---
+
+## Getting Started
+
+### Prerequisites
+- **Node.js 20+** (or **Bun 1.1+**)
+- A Google Gemini API key (`GEMINI_API_KEY`)
+
+### 1. Install dependencies
+```bash
+bun install
+# or
+npm install
+```
+
+### 2. Configure environment variables
+Copy `.env.example` to `.env.local` and set your key:
+```bash
+cp .env.example .env.local
+```
+
+| Variable | Required | Default | Description |
+| --- | :---: | --- | --- |
+| `GEMINI_API_KEY` | Yes (for AI) | — | Server-side API key used by `POST /api/agent` |
+| `DATABASE_URL` | No | `file:./data/manor.db` | Local SQLite file path (`file:...`) or remote libSQL/Turso URL |
+| `LIBSQL_AUTH_TOKEN` | No | — | Auth token for remote libSQL/Turso databases |
+| `APP_URL` | No | — | Public deployment URL (from hosting template; not currently read in app code) |
+
+> **Security notice:** API routes are currently unauthenticated. Run this prototype locally or behind an authenticating reverse proxy until auth and rate limiting are added (see `F-04` in the review).
+
+### 3. Run the development server
+```bash
+bun run dev
+# or
+npm run dev
+```
+Open [http://localhost:3000](http://localhost:3000). On the first request, `GET /api/manor` automatically creates `./data/manor.db`, runs the schema DDL, and seeds the default manor.
+
+### Available Scripts
+```bash
+npm run dev     # Start Next.js dev server
+npm run build   # Production build (note: next.config.ts currently sets eslint.ignoreDuringBuilds: true)
+npm run start   # Serve production build
+npm run lint    # Run ESLint across the repo
+```
+*(Note: `package.json` includes `"clean": "next clean"`, which is not a valid Next.js CLI subcommand; remove `.next` and `tsconfig.tsbuildinfo` directly until fixed.)*
+
+---
+
+## Controls & Shortcuts
+
+| Input | Action |
+| --- | --- |
+| **Left-drag** | Orbit 3D camera around the manor |
+| **Right-drag** | Pan camera |
+| **Scroll wheel / pinch** | Zoom in and out (distance `5.5–46`) |
+| **Click fairy** | Open supervisor intake & HITL chat (fairy flies close to camera) |
+| **Click furniture item** | Select item and open Customizer drawer (when no drawer is open) |
+| **Click room floor** | Fly fairy to room and open Knowledge drawer (when no drawer is open) |
+| **`W` / `A` / `S` / `D` or Arrow keys** | Fly fairy horizontally in world space |
+| **`Space` / `E`** | Fly fairy upward |
+| **`Left Shift` / `Q`** | Fly fairy downward |
+| **`H`** | Show / hide the bottom control dock (cinema mode) |
+
+---
+
+## API Reference
+
+| Method & Path | Request Body | Response | Description |
+| --- | --- | --- | --- |
+| `GET /api/manor` | — | `200` `ManorState` | Ensures tables exist, seeds defaults if empty, applies `version < 5` upgrades, returns full manor state |
+| `PUT /api/manor` | `ManorState` | `200` `{ ok, savedAt }` | Replaces all persisted manor tables inside one transaction (retains last 80 chat messages) |
+| `POST /api/manor` | `{ "action": "reset" }` | `200` `ManorState` | Overwrites database with `DEFAULT_MANOR_STATE` |
+| `POST /api/agent` | `{ goal, activeRoomId?, fairy, rooms, workflow, mode?, hitlContext? }` | `200` `{ needsHumanInput, hitlRequest?, finalResponse, steps, visitedRooms, suggestedTasks, suggestedNote? }` | Executes structured Gemini call against the provided workflow and rooms (`mode`: `intake`, `workflow`, `chat`, `hitl_reply`) |
+
+---
+
+## Database Schema
+
+Defined in `lib/db/schema.ts` and mirrored in `lib/db/index.ts` (SQLite / libSQL):
+
+| Table | Primary Key | Foreign Keys | Purpose |
+| --- | --- | --- | --- |
+| `manor_settings` | `id` (`'default'`) | — | Version, manor name, theme ID, exterior colors, `enable_floor_3`, serialized `fairy_json` |
+| `rooms` | `id` | — | Floor, bounds JSON, visual styling, lamp intensity, sub-agent metadata, `is_custom`, `hidden`, `sort_order` |
+| `room_items` | `id` | `room_id -> rooms.id` (`CASCADE`) | Placed 3D furniture type, label, local `x/y/z`, `rotation_y`, `scale`, colors, `linked_note_id` |
+| `knowledge_notes` | `id` | `room_id -> rooms.id` (`CASCADE`) | Title, markdown content, `tags_json`, `pinned`, `updated_at` |
+| `knowledge_resources` | `id` | `room_id -> rooms.id` (`CASCADE`) | Title, kind (`link`/`doc`/`snippet`/`book`), `url_or_ref`, summary |
+| `room_tasks` | `id` | `room_id -> rooms.id` (`CASCADE`) | Title, `completed`, `priority`, `due_date` |
+| `workflows` | `id` | — | Active `StateGraph` name, description, `state_fields_json`, `nodes_json`, `edges_json` |
+| `chat_messages` | `id` | — | Role, content, timestamp, serialized `steps`, `visited_rooms`, `suggested_tasks`, `suggested_note`, `sort_order` |
+
+---
+
+## Project Structure
+
+```text
+fairly-brain-manor/
+├── app/
+│   ├── api/
+│   │   ├── agent/route.ts          # POST /api/agent (Gemini orchestration endpoint)
+│   │   └── manor/route.ts          # GET / PUT / POST /api/manor (SQLite persistence)
+│   ├── globals.css                 # Tailwind v4 theme tokens & thin scrollbars
+│   ├── layout.tsx                  # Root layout, metadata, Google Fonts links
+│   └── page.tsx                    # Entry page rendering <ManorApp />
+├── components/
+│   ├── ManorApp.tsx                # Root state container, hydration/auto-save, dock, hotkeys
+│   ├── ManorViewport.tsx           # Three.js renderer lifecycle, raycasting, animation loop
+│   ├── KnowledgeDrawer.tsx         # Per-room notes, resources, tasks, sub-agent prompt
+│   ├── CustomizeDrawer.tsx         # Themes, room styling, Floor 3, 16-item furniture catalog
+│   ├── FairyDrawer.tsx             # Voxel fairy styling & GLB export/upload
+│   ├── FairyChatBox.tsx            # Supervisor intake & HITL approval popup
+│   ├── WorkflowDrawer.tsx          # Interactive StateGraph canvas & TS/Python/JSON export
+│   └── MarkdownText.tsx            # Lightweight inline markdown renderer
+├── docs/
+│   └── review/
+│       └── 20261215-2310-repository-review-v0.1.0.md
+├── hooks/
+│   └── use-mobile.ts               # Unused viewport breakpoint hook
+├── lib/
+│   ├── db/
+│   │   ├── index.ts                # libSQL client, DDL init, seed, read/write helpers
+│   │   └── schema.ts               # Drizzle ORM SQLite schema (8 tables)
+│   ├── three/
+│   │   ├── manor-builder.ts        # Procedural manor, roofs, rooms, garden, atmosphere
+│   │   ├── furniture.ts            # 16 procedural furniture prop builders
+│   │   ├── fairy-avatar.ts         # Voxel fairy rig, GLTFExporter, GLTFLoader
+│   │   ├── geometry-helpers.ts     # Bell-cast roof, shingles, terrain, rocks, foliage, arches
+│   │   └── textures.ts             # 10 seeded CanvasTextures + floor lookup
+│   ├── default-data.ts             # Catalog, default rooms, Observatory, items, fairy, workflow
+│   ├── langgraph-export.ts         # TypeScript, Python, and JSON StateGraph exporters
+│   ├── themes.ts                   # 5 Storybook theme presets (3D scene + UI tokens)
+│   ├── types.ts                    # Shared TypeScript domain contracts
+│   └── utils.ts                    # Unused cn() helper
+├── public/assets/aistudio/         # Reference PNGs (3.6 MB, currently unreferenced at runtime)
+├── .env.example                    # Environment variable template
+├── next.config.ts                  # Next.js configuration (standalone output)
+├── package.json                    # Scripts and dependencies
+└── tsconfig.json                   # TypeScript strict configuration
+```
+
+---
+
+## Known Limitations
+
+Key tracked issues documented in detail in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md):
+
+1. **No real LangGraph runtime yet (`F-01`, `F-06`):** `/api/agent` simulates graph execution in one Gemini call targeting hardcoded `gemini-4-hydrogen` (no `GEMINI_MODEL` env var, streaming, tool execution, or checkpointer).
+2. **Persistence & data-loss bugs (`F-02`, `F-03`, `F-10`):** Failed initial `GET /api/manor` can arm auto-save with defaults; `PUT /api/manor` omits `themeId`; `chat_messages` drops `hitl` and `isIntake`; toggling Floor 3 deletes Observatory contents; custom `.glb` binaries are not persisted across reloads.
+3. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
+4. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
+5. **Security & testing (`F-04`, `F-14`):** API routes lack auth, CSRF/Origin checks, rate limiting, and `zod` validation; no automated test suite or CI workflow exists yet.
