@@ -1,0 +1,6 @@
+{
+  "name": "Storybook Manor — 3D Second Brain",
+  "description": "Explorable multi-floor 3D storybook manor knowledge base with a customizable pixelized fairy avatar, room sub-agents, and an interactive LangGraph StateGraph studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

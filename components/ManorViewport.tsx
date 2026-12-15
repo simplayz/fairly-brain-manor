@@ -1,0 +1,828 @@
+'use client';
+
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  CameraPreset,
+  FairyExpression,
+  FloorViewMode,
+  LightingMood,
+  ManorState,
+} from '@/lib/types';
+import { getManorTheme } from '@/lib/themes';
+import {
+  buildVoxelFairyRig,
+  exportFairyToGlb,
+  FairyAvatarRig,
+  loadCustomFairyGlb,
+} from '@/lib/three/fairy-avatar';
+import { buildStorybookManor, ManorSceneHandles } from '@/lib/three/manor-builder';
+import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
+
+export interface ManorViewportHandle {
+  exportCurrentFairyGlb: () => Promise<ArrayBuffer>;
+  flyFairyToRoom: (roomId: string) => void;
+  focusCameraPreset: (preset: CameraPreset) => void;
+}
+
+export type FairyInteractionMode = 'roam' | 'chat' | 'hitl';
+
+interface ManorViewportProps {
+  state: ManorState;
+  activeRoomId: string | null;
+  selectedItemId: string | null;
+  floorView: FloorViewMode;
+  lightingMood: LightingMood;
+  cameraPreset: CameraPreset;
+  customGlbBuffer: ArrayBuffer | null;
+  fairyExpression: FairyExpression;
+  fairyInteractionMode: FairyInteractionMode;
+  onSelectRoom: (roomId: string) => void;
+  onSelectItem: (itemId: string | null, roomId?: string) => void;
+  onClickFairy: () => void;
+  onReady?: () => void;
+}
+
+const _camGoal = new THREE.Vector3();
+const _targetGoal = new THREE.Vector3();
+const _moveDir = new THREE.Vector3();
+const _fairyTarget = new THREE.Vector3(0.4, 2.25, 4.15);
+const _camForward = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const _closeTarget = new THREE.Vector3();
+
+const LIGHTING_CONFIGS: Record<
+  LightingMood,
+  {
+    bg: string;
+    fogDensity: number;
+    keyColor: string;
+    keyIntensity: number;
+    hemiSky: string;
+    hemiGround: string;
+    hemiIntensity: number;
+    rimColor: string;
+    rimIntensity: number;
+    winEmissive: number;
+    exposure: number;
+  }
+> = {
+  daylight: {
+    bg: '#f6efe4',
+    fogDensity: 0.011,
+    keyColor: '#fff2db',
+    keyIntensity: 2.35,
+    hemiSky: '#d9e6f0',
+    hemiGround: '#8d7a64',
+    hemiIntensity: 1.05,
+    rimColor: '#e4ecf5',
+    rimIntensity: 0.55,
+    winEmissive: 0.85,
+    exposure: 1.06,
+  },
+  sunset: {
+    bg: '#ebd2bd',
+    fogDensity: 0.013,
+    keyColor: '#ffc285',
+    keyIntensity: 2.55,
+    hemiSky: '#e8c4c0',
+    hemiGround: '#6b4f3d',
+    hemiIntensity: 0.85,
+    rimColor: '#d99e8f',
+    rimIntensity: 0.72,
+    winEmissive: 1.35,
+    exposure: 1.04,
+  },
+  twilight: {
+    bg: '#2c3140',
+    fogDensity: 0.016,
+    keyColor: '#9cb2d9',
+    keyIntensity: 1.15,
+    hemiSky: '#4e5d7a',
+    hemiGround: '#322b26',
+    hemiIntensity: 0.75,
+    rimColor: '#b99ec4',
+    rimIntensity: 0.65,
+    winEmissive: 1.95,
+    exposure: 1.02,
+  },
+};
+
+function getPresetPose(
+  preset: CameraPreset,
+  state: ManorState,
+  fairyPos: THREE.Vector3,
+): { pos: [number, number, number]; target: [number, number, number] } {
+  if (preset === 'fairy') {
+    return {
+      pos: [fairyPos.x + 2.4, fairyPos.y + 1.8, fairyPos.z + 4.4],
+      target: [fairyPos.x, fairyPos.y + 0.55, fairyPos.z],
+    };
+  }
+  const room = state.rooms.find((r) => r.id === preset);
+  if (room) {
+    const { cx, cy, cz } = room.bounds;
+    if (room.id === 'turret') {
+      return {
+        pos: [cx + 2.2, cy + 3.0, cz + 7.4],
+        target: [cx - 1.15, cy + 1.55, cz - 0.05],
+      };
+    }
+    if (room.id === 'parlor') {
+      return {
+        pos: [cx + 5.8, cy + 2.8, cz + 7.6],
+        target: [cx + 0.75, cy + 0.35, cz + 0.55],
+      };
+    }
+    return {
+      pos: [cx + 1.4, cy + 3.0, cz + 8.8],
+      target: [cx, cy + 1.45, cz],
+    };
+  }
+  return {
+    pos: [3.8, 13.8, 25.4],
+    target: [0.2, 4.95, 0.25],
+  };
+}
+
+export const ManorViewport = React.forwardRef<
+  ManorViewportHandle,
+  ManorViewportProps
+>(function ManorViewport(
+  {
+    state,
+    activeRoomId,
+    selectedItemId,
+    floorView,
+    lightingMood,
+    cameraPreset,
+    customGlbBuffer,
+    fairyExpression,
+    fairyInteractionMode,
+    onSelectRoom,
+    onSelectItem,
+    onClickFairy,
+    onReady,
+  },
+  ref,
+) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const [contextLost, setContextLost] = useState(false);
+
+  // Refs holding mutable scene state so React updates never tear down WebGL
+  const stateRef = useRef(state);
+  const onSelectRoomRef = useRef(onSelectRoom);
+  const onSelectItemRef = useRef(onSelectItem);
+  const onClickFairyRef = useRef(onClickFairy);
+  const activeRoomIdRef = useRef(activeRoomId);
+  const selectedItemIdRef = useRef(selectedItemId);
+  const floorViewRef = useRef(floorView);
+  const lightingMoodRef = useRef(lightingMood);
+  const fairyExpressionRef = useRef<FairyExpression>(fairyExpression);
+  const fairyModeRef = useRef<FairyInteractionMode>(fairyInteractionMode);
+  const fairyHoveredRef = useRef(false);
+
+  stateRef.current = state;
+  onSelectRoomRef.current = onSelectRoom;
+  onSelectItemRef.current = onSelectItem;
+  onClickFairyRef.current = onClickFairy;
+  activeRoomIdRef.current = activeRoomId;
+  selectedItemIdRef.current = selectedItemId;
+  floorViewRef.current = floorView;
+  lightingMoodRef.current = lightingMood;
+  fairyExpressionRef.current = fairyExpression;
+  fairyModeRef.current = fairyInteractionMode;
+
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const texturesRef = useRef<ManorTextureSet | null>(null);
+  const manorRef = useRef<ManorSceneHandles | null>(null);
+  const fairyRigRef = useRef<FairyAvatarRig | null>(null);
+  const fairyPosRef = useRef(new THREE.Vector3(-0.35, 2.25, 4.35));
+  const fairyTargetRef = useRef(_fairyTarget.clone());
+  const camTransitionRef = useRef(false);
+  const keysRef = useRef<Record<string, boolean>>({});
+  const lightsRef = useRef<{
+    key: THREE.DirectionalLight;
+    hemi: THREE.HemisphereLight;
+    rim: THREE.DirectionalLight;
+  } | null>(null);
+
+  const manorGeometryKey = JSON.stringify({
+    themeId: state.themeId,
+    roofColor: state.roofColor,
+    roofAccentColor: state.roofAccentColor,
+    exteriorWallColor: state.exteriorWallColor,
+    shutterColor: state.shutterColor,
+    enableFloor3: state.enableFloor3,
+    rooms: state.rooms.map((r) => ({
+      id: r.id,
+      floor: r.floor,
+      bounds: r.bounds,
+      wallColor: r.wallColor,
+      trimColor: r.trimColor,
+      rugColor: r.rugColor,
+      floorMaterial: r.floorMaterial,
+      lampIntensity: r.lampIntensity,
+      hidden: r.hidden,
+    })),
+    items: state.items,
+  });
+
+  const fairyKey = JSON.stringify({
+    skinColor: state.fairy.skinColor,
+    hairColor: state.fairy.hairColor,
+    hairStyle: state.fairy.hairStyle,
+    dressColor: state.fairy.dressColor,
+    accentColor: state.fairy.accentColor,
+    wingColor: state.fairy.wingColor,
+    wingStyle: state.fairy.wingStyle,
+    wandStyle: state.fairy.wandStyle,
+    scale: state.fairy.scale,
+    voxelDetail: state.fairy.voxelDetail,
+    pixelizeCustomGlb: state.fairy.pixelizeCustomGlb,
+    customGlbName: state.fairy.customGlbName,
+  });
+
+  // Expose imperative actions to parent page
+  useImperativeHandle(ref, () => ({
+    exportCurrentFairyGlb: async () => {
+      if (!fairyRigRef.current) {
+        throw new Error('Fairy avatar is still initializing.');
+      }
+      return exportFairyToGlb(fairyRigRef.current);
+    },
+    flyFairyToRoom: (roomId: string) => {
+      const room = stateRef.current.rooms.find((r) => r.id === roomId);
+      if (!room) return;
+      fairyTargetRef.current.set(
+        room.bounds.cx,
+        room.bounds.cy + 1.05,
+        room.bounds.cz + 0.85,
+      );
+    },
+    focusCameraPreset: (preset: CameraPreset) => {
+      const pose = getPresetPose(preset, stateRef.current, fairyPosRef.current);
+      _camGoal.set(...pose.pos);
+      _targetGoal.set(...pose.target);
+      camTransitionRef.current = true;
+    },
+  }));
+
+  // 1. Initialize Three.js renderer, scene, lights, controls ONCE
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = (() => {
+      try {
+        const probe = document.createElement('canvas').getContext('webgl2');
+        if (!probe) return true;
+        const ext = probe.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+        const gpu = String(probe.getParameter(param));
+        probe.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    const scene = new THREE.Scene();
+    const initialTheme = getManorTheme(stateRef.current.themeId);
+    const initialMood = initialTheme.scene;
+    scene.background = new THREE.Color(initialMood.bg);
+    scene.fog = new THREE.FogExp2(initialMood.bg, initialMood.fogDensity);
+    sceneRef.current = scene;
+
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 160);
+    camera.position.set(3.8, 13.8, 25.4);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = initialMood.exposure;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setSize(width, height);
+    rendererRef.current = renderer;
+
+    container.appendChild(renderer.domElement);
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setContextLost(true);
+    };
+    const onContextRestored = () => {
+      setContextLost(false);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+    // Studio PBR environment reflections via RoomEnvironment (zero external HDRs)
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+    pmrem.dispose();
+
+    // Balanced warm/cool 3-point lighting rig
+    const hemi = new THREE.HemisphereLight(
+      initialMood.hemiSky,
+      initialMood.hemiGround,
+      initialMood.hemiIntensity,
+    );
+    scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(
+      initialMood.keyColor,
+      initialMood.keyIntensity,
+    );
+    key.position.set(12, 18, 14);
+    key.castShadow = !isSoftwareGl;
+    key.shadow.mapSize.width = 2048;
+    key.shadow.mapSize.height = 2048;
+    const d = 16;
+    key.shadow.camera.left = -d;
+    key.shadow.camera.right = d;
+    key.shadow.camera.top = d;
+    key.shadow.camera.bottom = -d;
+    key.shadow.camera.near = 2;
+    key.shadow.camera.far = 48;
+    key.shadow.bias = -0.0005;
+    key.shadow.normalBias = 0.025;
+    scene.add(key);
+
+    const rim = new THREE.DirectionalLight(
+      initialMood.rimColor,
+      initialMood.rimIntensity,
+    );
+    rim.position.set(-14, 11, -12);
+    scene.add(rim);
+
+    lightsRef.current = { key, hemi, rim };
+
+    // Controls
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.065;
+    controls.target.set(0.2, 4.95, 0.25);
+    controls.minDistance = 5.5;
+    controls.maxDistance = 46;
+    controls.maxPolarAngle = Math.PI * 0.48;
+    controls.addEventListener('start', () => {
+      camTransitionRef.current = false;
+    });
+    controlsRef.current = controls;
+
+    // Shared procedural PBR textures
+    const textures = createManorTextures(renderer.capabilities.getMaxAnisotropy());
+    texturesRef.current = textures;
+
+    // Build initial manor & fairy
+    const manor = buildStorybookManor(stateRef.current, textures);
+    scene.add(manor.root);
+    manorRef.current = manor;
+
+    const fairyRig = buildVoxelFairyRig(stateRef.current.fairy);
+    fairyRig.root.position.copy(fairyPosRef.current);
+    scene.add(fairyRig.root);
+    fairyRigRef.current = fairyRig;
+
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    // Raycasting for click-to-select fairy bot, furniture item, or room
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+    let lastHoverCheck = 0;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastHoverCheck < 50) return;
+      lastHoverCheck = now;
+      const fairy = fairyRigRef.current;
+      if (!fairy) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(fairy.hitProxy, false);
+      const isHover = hits.length > 0;
+      fairyHoveredRef.current = isHover;
+      renderer.domElement.style.cursor = isHover ? 'pointer' : '';
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      // 1. Check the fairy bot first so clicking her opens the supervisor intake chat box!
+      const fairy = fairyRigRef.current;
+      if (fairy) {
+        const fairyHits = raycaster.intersectObject(fairy.hitProxy, false);
+        if (fairyHits.length > 0) {
+          onClickFairyRef.current();
+          return;
+        }
+      }
+
+      const m = manorRef.current;
+      if (!m) return;
+
+      // 2. Check furniture items next
+      const itemTargets = Array.from(m.itemGroups.values()).filter((g) => g.visible);
+      const itemHits = raycaster.intersectObjects(itemTargets, true);
+      for (const hit of itemHits) {
+        const itemId = hit.object.userData?.itemId as string | undefined;
+        const roomId = hit.object.userData?.roomId as string | undefined;
+        if (itemId) {
+          onSelectItemRef.current(itemId, roomId);
+          return;
+        }
+      }
+
+      // 3. Check room floors
+      const roomHits = raycaster.intersectObjects(
+        m.roomHitTargets.filter((t) => t.parent?.parent?.visible !== false),
+        false,
+      );
+      if (roomHits.length > 0) {
+        const roomId = roomHits[0].object.userData?.roomId as string | undefined;
+        if (roomId) {
+          onSelectItemRef.current(null, roomId);
+          onSelectRoomRef.current(roomId);
+          const room = stateRef.current.rooms.find((r) => r.id === roomId);
+          if (room) {
+            fairyTargetRef.current.set(
+              room.bounds.cx,
+              room.bounds.cy + 1.05,
+              room.bounds.cz + 0.85,
+            );
+          }
+          return;
+        }
+      }
+
+      onSelectItemRef.current(null);
+    };
+
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointermove', handlePointerMove);
+    renderer.domElement.addEventListener('pointerup', handlePointerUp);
+
+    // Keyboard navigation for the flying pixelized fairy
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      keysRef.current[e.code] = true;
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current[e.code] = false;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    const onResize = () => {
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', onResize);
+
+    // Lossless frame loop with software-WebGL pacing via afterDraw
+    let frameId = 0;
+    let disposed = false;
+    const clock = new THREE.Clock();
+    let elapsed = 0;
+
+    function afterDraw(cb: () => void) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) return;
+        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (status === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    }
+
+    function tick() {
+      if (disposed) return;
+      const dt = Math.min(0.05, clock.getDelta());
+      elapsed += dt;
+
+      // Keyboard movement overrides fairy target
+      const keys = keysRef.current;
+      _moveDir.set(0, 0, 0);
+      if (keys['KeyW'] || keys['ArrowUp']) _moveDir.z -= 1;
+      if (keys['KeyS'] || keys['ArrowDown']) _moveDir.z += 1;
+      if (keys['KeyA'] || keys['ArrowLeft']) _moveDir.x -= 1;
+      if (keys['KeyD'] || keys['ArrowRight']) _moveDir.x += 1;
+      if (keys['Space'] || keys['KeyE']) _moveDir.y += 1;
+      if (keys['ShiftLeft'] || keys['KeyQ']) _moveDir.y -= 1;
+
+      const fairy = fairyRigRef.current;
+      const mode = fairyModeRef.current;
+      const fairySpeed = 4.6;
+
+      if (mode === 'hitl' || mode === 'chat') {
+        // Bring the fairy close to the camera on the left of the open chat box!
+        camera.getWorldDirection(_camForward);
+        _camRight.crossVectors(_camForward, _worldUp).normalize();
+        const forwardDist = mode === 'hitl' ? 4.3 : 5.5;
+        const leftShift = mode === 'hitl' ? -0.95 : -1.15;
+        const yDrop = mode === 'hitl' ? -0.78 : -0.82;
+        _closeTarget
+          .copy(camera.position)
+          .addScaledVector(_camForward, forwardDist)
+          .addScaledVector(_camRight, leftShift)
+          .addScaledVector(_worldUp, yDrop);
+
+        const damp = 1 - Math.exp(-(mode === 'hitl' ? 5.2 : 4.2) * dt);
+        fairyPosRef.current.lerp(_closeTarget, damp);
+        if (fairy) {
+          const faceYaw = Math.atan2(
+            camera.position.x - fairyPosRef.current.x,
+            camera.position.z - fairyPosRef.current.z,
+          );
+          fairy.root.rotation.y = THREE.MathUtils.lerp(fairy.root.rotation.y, faceYaw, damp);
+        }
+      } else if (_moveDir.lengthSq() > 0) {
+        _moveDir.normalize().multiplyScalar(fairySpeed * dt);
+        fairyPosRef.current.add(_moveDir);
+        fairyPosRef.current.x = THREE.MathUtils.clamp(fairyPosRef.current.x, -8.5, 8.5);
+        fairyPosRef.current.y = THREE.MathUtils.clamp(fairyPosRef.current.y, 0.5, 11.2);
+        fairyPosRef.current.z = THREE.MathUtils.clamp(fairyPosRef.current.z, -4.5, 7.8);
+        fairyTargetRef.current.copy(fairyPosRef.current);
+        if (fairy) {
+          fairy.root.rotation.y = Math.atan2(_moveDir.x, _moveDir.z);
+        }
+      } else {
+        // Smoothly glide fairy toward room target
+        const damp = 1 - Math.exp(-3.4 * dt);
+        const dx = fairyTargetRef.current.x - fairyPosRef.current.x;
+        const dy = fairyTargetRef.current.y - fairyPosRef.current.y;
+        const dz = fairyTargetRef.current.z - fairyPosRef.current.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > 0.04) {
+          fairyPosRef.current.x += dx * damp;
+          fairyPosRef.current.y += dy * damp;
+          fairyPosRef.current.z += dz * damp;
+          if (fairy) {
+            fairy.root.rotation.y = Math.atan2(dx, dz);
+          }
+        }
+      }
+
+      if (fairy) {
+        fairy.root.position.copy(fairyPosRef.current);
+        const vel =
+          mode === 'hitl' || mode === 'chat'
+            ? fairyPosRef.current.distanceTo(_closeTarget)
+            : fairyPosRef.current.distanceTo(fairyTargetRef.current);
+        const activeExpr: FairyExpression =
+          mode === 'hitl' ? 'curious' : fairyExpressionRef.current;
+        fairy.update(
+          elapsed,
+          _moveDir.lengthSq() > 0 ? 3.5 : vel,
+          stateRef.current.fairy.hoverSpeed,
+          stateRef.current.fairy.sparkleTrail,
+          activeExpr,
+          fairyHoveredRef.current,
+        );
+      }
+
+      // Smooth damped camera preset transitions
+      if (camTransitionRef.current) {
+        const k = 1 - Math.exp(-5.0 * dt);
+        camera.position.lerp(_camGoal, k);
+        controls.target.lerp(_targetGoal, k);
+        if (
+          camera.position.distanceTo(_camGoal) < 0.06 &&
+          controls.target.distanceTo(_targetGoal) < 0.05
+        ) {
+          camTransitionRef.current = false;
+        }
+      }
+
+      // Floor cutaway visibility
+      const m = manorRef.current;
+      if (m) {
+        const fv = floorViewRef.current;
+        m.floor1Group.visible = fv === 'all' || fv === 'floor1' || fv === 'exterior';
+        m.floor2Group.visible = fv === 'all' || fv === 'floor2' || fv === 'exterior';
+        m.floor3Group.visible =
+          stateRef.current.enableFloor3 &&
+          (fv === 'all' || fv === 'floor3' || fv === 'exterior');
+        m.roofGroup.visible = fv === 'exterior' || fv === 'all';
+        m.updateAtmosphere(elapsed);
+
+        // Update selection ring
+        const selId = selectedItemIdRef.current;
+        if (selId && m.itemGroups.has(selId)) {
+          const ig = m.itemGroups.get(selId)!;
+          m.selectionRing.visible = true;
+          m.selectionRing.position.set(ig.position.x, ig.position.y + 0.04, ig.position.z);
+        } else {
+          m.selectionRing.visible = false;
+        }
+
+        // Update active room ring
+        const aRoom = activeRoomIdRef.current
+          ? stateRef.current.rooms.find((r) => r.id === activeRoomIdRef.current)
+          : null;
+        if (aRoom) {
+          m.activeRoomRing.visible = true;
+          m.activeRoomRing.position.set(
+            aRoom.bounds.cx,
+            aRoom.bounds.cy + 0.03,
+            aRoom.bounds.cz + 0.25,
+          );
+        } else {
+          m.activeRoomRing.visible = false;
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+
+      if (isSoftwareGl) afterDraw(tick);
+      else frameId = requestAnimationFrame(tick);
+    }
+
+    onReady?.();
+    frameId = requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointermove', handlePointerMove);
+      renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      controls.dispose();
+      manorRef.current?.dispose();
+      fairyRigRef.current?.dispose();
+      textures.dispose();
+      envTex.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2. Rebuild manor geometry cleanly when room/item/roof customizations change
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const textures = texturesRef.current;
+    if (!scene || !textures) return;
+
+    if (manorRef.current) {
+      scene.remove(manorRef.current.root);
+      manorRef.current.dispose();
+    }
+    const nextManor = buildStorybookManor(stateRef.current, textures);
+    scene.add(nextManor.root);
+    manorRef.current = nextManor;
+    // Apply lighting mood emissive to newly built windows
+    const activeTheme = getManorTheme(stateRef.current.themeId);
+    const moodCfg =
+      lightingMoodRef.current === activeTheme.lightingMood
+        ? activeTheme.scene
+        : LIGHTING_CONFIGS[lightingMoodRef.current];
+    nextManor.windowMaterials.forEach((m) => {
+      m.emissiveIntensity = moodCfg.winEmissive;
+    });
+  }, [manorGeometryKey]);
+
+  // 3. Rebuild pixelized fairy avatar (or load custom GLB) when customized
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    let cancelled = false;
+
+    const replaceRig = (newRig: FairyAvatarRig) => {
+      if (cancelled) {
+        newRig.dispose();
+        return;
+      }
+      if (fairyRigRef.current) {
+        scene.remove(fairyRigRef.current.root);
+        fairyRigRef.current.dispose();
+      }
+      newRig.root.position.copy(fairyPosRef.current);
+      scene.add(newRig.root);
+      fairyRigRef.current = newRig;
+    };
+
+    if (customGlbBuffer && stateRef.current.fairy.customGlbName) {
+      loadCustomFairyGlb(customGlbBuffer.slice(0), stateRef.current.fairy)
+        .then(replaceRig)
+        .catch(() => {
+          replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
+        });
+    } else {
+      replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fairyKey, customGlbBuffer]);
+
+  // 4. Update lighting mood & theme backdrop smoothly
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const lights = lightsRef.current;
+    const renderer = rendererRef.current;
+    if (!scene || !lights || !renderer) return;
+    const activeTheme = getManorTheme(state.themeId);
+    const cfg =
+      lightingMood === activeTheme.lightingMood
+        ? activeTheme.scene
+        : LIGHTING_CONFIGS[lightingMood];
+    scene.background = new THREE.Color(cfg.bg);
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.set(cfg.bg);
+      scene.fog.density = cfg.fogDensity;
+    }
+    lights.key.color.set(cfg.keyColor);
+    lights.key.intensity = cfg.keyIntensity;
+    lights.hemi.color.set(cfg.hemiSky);
+    lights.hemi.groundColor.set(cfg.hemiGround);
+    lights.hemi.intensity = cfg.hemiIntensity;
+    lights.rim.color.set(cfg.rimColor);
+    lights.rim.intensity = cfg.rimIntensity;
+    renderer.toneMappingExposure = cfg.exposure;
+    manorRef.current?.windowMaterials.forEach((m) => {
+      m.emissiveIntensity = cfg.winEmissive;
+    });
+  }, [lightingMood, state.themeId]);
+
+  // 5. Trigger camera transition when preset prop updates
+  useEffect(() => {
+    const pose = getPresetPose(cameraPreset, stateRef.current, fairyPosRef.current);
+    _camGoal.set(...pose.pos);
+    _targetGoal.set(...pose.target);
+    camTransitionRef.current = true;
+  }, [cameraPreset]);
+
+  return (
+    <div className="relative w-full h-full">
+      <div
+        ref={mountRef}
+        className="w-full h-full cursor-grab active:cursor-grabbing"
+        aria-label="Interactive 3D Storybook Manor"
+      />
+      {contextLost && (
+        <div className="absolute inset-0 flex items-center justify-center bg-[#f5ede0] text-[#3a3026] p-8">
+          <div className="max-w-sm text-center space-y-2">
+            <h2 className="font-display text-xl font-semibold">3D View Paused</h2>
+            <p className="text-sm text-[#6b5a4b]">
+              The WebGL graphics context was interrupted. Refresh the page if it does not restore automatically.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});

@@ -1,0 +1,914 @@
+'use client';
+
+import React, { useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Download,
+  GitBranch,
+  Link2,
+  Maximize2,
+  Minimize2,
+  Play,
+  Plus,
+  Send,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  exportStateGraphToJSON,
+  exportStateGraphToPython,
+  exportStateGraphToTypeScript,
+  triggerTextDownload,
+} from '@/lib/langgraph-export';
+import {
+  ChatMessage,
+  GraphNodeType,
+  ManorRoom,
+  StateGraphEdge,
+  StateGraphNode,
+  StateGraphWorkflow,
+} from '@/lib/types';
+import { MarkdownText } from './MarkdownText';
+
+interface WorkflowDrawerProps {
+  workflow: StateGraphWorkflow;
+  rooms: ManorRoom[];
+  chatHistory: ChatMessage[];
+  activeNodeId: string | null;
+  isRunning: boolean;
+  onUpdateWorkflow: (
+    updater: (prev: StateGraphWorkflow) => StateGraphWorkflow,
+  ) => void;
+  onRunAgent: (goal: string) => Promise<void>;
+  onAcceptTask: (task: {
+    title: string;
+    priority: 'low' | 'medium' | 'high';
+    roomId: string;
+  }) => void;
+  onAcceptNote: (note: { title: string; content: string; roomId: string }) => void;
+  onFocusRoom: (roomId: string) => void;
+  onClose: () => void;
+}
+
+type DrawerTab = 'chat' | 'graph' | 'export';
+
+const NODE_COLORS: Record<GraphNodeType, { bg: string; border: string; text: string }> = {
+  start: { bg: '#dfeadc', border: '#6e8a64', text: '#2e4229' },
+  router: { bg: '#f2e4cc', border: '#c4934d', text: '#573c18' },
+  subagent: { bg: '#eadce4', border: '#a37589', text: '#4a2e3b' },
+  tool: { bg: '#dce5eb', border: '#6b8ea3', text: '#293f4d' },
+  review: { bg: '#f0dfd8', border: '#bf7c65', text: '#522f24' },
+  synthesizer: { bg: '#e5e0f0', border: '#7f72a3', text: '#352d4d' },
+  end: { bg: '#e4ded5', border: '#7c6e5f', text: '#332b23' },
+};
+
+export function WorkflowDrawer({
+  workflow,
+  rooms,
+  chatHistory,
+  activeNodeId,
+  isRunning,
+  onUpdateWorkflow,
+  onRunAgent,
+  onAcceptTask,
+  onAcceptNote,
+  onFocusRoom,
+  onClose,
+}: WorkflowDrawerProps) {
+  const [tab, setTab] = useState<DrawerTab>('graph');
+  const [expanded, setExpanded] = useState(true);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>('router');
+  const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
+  const [edgeLabelDraft, setEdgeLabelDraft] = useState('');
+  const [goalInput, setGoalInput] = useState('');
+  const [exportFormat, setExportFormat] = useState<'ts' | 'py' | 'json'>('ts');
+  const [copied, setCopied] = useState(false);
+  const [dragState, setDragState] = useState<{
+    id: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+  const importRef = useRef<HTMLInputElement | null>(null);
+  const [addedKeys, setAddedKeys] = useState<Set<string>>(new Set());
+
+  const roomMap = new Map(rooms.map((r) => [r.id, r]));
+  const selectedNode = workflow.nodes.find((n) => n.id === selectedNodeId) ?? null;
+
+  const exportedCode =
+    exportFormat === 'ts'
+      ? exportStateGraphToTypeScript(workflow, rooms)
+      : exportFormat === 'py'
+        ? exportStateGraphToPython(workflow, rooms)
+        : exportStateGraphToJSON(workflow, rooms);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(exportedCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleDownload = () => {
+    const ext = exportFormat === 'ts' ? 'ts' : exportFormat === 'py' ? 'py' : 'json';
+    const mime =
+      exportFormat === 'json' ? 'application/json' : 'text/plain;charset=utf-8';
+    triggerTextDownload(`storybook-manor-stategraph.${ext}`, exportedCode, mime);
+  };
+
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const wf: StateGraphWorkflow = parsed.workflow ?? parsed;
+      if (Array.isArray(wf.nodes) && Array.isArray(wf.edges)) {
+        onUpdateWorkflow(() => ({
+          ...wf,
+          updatedAt: new Date().toISOString(),
+        }));
+        setSelectedNodeId(wf.nodes[0]?.id ?? null);
+      }
+    } catch {
+      // ignore invalid JSON silently
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleAddNode = () => {
+    const defaultRoom = rooms[0];
+    const id = `node_${Date.now().toString(36)}`;
+    const newNode: StateGraphNode = {
+      id,
+      label: 'Room Sub-Agent',
+      type: 'subagent',
+      roomId: defaultRoom?.id,
+      description: 'Reads room notes and returns focused recommendations.',
+      systemPrompt: defaultRoom?.systemPrompt || 'Analyze room knowledge carefully.',
+      tools: ['search_room_notes'],
+      x: 340 + Math.round(Math.random() * 140),
+      y: 120 + Math.round(Math.random() * 120),
+    };
+    onUpdateWorkflow((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, newNode],
+      updatedAt: new Date().toISOString(),
+    }));
+    setSelectedNodeId(id);
+  };
+
+  const handleDeleteNode = (nodeId: string) => {
+    if (nodeId === 'start' || nodeId === 'end') return;
+    onUpdateWorkflow((prev) => ({
+      ...prev,
+      nodes: prev.nodes.filter((n) => n.id !== nodeId),
+      edges: prev.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+      updatedAt: new Date().toISOString(),
+    }));
+    setSelectedNodeId(null);
+  };
+
+  const handleNodeClick = (node: StateGraphNode) => {
+    if (connectSourceId && connectSourceId !== node.id) {
+      const exists = workflow.edges.some(
+        (e) => e.source === connectSourceId && e.target === node.id,
+      );
+      if (!exists) {
+        const edge: StateGraphEdge = {
+          id: `edge_${connectSourceId}_${node.id}_${workflow.edges.length + 1}`,
+          source: connectSourceId,
+          target: node.id,
+          ...(edgeLabelDraft.trim()
+            ? { label: edgeLabelDraft.trim(), isConditional: true }
+            : {}),
+        };
+        onUpdateWorkflow((prev) => ({
+          ...prev,
+          edges: [...prev.edges, edge],
+          updatedAt: new Date().toISOString(),
+        }));
+      }
+      setConnectSourceId(null);
+      setEdgeLabelDraft('');
+      return;
+    }
+    setSelectedNodeId(node.id);
+    if (node.roomId) onFocusRoom(node.roomId);
+  };
+
+  const handleAutoLayout = () => {
+    const startNodes = workflow.nodes.filter((n) => n.type === 'start');
+    const routers = workflow.nodes.filter((n) => n.type === 'router');
+    const middle = workflow.nodes.filter(
+      (n) =>
+        n.type === 'subagent' || n.type === 'tool' || n.type === 'review',
+    );
+    const synths = workflow.nodes.filter((n) => n.type === 'synthesizer');
+    const ends = workflow.nodes.filter((n) => n.type === 'end');
+
+    const laidOut = new Map<string, { x: number; y: number }>();
+    const placeCol = (list: StateGraphNode[], x: number) => {
+      const step = Math.max(96, 300 / Math.max(1, list.length));
+      const startY = Math.max(36, 190 - ((list.length - 1) * step) / 2);
+      list.forEach((n, i) => laidOut.set(n.id, { x, y: startY + i * step }));
+    };
+    placeCol(startNodes, 40);
+    placeCol(routers, 210);
+    placeCol(middle, 445);
+    placeCol(synths, 690);
+    placeCol(ends, 890);
+
+    onUpdateWorkflow((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        const p = laidOut.get(n.id);
+        return p ? { ...n, x: p.x, y: p.y } : n;
+      }),
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!dragState) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    onUpdateWorkflow((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) =>
+        n.id === dragState.id
+          ? {
+              ...n,
+              x: Math.max(12, Math.min(920, dragState.origX + dx)),
+              y: Math.max(12, Math.min(350, dragState.origY + dy)),
+            }
+          : n,
+      ),
+    }));
+  };
+
+  const handleRunSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = goalInput.trim();
+    if (!text || isRunning) return;
+    setGoalInput('');
+    setTab('chat');
+    await onRunAgent(text);
+  };
+
+  return (
+    <aside
+      className={`fixed top-4 right-4 bottom-24 ${
+        expanded
+          ? 'w-[min(980px,calc(100vw-2rem))]'
+          : 'w-[min(460px,calc(100vw-2rem))]'
+      } bg-[#faf4ea]/97 border border-[#d9cebe] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30 transition-all duration-200`}
+    >
+      {/* Header */}
+      <div className="px-5 pt-4 pb-3 border-b border-[#e5dbcc] flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-xs text-[#7d6c5d]">
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>LangGraph StateGraph · {workflow.nodes.length} nodes · {workflow.edges.length} edges</span>
+          </div>
+          <h2 className="font-display text-xl font-semibold text-[#2b221b] truncate">
+            {workflow.name}
+          </h2>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={() => setExpanded((v) => !v)}
+            aria-label={expanded ? 'Shrink panel' : 'Expand panel'}
+            className="p-2 rounded-lg text-[#6e5d4e] hover:bg-[#ede3d4]"
+          >
+            {expanded ? (
+              <Minimize2 className="w-4 h-4" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
+          <button
+            onClick={onClose}
+            aria-label="Close workflow studio"
+            className="p-2 rounded-lg text-[#6e5d4e] hover:bg-[#ede3d4]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Tabs + Quick Prompt Bar */}
+      <div className="px-4 py-2.5 border-b border-[#e5dbcc] bg-[#f4ece0] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          {(
+            [
+              { id: 'graph', label: 'StateGraph Builder' },
+              { id: 'chat', label: 'DeepAgent Run' },
+              { id: 'export', label: 'Export Code' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                tab === t.id
+                  ? 'bg-[#2f261e] text-[#faf4ea]'
+                  : 'text-[#5f4f41] hover:bg-[#e7dccb]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleRunSubmit} className="flex items-center gap-1.5 flex-1 min-w-[220px] max-w-[440px]">
+          <input
+            value={goalInput}
+            onChange={(e) => setGoalInput(e.target.value)}
+            placeholder="Run a goal through your second brain..."
+            className="flex-1 px-3 py-1.5 text-xs bg-[#faf6f0] border border-[#d6cbb9] rounded-lg focus:outline-none focus:border-[#6e8a64]"
+          />
+          <button
+            type="submit"
+            disabled={isRunning || !goalInput.trim()}
+            className="px-3 py-1.5 text-xs font-medium bg-[#6e8a64] text-[#faf7f2] rounded-lg hover:bg-[#5e7855] disabled:opacity-50 flex items-center gap-1 whitespace-nowrap"
+          >
+            {isRunning ? (
+              <span>Running...</span>
+            ) : (
+              <>
+                <Play className="w-3 h-3" />
+                Run
+              </>
+            )}
+          </button>
+        </form>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-hidden flex flex-col">
+        {tab === 'graph' && (
+          <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
+            {/* Interactive Node Canvas */}
+            <div className="flex-1 flex flex-col overflow-hidden">
+              <div className="px-4 py-2 border-b border-[#e5dbcc] flex flex-wrap items-center justify-between gap-2 bg-[#f8f2e8]">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleAddNode}
+                    className="px-2.5 py-1.5 text-xs font-medium bg-[#6e8a64] text-[#faf7f2] rounded-md hover:bg-[#5e7855] flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Node
+                  </button>
+                  <button
+                    onClick={handleAutoLayout}
+                    className="px-2.5 py-1.5 text-xs font-medium bg-[#eae0d0] text-[#3a2f26] rounded-md hover:bg-[#ddd1be]"
+                  >
+                    Auto Layout
+                  </button>
+                  <button
+                    onClick={() => importRef.current?.click()}
+                    className="px-2.5 py-1.5 text-xs font-medium bg-[#eae0d0] text-[#3a2f26] rounded-md hover:bg-[#ddd1be] flex items-center gap-1"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Import JSON
+                  </button>
+                  <input
+                    ref={importRef}
+                    type="file"
+                    accept=".json"
+                    onChange={handleImportJson}
+                    className="hidden"
+                  />
+                </div>
+                {connectSourceId && (
+                  <div className="flex items-center gap-2 text-xs text-[#6a5233]">
+                    <span>Connecting from <strong>{connectSourceId}</strong></span>
+                    <input
+                      value={edgeLabelDraft}
+                      onChange={(e) => setEdgeLabelDraft(e.target.value)}
+                      placeholder="Condition label (optional)"
+                      className="px-2 py-1 text-[11px] bg-white border border-[#d6cbb9] rounded"
+                    />
+                    <button
+                      onClick={() => setConnectSourceId(null)}
+                      className="text-[#9e3e3e] hover:underline"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                className="flex-1 overflow-auto manor-scroll relative bg-[#f3ebdf]"
+                onPointerMove={handlePointerMove}
+                onPointerUp={() => setDragState(null)}
+                onPointerLeave={() => setDragState(null)}
+              >
+                <div
+                  className="relative min-w-[1060px] min-h-[430px]"
+                  style={{
+                    backgroundImage:
+                      'radial-gradient(rgba(120,98,78,0.18) 1px, transparent 1px)',
+                    backgroundSize: '20px 20px',
+                  }}
+                >
+                  {/* Bezier Edges SVG */}
+                  <svg className="absolute inset-0 w-full h-full pointer-events-none">
+                    <defs>
+                      <marker
+                        id="manorArrow"
+                        markerWidth="8"
+                        markerHeight="8"
+                        refX="7"
+                        refY="4"
+                        orient="auto"
+                      >
+                        <path d="M0,0 L8,4 L0,8 Z" fill="#8b7763" />
+                      </marker>
+                    </defs>
+                    {workflow.edges.map((edge) => {
+                      const src = workflow.nodes.find((n) => n.id === edge.source);
+                      const tgt = workflow.nodes.find((n) => n.id === edge.target);
+                      if (!src || !tgt) return null;
+                      const x1 = src.x + 150;
+                      const y1 = src.y + 32;
+                      const x2 = tgt.x;
+                      const y2 = tgt.y + 32;
+                      const mx = (x1 + x2) / 2;
+                      const isHot =
+                        activeNodeId === src.id || activeNodeId === tgt.id;
+                      return (
+                        <g key={edge.id}>
+                          <path
+                            d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
+                            fill="none"
+                            stroke={isHot ? '#6e8a64' : '#9c8a77'}
+                            strokeWidth={isHot ? 2.6 : 1.7}
+                            strokeDasharray={edge.isConditional ? '5 4' : undefined}
+                            markerEnd="url(#manorArrow)"
+                          />
+                          {edge.label && (
+                            <text
+                              x={mx}
+                              y={(y1 + y2) / 2 - 6}
+                              textAnchor="middle"
+                              className="fill-[#5e4c3b] text-[10px] font-mono"
+                            >
+                              {edge.label}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {/* Draggable Nodes */}
+                  {workflow.nodes.map((node) => {
+                    const palette = NODE_COLORS[node.type];
+                    const isSelected = node.id === selectedNodeId;
+                    const isActive = node.id === activeNodeId;
+                    const room = node.roomId ? roomMap.get(node.roomId) : undefined;
+
+                    return (
+                      <div
+                        key={node.id}
+                        style={{
+                          left: node.x,
+                          top: node.y,
+                          width: 152,
+                          backgroundColor: palette.bg,
+                          borderColor: isActive
+                            ? '#3e6e36'
+                            : isSelected
+                              ? '#2f261e'
+                              : palette.border,
+                        }}
+                        onPointerDown={(e) => {
+                          setDragState({
+                            id: node.id,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            origX: node.x,
+                            origY: node.y,
+                          });
+                        }}
+                        onClick={() => handleNodeClick(node)}
+                        className={`absolute rounded-xl border-2 px-3 py-2 cursor-move select-none transition-shadow ${
+                          isActive
+                            ? 'shadow-lg ring-2 ring-[#6e8a64]/60'
+                            : isSelected
+                              ? 'shadow-md'
+                              : 'shadow-sm'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className="text-[10px] font-mono uppercase tracking-wide"
+                            style={{ color: palette.text }}
+                          >
+                            {node.type}
+                          </span>
+                          {node.type !== 'end' && (
+                            <button
+                              type="button"
+                              title="Connect edge from this node"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConnectSourceId(node.id);
+                              }}
+                              className="p-0.5 rounded hover:bg-black/10 text-[#4a3e33]"
+                            >
+                              <Link2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-xs font-semibold text-[#2b221b] truncate mt-0.5">
+                          {node.label}
+                        </div>
+                        {room && (
+                          <div className="text-[10px] text-[#665647] truncate">
+                            {room.name}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Selected Node Inspector */}
+            <div className="w-full lg:w-[270px] border-t lg:border-t-0 lg:border-l border-[#e5dbcc] bg-[#faf4ea] overflow-y-auto manor-scroll p-4 space-y-3">
+              <div className="text-xs font-semibold text-[#473a2f]">
+                Workflow & Node Inspector
+              </div>
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#6e5e4f]">Workflow Name</span>
+                <input
+                  value={workflow.name}
+                  onChange={(e) =>
+                    onUpdateWorkflow((prev) => ({ ...prev, name: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                />
+              </label>
+
+              {selectedNode && (
+                <>
+                  <hr className="border-[#e5dbcc]" />
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono text-[#7a695b]">
+                      {selectedNode.id}
+                    </span>
+                    {selectedNode.type !== 'start' &&
+                      selectedNode.type !== 'end' && (
+                        <button
+                          onClick={() => handleDeleteNode(selectedNode.id)}
+                          className="text-[11px] text-[#a84646] hover:underline flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Delete
+                        </button>
+                      )}
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#6e5e4f]">Label</span>
+                    <input
+                      value={selectedNode.label}
+                      onChange={(e) =>
+                        onUpdateWorkflow((prev) => ({
+                          ...prev,
+                          nodes: prev.nodes.map((n) =>
+                            n.id === selectedNode.id
+                              ? { ...n, label: e.target.value }
+                              : n,
+                          ),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#6e5e4f]">Node Type</span>
+                    <select
+                      value={selectedNode.type}
+                      onChange={(e) =>
+                        onUpdateWorkflow((prev) => ({
+                          ...prev,
+                          nodes: prev.nodes.map((n) =>
+                            n.id === selectedNode.id
+                              ? { ...n, type: e.target.value as GraphNodeType }
+                              : n,
+                          ),
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    >
+                      <option value="router">Router</option>
+                      <option value="subagent">Sub-Agent</option>
+                      <option value="tool">Tool</option>
+                      <option value="review">Human Review</option>
+                      <option value="synthesizer">Synthesizer</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#6e5e4f]">
+                      Linked 3D Room
+                    </span>
+                    <select
+                      value={selectedNode.roomId || ''}
+                      onChange={(e) =>
+                        onUpdateWorkflow((prev) => ({
+                          ...prev,
+                          nodes: prev.nodes.map((n) =>
+                            n.id === selectedNode.id
+                              ? {
+                                  ...n,
+                                  roomId: e.target.value || undefined,
+                                }
+                              : n,
+                          ),
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    >
+                      <option value="">Global (no room)</option>
+                      {rooms.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} (Floor {r.floor})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#6e5e4f]">
+                      Node Instructions
+                    </span>
+                    <textarea
+                      rows={4}
+                      value={selectedNode.systemPrompt}
+                      onChange={(e) =>
+                        onUpdateWorkflow((prev) => ({
+                          ...prev,
+                          nodes: prev.nodes.map((n) =>
+                            n.id === selectedNode.id
+                              ? { ...n, systemPrompt: e.target.value }
+                              : n,
+                          ),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    />
+                  </label>
+
+                  {/* Outgoing edges */}
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-[11px] font-medium text-[#6e5e4f]">
+                      Outgoing Edges
+                    </span>
+                    {workflow.edges
+                      .filter((e) => e.source === selectedNode.id)
+                      .map((edge) => (
+                        <div
+                          key={edge.id}
+                          className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded bg-[#f2eadf]"
+                        >
+                          <span className="truncate font-mono">
+                            → {edge.target}
+                            {edge.label ? ` (${edge.label})` : ''}
+                          </span>
+                          <button
+                            onClick={() =>
+                              onUpdateWorkflow((prev) => ({
+                                ...prev,
+                                edges: prev.edges.filter((x) => x.id !== edge.id),
+                              }))
+                            }
+                            className="text-[#a84646] hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'chat' && (
+          <div className="flex-1 flex flex-col overflow-hidden">
+            <div className="flex-1 overflow-y-auto manor-scroll p-4 space-y-4">
+              {chatHistory.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${
+                    msg.role === 'user' ? 'items-end' : 'items-start'
+                  }`}
+                >
+                  <div
+                    className={`max-w-[90%] rounded-xl px-4 py-3 space-y-2.5 ${
+                      msg.role === 'user'
+                        ? 'bg-[#2f261e] text-[#faf4ea] text-xs'
+                        : 'bg-[#f4ede2] border border-[#e2d7c7]'
+                    }`}
+                  >
+                    {msg.role === 'user' ? (
+                      <p className="leading-relaxed">{msg.content}</p>
+                    ) : (
+                      <MarkdownText content={msg.content} />
+                    )}
+
+                    {/* Trace Steps */}
+                    {msg.steps && msg.steps.length > 0 && (
+                      <div className="pt-2 border-t border-[#e0d4c3] space-y-1.5">
+                        <div className="text-[11px] font-medium text-[#736252]">
+                          Executed StateGraph Trace ({msg.steps.length} steps)
+                        </div>
+                        {msg.steps.map((step, i) => (
+                          <div
+                            key={`${step.nodeId}-${i}`}
+                            className="p-2 rounded-lg bg-[#faf6f0] border border-[#e4dacb] space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-semibold text-[#2b221b]">
+                                {i + 1}. {step.nodeLabel}
+                              </span>
+                              {step.roomId && step.roomName && (
+                                <button
+                                  onClick={() => onFocusRoom(step.roomId!)}
+                                  className="text-[#58744f] hover:underline"
+                                >
+                                  Fly to {step.roomName}
+                                </button>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#5e4e3f] leading-snug">
+                              {step.summary}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Suggested Tasks */}
+                    {msg.suggestedTasks && msg.suggestedTasks.length > 0 && (
+                      <div className="pt-2 border-t border-[#e0d4c3] space-y-1.5">
+                        <div className="text-[11px] font-medium text-[#736252]">
+                          Suggested Tasks
+                        </div>
+                        {msg.suggestedTasks.map((t, i) => {
+                          const key = `${msg.id}-t-${i}`;
+                          const added = addedKeys.has(key);
+                          const rm = roomMap.get(t.roomId);
+                          return (
+                            <div
+                              key={key}
+                              className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#faf6f0] border border-[#e4dacb]"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium text-[#2b221b] truncate">
+                                  {t.title}
+                                </p>
+                                <p className="text-[10px] text-[#7a6a5b]">
+                                  {rm?.name || t.roomId} · {t.priority}
+                                </p>
+                              </div>
+                              <button
+                                disabled={added}
+                                onClick={() => {
+                                  onAcceptTask(t);
+                                  setAddedKeys((prev) => new Set(prev).add(key));
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#6e8a64] text-white hover:bg-[#5e7855] disabled:bg-[#c8c0b4] shrink-0"
+                              >
+                                {added ? 'Added' : 'Add Task'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Suggested Note */}
+                    {msg.suggestedNote && (() => {
+                      const key = `${msg.id}-note`;
+                      const added = addedKeys.has(key);
+                      const rm = roomMap.get(msg.suggestedNote.roomId);
+                      return (
+                        <div className="pt-2 border-t border-[#e0d4c3]">
+                          <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#faf6f0] border border-[#e4dacb]">
+                            <div className="min-w-0">
+                              <p className="text-[10px] text-[#7a6a5b]">
+                                Save note to {rm?.name || msg.suggestedNote.roomId}
+                              </p>
+                              <p className="text-xs font-medium text-[#2b221b] truncate">
+                                {msg.suggestedNote.title}
+                              </p>
+                            </div>
+                            <button
+                              disabled={added}
+                              onClick={() => {
+                                onAcceptNote(msg.suggestedNote!);
+                                setAddedKeys((prev) => new Set(prev).add(key));
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#6e8a64] text-white hover:bg-[#5e7855] disabled:bg-[#c8c0b4] shrink-0"
+                            >
+                              {added ? 'Saved' : 'Save Note'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              ))}
+              {isRunning && (
+                <div className="text-xs text-[#6a5b4d] italic">
+                  DeepAgent is flying through your rooms and running the StateGraph...
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleRunSubmit}
+              className="p-3 border-t border-[#e5dbcc] bg-[#f4ece0] flex gap-2"
+            >
+              <input
+                value={goalInput}
+                onChange={(e) => setGoalInput(e.target.value)}
+                placeholder="Ask your second brain to plan, research, or organize..."
+                className="flex-1 px-3 py-2 text-xs bg-[#faf6f0] border border-[#d6cbb9] rounded-lg focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={isRunning || !goalInput.trim()}
+                className="px-4 py-2 text-xs font-medium bg-[#2f261e] text-[#faf4ea] rounded-lg hover:bg-[#44372c] disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Send
+              </button>
+            </form>
+          </div>
+        )}
+
+        {tab === 'export' && (
+          <div className="flex-1 flex flex-col overflow-hidden p-4 gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'ts', label: 'TypeScript (@langchain/langgraph)' },
+                    { id: 'py', label: 'Python (langgraph)' },
+                    { id: 'json', label: 'JSON Schema' },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    onClick={() => setExportFormat(fmt.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      exportFormat === fmt.id
+                        ? 'bg-[#2f261e] text-[#faf4ea]'
+                        : 'bg-[#ebe1d2] text-[#4c3f34] hover:bg-[#dfd3bf]'
+                    }`}
+                  >
+                    {fmt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleCopy}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#eae0d0] text-[#2b221b] rounded-lg hover:bg-[#ddd1be] flex items-center gap-1.5"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-[#517548]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+                <button
+                  onClick={handleDownload}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#6e8a64] text-[#faf7f2] rounded-lg hover:bg-[#5e7855] flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download
+                </button>
+              </div>
+            </div>
+            <pre className="flex-1 overflow-auto manor-scroll p-4 rounded-xl bg-[#27201b] text-[#f2e8da] font-mono text-[12px] leading-relaxed">
+              {exportedCode}
+            </pre>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

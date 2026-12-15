@@ -1,0 +1,41 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@theme inline {
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #f5ede0;
+}
+
+/* Refined thin scrollbars for side drawers */
+.manor-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.manor-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.manor-scroll::-webkit-scrollbar-thumb {
+  background: rgba(94, 76, 61, 0.24);
+  border-radius: 3px;
+}
+
+.manor-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(94, 76, 61, 0.4);
+}

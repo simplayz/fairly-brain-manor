@@ -1,0 +1,646 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  GitBranch,
+  HelpCircle,
+  Loader2,
+  MapPin,
+  Plus,
+  Send,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { ManorThemePreset } from '@/lib/themes';
+import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
+import { MarkdownText } from './MarkdownText';
+
+interface FairyChatBoxProps {
+  fairy: FairyCustomization;
+  rooms: ManorRoom[];
+  chatHistory: ChatMessage[];
+  isRunning: boolean;
+  theme: ManorThemePreset;
+  hasPendingHitl: boolean;
+  onSendMessage: (goal: string) => void;
+  onResolveHitl: (
+    messageId: string,
+    replyText: string,
+    selectedOption?: string,
+  ) => void;
+  onDismissHitl: (messageId: string) => void;
+  onAcceptTask: (task: {
+    title: string;
+    priority: 'low' | 'medium' | 'high';
+    roomId: string;
+  }) => void;
+  onAcceptNote: (note: {
+    title: string;
+    content: string;
+    roomId: string;
+  }) => void;
+  onFocusRoom: (roomId: string) => void;
+  onOpenWorkflow: () => void;
+  onClose: () => void;
+}
+
+const STARTER_PROMPTS = [
+  'Plan my week (ask me first)',
+  'Organize my Turret inbox links',
+  'Summarize Library notes into tasks',
+];
+
+export function FairyChatBox({
+  fairy,
+  rooms,
+  chatHistory,
+  isRunning,
+  theme,
+  hasPendingHitl,
+  onSendMessage,
+  onResolveHitl,
+  onDismissHitl,
+  onAcceptTask,
+  onAcceptNote,
+  onFocusRoom,
+  onOpenWorkflow,
+  onClose,
+}: FairyChatBoxProps) {
+  const ui = theme.ui;
+  const [draft, setDraft] = useState('');
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [selectedHitlOptions, setSelectedHitlOptions] = useState<
+    Record<string, string>
+  >({});
+  const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
+  const [addedTasks, setAddedTasks] = useState<Record<string, boolean>>({});
+  const [addedNotes, setAddedNotes] = useState<Record<string, boolean>>({});
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chatHistory.length, isRunning, hasPendingHitl]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || isRunning) return;
+    setDraft('');
+    onSendMessage(trimmed);
+  };
+
+  const statusText = hasPendingHitl
+    ? 'Waiting for your input'
+    : isRunning
+      ? 'Orchestrating room agents…'
+      : 'Supervisor intake ready';
+
+  const statusDotColor = hasPendingHitl
+    ? ui.hitlAccent
+    : isRunning
+      ? ui.accent
+      : '#6fa66c';
+
+  return (
+    <section
+      aria-label={`${fairy.name} supervisor chat`}
+      className="fixed bottom-24 right-5 w-[min(410px,calc(100vw-2rem))] max-h-[min(560px,calc(100vh-8.5rem))] rounded-2xl border shadow-2xl flex flex-col overflow-hidden z-40"
+      style={{
+        backgroundColor: ui.surface,
+        borderColor: hasPendingHitl ? ui.hitlBorder : ui.border,
+        color: ui.text,
+      }}
+    >
+      {/* Header */}
+      <div
+        className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0"
+        style={{
+          backgroundColor: hasPendingHitl ? ui.hitlBg : ui.surfaceMuted,
+          borderColor: hasPendingHitl ? ui.hitlBorder : ui.border,
+        }}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: hasPendingHitl ? ui.hitlAccent : ui.accent,
+              color: ui.accentText,
+            }}
+          >
+            {hasPendingHitl ? (
+              <HelpCircle className="w-4 h-4" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-semibold leading-tight truncate">
+              {fairy.name}
+            </h2>
+            <div
+              className="flex items-center gap-1.5 text-[11px] truncate"
+              style={{ color: hasPendingHitl ? ui.hitlAccent : ui.textMuted }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: statusDotColor }}
+              />
+              <span className="truncate">{statusText}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenWorkflow}
+            title="Open LangGraph workflow editor"
+            className="px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:opacity-80 transition-opacity"
+            style={{ backgroundColor: ui.chipBg, color: ui.text }}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            Graph
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close fairy chat"
+            className="p-1.5 rounded-lg hover:opacity-70 transition-opacity"
+            style={{ color: ui.textMuted }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-y-auto manor-scroll p-3.5 space-y-3"
+      >
+        {chatHistory.length === 0 && (
+          <div
+            className="rounded-xl p-3 border space-y-2"
+            style={{
+              backgroundColor: ui.surfaceMuted,
+              borderColor: ui.border,
+            }}
+          >
+            <p className="text-[13px] leading-relaxed">
+              {fairy.greeting ||
+                `Hi! I'm ${fairy.name}, your manor supervisor. Tell me what you'd like to accomplish and I'll coordinate the room sub-agents—or pause to ask you first.`}
+            </p>
+            <p className="text-[11px]" style={{ color: ui.textMuted }}>
+              Try starting an orchestration intake:
+            </p>
+          </div>
+        )}
+
+        {/* Quick intake chips when empty or idle */}
+        {chatHistory.length <= 1 && !hasPendingHitl && (
+          <div className="flex flex-wrap gap-1.5">
+            {STARTER_PROMPTS.map((starter) => (
+              <button
+                key={starter}
+                type="button"
+                disabled={isRunning}
+                onClick={() => onSendMessage(starter)}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50"
+                style={{
+                  backgroundColor: ui.chipBg,
+                  borderColor: ui.border,
+                  color: ui.text,
+                }}
+              >
+                {starter}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {chatHistory.map((msg) => {
+          const isUser = msg.role === 'user';
+          const hitl = msg.hitl;
+          const isPending = hitl?.status === 'pending';
+          const stepsOpen = Boolean(expandedSteps[msg.id]);
+
+          return (
+            <div
+              key={msg.id}
+              className={`flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}
+            >
+              <div
+                className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 border ${
+                  isUser ? 'rounded-br-sm' : 'rounded-bl-sm'
+                }`}
+                style={{
+                  backgroundColor: isUser ? ui.accent : ui.surfaceMuted,
+                  borderColor: isUser ? ui.accent : ui.border,
+                  color: isUser ? ui.accentText : ui.text,
+                }}
+              >
+                {isUser ? (
+                  <p className="text-[13px] leading-relaxed whitespace-pre-wrap">
+                    {msg.content}
+                  </p>
+                ) : (
+                  <MarkdownText content={msg.content} isDark={ui.isDark} />
+                )}
+              </div>
+
+              {/* Visited rooms */}
+              {!isUser && msg.visitedRooms && msg.visitedRooms.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 px-1">
+                  {msg.visitedRooms.map((rid) => {
+                    const roomName = rooms.find((r) => r.id === rid)?.name ?? rid;
+                    return (
+                      <button
+                        key={rid}
+                        type="button"
+                        onClick={() => onFocusRoom(rid)}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center gap-1 hover:opacity-80"
+                        style={{ backgroundColor: ui.chipBg, color: ui.textMuted }}
+                      >
+                        <MapPin className="w-2.5 h-2.5" />
+                        {roomName}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Collapsible trace steps */}
+              {!isUser && msg.steps && msg.steps.length > 0 && (
+                <div className="w-full">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedSteps((prev) => ({
+                        ...prev,
+                        [msg.id]: !prev[msg.id],
+                      }))
+                    }
+                    className="px-1.5 py-0.5 text-[11px] font-medium flex items-center gap-1 hover:opacity-80"
+                    style={{ color: ui.textMuted }}
+                  >
+                    {stepsOpen ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                    {msg.steps.length} workflow step{msg.steps.length > 1 ? 's' : ''}
+                  </button>
+                  {stepsOpen && (
+                    <div
+                      className="mt-1 rounded-xl border p-2.5 space-y-2"
+                      style={{
+                        backgroundColor: ui.surfaceMuted,
+                        borderColor: ui.border,
+                      }}
+                    >
+                      {msg.steps.map((st, idx) => (
+                        <div key={`${msg.id}-st-${idx}`} className="text-[11px] space-y-0.5">
+                          <div className="font-semibold flex items-center justify-between gap-2">
+                            <span>{st.nodeLabel}</span>
+                            {st.roomName && (
+                              <span
+                                className="font-normal text-[10px]"
+                                style={{ color: ui.textMuted }}
+                              >
+                                {st.roomName}
+                              </span>
+                            )}
+                          </div>
+                          <p style={{ color: ui.textMuted }}>{st.summary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Human-in-the-Loop Bot Requirements Card */}
+              {hitl && (
+                <div
+                  className="w-full rounded-xl border p-3 space-y-2.5"
+                  style={{
+                    backgroundColor: ui.hitlBg,
+                    borderColor: ui.hitlBorder,
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div
+                        className="text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1"
+                        style={{ color: ui.hitlAccent }}
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                        Input Required
+                      </div>
+                      <h3 className="text-[13px] font-semibold">{hitl.title}</h3>
+                    </div>
+                    {!isPending && (
+                      <span
+                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+                        style={{
+                          backgroundColor: ui.chipBg,
+                          color: ui.textMuted,
+                        }}
+                      >
+                        {hitl.status === 'resolved' ? 'Answered' : 'Skipped'}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-[12px] leading-relaxed" style={{ color: ui.textMuted }}>
+                    {hitl.reason}
+                  </p>
+
+                  {hitl.requiredInputs.length > 0 && (
+                    <div className="space-y-1">
+                      <div
+                        className="text-[10px] font-semibold uppercase tracking-wide"
+                        style={{ color: ui.textMuted }}
+                      >
+                        Requirements
+                      </div>
+                      <ul className="space-y-1">
+                        {hitl.requiredInputs.map((req, idx) => (
+                          <li
+                            key={`${hitl.id}-req-${idx}`}
+                            className="text-[12px] flex items-start gap-1.5"
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0"
+                              style={{ backgroundColor: ui.hitlAccent }}
+                            />
+                            <span>{req}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {isPending ? (
+                    <>
+                      {hitl.options.length > 0 && (
+                        <div className="space-y-1.5">
+                          {hitl.options.map((opt) => {
+                            const selected =
+                              selectedHitlOptions[msg.id] === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedHitlOptions((prev) => ({
+                                    ...prev,
+                                    [msg.id]: opt.value,
+                                  }))
+                                }
+                                className="w-full text-left px-2.5 py-2 rounded-lg border text-[12px] transition-colors"
+                                style={{
+                                  backgroundColor: selected
+                                    ? ui.accent
+                                    : ui.surface,
+                                  borderColor: selected
+                                    ? ui.accent
+                                    : ui.hitlBorder,
+                                  color: selected ? ui.accentText : ui.text,
+                                }}
+                              >
+                                <div className="font-semibold flex items-center justify-between gap-2">
+                                  <span>{opt.label}</span>
+                                  {selected && <Check className="w-3.5 h-3.5" />}
+                                </div>
+                                {opt.description && (
+                                  <div
+                                    className="text-[11px] mt-0.5 opacity-85"
+                                  >
+                                    {opt.description}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        value={hitlNotes[msg.id] ?? ''}
+                        onChange={(e) =>
+                          setHitlNotes((prev) => ({
+                            ...prev,
+                            [msg.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Add guidance or constraints (optional)…"
+                        className="w-full px-2.5 py-1.5 rounded-lg border text-[12px] focus:outline-none"
+                        style={{
+                          backgroundColor: ui.surface,
+                          borderColor: ui.hitlBorder,
+                          color: ui.text,
+                        }}
+                      />
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => {
+                            const chosenValue = selectedHitlOptions[msg.id];
+                            const note = (hitlNotes[msg.id] ?? '').trim();
+                            const chosenLabel =
+                              hitl.options.find((o) => o.value === chosenValue)
+                                ?.label ?? chosenValue;
+                            onResolveHitl(
+                              msg.id,
+                              note ||
+                                (chosenLabel
+                                  ? `Proceed with: ${chosenLabel}`
+                                  : 'Approved — please proceed with your best recommendation.'),
+                              chosenLabel,
+                            );
+                          }}
+                          className="flex-1 py-2 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                          style={{
+                            backgroundColor: ui.hitlAccent,
+                            color: '#ffffff',
+                          }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {hitl.approvalLabel || 'Approve & Continue'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => onDismissHitl(msg.id)}
+                          className="py-2 px-3 rounded-lg text-[12px] font-medium border hover:opacity-80 disabled:opacity-50"
+                          style={{
+                            backgroundColor: ui.surface,
+                            borderColor: ui.border,
+                            color: ui.textMuted,
+                          }}
+                        >
+                          Skip
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    hitl.resolution && (
+                      <p
+                        className="text-[11px] italic"
+                        style={{ color: ui.textMuted }}
+                      >
+                        Response: {hitl.resolution}
+                      </p>
+                    )
+                  )}
+                </div>
+              )}
+
+              {/* Suggested Tasks */}
+              {!isUser && msg.suggestedTasks && msg.suggestedTasks.length > 0 && (
+                <div className="w-full space-y-1">
+                  {msg.suggestedTasks.map((t, idx) => {
+                    const key = `${msg.id}-task-${idx}`;
+                    const done = Boolean(addedTasks[key]);
+                    const roomName =
+                      rooms.find((r) => r.id === t.roomId)?.name ?? t.roomId;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={done}
+                        onClick={() => {
+                          onAcceptTask(t);
+                          setAddedTasks((prev) => ({ ...prev, [key]: true }));
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
+                        style={{
+                          backgroundColor: ui.surfaceMuted,
+                          borderColor: ui.border,
+                        }}
+                      >
+                        <span className="truncate">
+                          <strong>{roomName}:</strong> {t.title}
+                        </span>
+                        <span
+                          className="shrink-0 flex items-center gap-0.5 font-semibold"
+                          style={{ color: ui.accent }}
+                        >
+                          {done ? (
+                            <>
+                              <Check className="w-3 h-3" /> Added
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="w-3 h-3" /> Task
+                            </>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Suggested Note */}
+              {!isUser && msg.suggestedNote && (
+                <button
+                  type="button"
+                  disabled={Boolean(addedNotes[msg.id])}
+                  onClick={() => {
+                    if (!msg.suggestedNote) return;
+                    onAcceptNote(msg.suggestedNote);
+                    setAddedNotes((prev) => ({ ...prev, [msg.id]: true }));
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
+                  style={{
+                    backgroundColor: ui.surfaceMuted,
+                    borderColor: ui.border,
+                  }}
+                >
+                  <span className="truncate">
+                    Save note: <strong>{msg.suggestedNote.title}</strong>
+                  </span>
+                  <span
+                    className="shrink-0 flex items-center gap-0.5 font-semibold"
+                    style={{ color: ui.accent }}
+                  >
+                    {addedNotes[msg.id] ? (
+                      <>
+                        <Check className="w-3 h-3" /> Saved
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3 h-3" /> Save
+                      </>
+                    )}
+                  </span>
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        {isRunning && (
+          <div
+            className="flex items-center gap-2 px-3 py-2 rounded-xl border text-[12px]"
+            style={{
+              backgroundColor: ui.surfaceMuted,
+              borderColor: ui.border,
+              color: ui.textMuted,
+            }}
+          >
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>Thinking through your manor rooms…</span>
+          </div>
+        )}
+      </div>
+
+      {/* Composer */}
+      <form
+        onSubmit={handleSubmit}
+        className="p-3 border-t flex items-center gap-2 shrink-0"
+        style={{
+          backgroundColor: ui.surfaceMuted,
+          borderColor: ui.border,
+        }}
+      >
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          disabled={isRunning}
+          placeholder={`Ask ${fairy.name} to orchestrate…`}
+          className="flex-1 px-3 py-2 rounded-xl border text-[13px] focus:outline-none disabled:opacity-60"
+          style={{
+            backgroundColor: ui.surface,
+            borderColor: ui.border,
+            color: ui.text,
+          }}
+        />
+        <button
+          type="submit"
+          disabled={isRunning || !draft.trim()}
+          aria-label="Send message"
+          className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+          style={{
+            backgroundColor: ui.accent,
+            color: ui.accentText,
+          }}
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      </form>
+    </section>
+  );
+}
