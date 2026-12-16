@@ -241,7 +241,7 @@ describe('PUT /api/manor route (F-02/F-03/F-04)', () => {
 
 describe('GET/POST /api/manor route', () => {
   it('GET returns 200 with a full state including revision', async () => {
-    const res = await manorRoute.GET();
+    const res = await manorRoute.GET(new NextRequest('http://localhost/api/manor'));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(Array.isArray(body.rooms)).toBe(true);
@@ -266,7 +266,7 @@ describe('GET/POST /api/manor route', () => {
 
 describe('GET /api/manor never leaks internals on failure', () => {
   it('returns a generic message shape', async () => {
-    const res = await manorRoute.GET();
+    const res = await manorRoute.GET(new NextRequest('http://localhost/api/manor'));
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text).not.toContain('sqlite3');

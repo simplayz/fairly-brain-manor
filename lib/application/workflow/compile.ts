@@ -17,6 +17,7 @@ import type { BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { z } from 'zod';
+import { withSpan, logEvent } from '@/lib/observability/tracing';
 import type { ManorRoom, StateGraphWorkflow, StateGraphNode } from '@/lib/types';
 import {
   buildSupervisorSystemInstruction,
@@ -268,7 +269,10 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       };
     }
     try {
-      const execution = await executor(state);
+      const execution = await withSpan('workflow.node', async (span) => {
+        span.setAttribute('manor.node.type', node.type);
+        return executor(state);
+      }, { expectedError: isGraphInterrupt });
       const durationMs = Date.now() - startedAt;
       onEvent?.({
         type: 'node_end',
@@ -398,10 +402,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       }
       const { selected, missing } = selectTools(toolRegistry, node.tools);
       if (missing.length > 0) {
-        console.warn(
-          `[workflow] node "${node.id}" references unknown tools:`,
-          missing,
-        );
+        logEvent('WARN', 'workflow.warning');
       }
       type Invoker = {
         invoke(
@@ -443,7 +444,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
           const registered = toolRegistry[call.name];
           if (!registered) continue;
           const args = (call.args ?? {}) as Record<string, unknown>;
-          const result = String(await registered.invoke(args));
+          const result = String(await withSpan('workflow.tool', () => registered.invoke(args)));
           toolCalls.push({
             name: call.name,
             args: JSON.stringify(args).slice(0, 400),
@@ -483,7 +484,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         const registered = toolRegistry[name];
         if (!registered) continue;
         const args = defaultToolArgs(name, roomId);
-        const result = String(await registered.invoke(args));
+        const result = String(await withSpan('workflow.tool', () => registered.invoke(args)));
         toolCalls.push({
           name,
           args: JSON.stringify(args),
@@ -621,9 +622,9 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
             roomId: extracted.suggestedNote.roomId,
           };
         }
-      } catch (err) {
-        // Suggestions are best-effort; the answer itself already succeeded.
-        console.warn('[workflow] suggestion extraction failed:', err);
+      } catch {
+        // Suggestions are best-effort; do not log provider errors or content.
+        logEvent('WARN', 'workflow.warning');
       }
 
       return {
@@ -699,9 +700,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
     groups.set(edge.source, list);
   }
   if (dropped > 0) {
-    console.warn(
-      `[workflow] ${dropped} dangling or self-referential edge(s) omitted`,
-    );
+    logEvent('WARN', 'workflow.warning');
   }
 
   for (const [source, edges] of groups) {

@@ -560,13 +560,17 @@ cp .env.example .env.local
 | `OPENCODE_API_KEY` | Yes (for AI) | — | Server-side API key used by `POST /api/agent` |
 | `OPENCODE_MODEL` | No | `deepseek-v4.1-flash` | Model override for `POST /api/agent` and the LangGraph runtime (single constant in `lib/ai/model.ts`) |
 | `OPENCODE_BASE_URL` | No | `https://opencode.ai/inference/go/openai/v1` | Server-side OpenAI-compatible endpoint override |
-
 | `DATABASE_URL` | No | `file:./data/manor.db` | Local SQLite file path (`file:...`) or remote libSQL/Turso URL |
 | `LIBSQL_AUTH_TOKEN` | No | — | Auth token for remote libSQL/Turso databases |
 | `APP_URL` | No | — | Canonical deployment origin — added to the CSRF/Origin allowlist for mutating requests (F-04); same-host origins pass without it |
 | `MANOR_API_TOKEN` | No | — | When set, all API routes require `Authorization: Bearer <token>` |
 | `ALLOW_LOCAL_NO_AUTH` | No | `false` | Explicit opt-out to keep API routes open in production (otherwise fail-closed, F-04) |
 | `MANOR_CHECKPOINT_DB` | No | `file:data/langgraph.db` | LangGraph checkpointer file for HITL interrupt/resume threads (F-01) |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | No | — | Full OTLP HTTP trace collector URL; trace export disabled when no endpoint is set |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | Alternative OTLP HTTP collector base URL |
+| `OTEL_SERVICE_NAME` | No | `storybook-manor` | Service name on exported traces |
+
+API requests and workflow/tool/provider operations use W3C trace context. API event logs are JSON with trace/span IDs when available; prompts, keys, request bodies and raw exceptions are not logged by this instrumentation. Trace export is opt-in via the endpoints above; configure collector security and retention for your deployment. The provider HTTP span measures time to response headers, not full streaming completion. HTTP request spans similarly end when the SSE response is returned; the child workflow span covers the streamed execution. Trace export is batched; buffered spans may be lost on abrupt process termination.
 
 The configured model must support named tool choice for structured output. Models restricted to `tool_choice: auto` are not currently supported.
 
@@ -692,7 +696,7 @@ fairly-brain-manor/
 
 Key tracked issues documented in detail in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md):
 
-1. **DeepAgents and rich responses:** The existing workflow uses LangGraph and OpenCode; DeepAgents orchestration, dynamic profile/VFS, distributed tracing, and rich fairy responses are still planned.
+1. **DeepAgents and rich responses:** The existing workflow uses LangGraph and OpenCode; DeepAgents orchestration, dynamic profile/VFS, and rich fairy responses are still planned.
 2. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
 3. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
 4. **DB write amplification (`F-09`):** Every save re-runs DDL, wipes/reinserts all 7 tables, truncates chat to 80 messages, and lacks WAL mode, indexes, and granular CRUD routes.

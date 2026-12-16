@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Command } from '@langchain/langgraph';
+import { SpanStatusCode } from '@opentelemetry/api';
 import type {
   AgentRunStep,
   GraphNodeType,
@@ -12,6 +13,7 @@ import {
 } from '@/lib/application/dto/schemas';
 import { agentOutputSchema } from '@/lib/application/dto/agent-output';
 import { createChatModel } from '@/lib/ai/model';
+import { withHttpTrace, withSpan, logEvent } from '@/lib/observability/tracing';
 import { getManorCheckpointer } from '@/lib/ai/checkpointer';
 import {
   compileManorWorkflow,
@@ -101,7 +103,7 @@ function toAgentRunStep(entry: RunLogEntry): AgentRunStep {
  * `{mode:'hitl_reply', threadId, resume}` and receives a fresh stream that
  * continues from the persisted checkpoint (survives server restart — F-01).
  */
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   // ---- guards (unchanged F-04 order: origin → auth → size → parse) ------
   const origin = checkOrigin(req);
   if (!origin.ok) return origin.response;
@@ -166,6 +168,7 @@ export async function POST(req: NextRequest) {
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      return withSpan('agent.workflow', async (span) => {
       const send = (event: string, data: unknown) => {
         if (closed) return;
         controller.enqueue(
@@ -279,10 +282,8 @@ export async function POST(req: NextRequest) {
         // client — graph state is already clamped, so this must hold.
         const validated = agentOutputSchema.safeParse(donePayload);
         if (!validated.success) {
-          console.error(
-            '[api/agent POST] done payload failed contract validation:',
-            JSON.stringify(validated.error.issues.slice(0, 5)),
-          );
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          logEvent('ERROR', 'agent.output.invalid');
           send('error', { error: 'Agent workflow execution failed.' });
           close();
           return;
@@ -291,6 +292,7 @@ export async function POST(req: NextRequest) {
         send('done', donePayload);
         close();
       } catch (err) {
+        span.setStatus({ code: SpanStatusCode.ERROR });
         // Sanitized 500-equivalent over SSE (F-04: no raw err.message).
         serverError(
           'api/agent POST stream',
@@ -300,6 +302,7 @@ export async function POST(req: NextRequest) {
         send('error', { error: 'Agent workflow execution failed.' });
         close();
       }
+      });
     },
   });
 
@@ -311,4 +314,8 @@ export async function POST(req: NextRequest) {
       'X-Accel-Buffering': 'no',
     },
   });
+}
+
+export async function POST(req: NextRequest) {
+  return withHttpTrace(req, 'POST', '/api/agent', () => handlePost(req));
 }

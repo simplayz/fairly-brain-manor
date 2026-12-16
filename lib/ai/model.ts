@@ -1,6 +1,7 @@
 /** Server-side OpenCode Go model configuration shared by the workflow. */
 import { randomUUID } from 'node:crypto';
 import { ChatOpenAI } from '@langchain/openai';
+import { tracedProviderFetch } from '@/lib/observability/tracing';
 
 export const DEFAULT_OPENCODE_MODEL = 'deepseek-v4.1-flash';
 export const DEFAULT_OPENCODE_BASE_URL = 'https://opencode.ai/inference/go/openai/v1';
@@ -24,6 +25,7 @@ export function createChatModel(overrides: ChatModelOverrides = {}): ChatOpenAI 
     streaming: true,
     configuration: {
       baseURL: process.env.OPENCODE_BASE_URL?.trim() || DEFAULT_OPENCODE_BASE_URL,
+      fetch: tracedProviderFetch,
       defaultHeaders: {
         'User-Agent': 'storybook-manor/0.1',
         'x-opencode-session': randomUUID(),

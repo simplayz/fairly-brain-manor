@@ -8,6 +8,7 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { logEvent } from '@/lib/observability/tracing';
 
 export type GuardResult = { ok: true } | { ok: false; response: NextResponse };
 
@@ -157,10 +158,8 @@ export function tooManyRequests(): NextResponse {
  * 500 — never raw `err.message` or stack traces (AGENTS §3.2).
  */
 export function serverError(route: string, err: unknown, fallback: string): NextResponse {
-  if (err instanceof Error) {
-    console.error(`[${route}] ${err.name}: ${err.message}`, err.stack);
-  } else {
-    console.error(`[${route}]`, err);
-  }
+  void route;
+  void err;
+  logEvent('ERROR', 'http.error');
   return NextResponse.json({ error: fallback }, { status: 500 });
 }

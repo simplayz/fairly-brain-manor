@@ -267,6 +267,43 @@ beforeEach(async () => {
 });
 
 describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', () => {
+  it('keeps the inbound trace through the streamed graph and tool nodes', async () => {
+    const { trace, context } = await import('@opentelemetry/api');
+    const { AsyncLocalStorageContextManager } = await import('@opentelemetry/context-async-hooks');
+    const { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } = await import('@opentelemetry/sdk-trace');
+    const exporter = new InMemorySpanExporter();
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+    const manager = new AsyncLocalStorageContextManager().enable();
+    context.setGlobalContextManager(manager);
+    trace.setGlobalTracerProvider(provider);
+    try {
+      chatModelMock.invoke
+        .mockResolvedValueOnce({ content: '', tool_calls: [{ name: 'search_room_notes', args: { roomId: 'library', query: 'focus' }, id: 'trace-call' }] })
+        .mockResolvedValueOnce({ content: 'Found a note' });
+      const request = post(basePayload);
+      const traceId = '1234567890abcdef1234567890abcdef';
+      request.headers.set('traceparent', `00-${traceId}-1234567890abcdef-01`);
+      const response = await agentRoute.POST(request);
+      expect(await response.text()).toContain('event: done');
+      const spans = exporter.getFinishedSpans();
+      const root = spans.find((span) => span.name === 'POST /api/agent');
+      const workflow = spans.find((span) => span.name === 'agent.workflow');
+      const node = spans.find((span) => span.name === 'workflow.node');
+      const tool = spans.find((span) => span.name === 'workflow.tool');
+      expect(root?.spanContext().traceId).toBe(traceId);
+      expect(workflow?.spanContext().traceId).toBe(traceId);
+      expect(workflow?.parentSpanContext?.spanId).toBe(root?.spanContext().spanId);
+      expect(node?.spanContext().traceId).toBe(traceId);
+      expect(tool?.spanContext().traceId).toBe(traceId);
+      expect(spans.some((span) => span.name === 'workflow.node' && span.spanContext().spanId === tool?.parentSpanContext?.spanId)).toBe(true);
+    } finally {
+      trace.disable();
+      context.disable();
+      manager.disable();
+      await provider.shutdown();
+    }
+  });
+
   it('streams node events and a done payload with real step durations', async () => {
     const { status, events } = await postSse(basePayload);
     expect(status).toBe(200);

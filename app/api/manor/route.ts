@@ -16,6 +16,7 @@ import { RevisionConflictError } from '@/lib/domain/errors';
 import { readManorStateFromDb, writeManorStateToDb } from '@/lib/db';
 import { ManorState } from '@/lib/types';
 import { MANOR_THEMES } from '@/lib/themes';
+import { withHttpTrace } from '@/lib/observability/tracing';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -30,7 +31,7 @@ const THEME_IDS = new Set<string>(MANOR_THEMES.map((t) => t.id));
 
 const VALID_STATE_VERSION_FLOOR = 5;
 
-export async function GET() {
+async function handleGet() {
   try {
     const state = await hydrateManor(manorRepository);
     return NextResponse.json(state, { status: 200 });
@@ -39,7 +40,7 @@ export async function GET() {
   }
 }
 
-export async function PUT(req: NextRequest) {
+async function handlePut(req: NextRequest) {
   try {
     const origin = checkOrigin(req);
     if (!origin.ok) return origin.response;
@@ -132,7 +133,7 @@ export async function PUT(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   try {
     const origin = checkOrigin(req);
     if (!origin.ok) return origin.response;
@@ -159,4 +160,16 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return serverError('api/manor POST', err, 'Database action failed.');
   }
+}
+
+export async function GET(req: NextRequest) {
+  return withHttpTrace(req, 'GET', '/api/manor', handleGet);
+}
+
+export async function PUT(req: NextRequest) {
+  return withHttpTrace(req, 'PUT', '/api/manor', () => handlePut(req));
+}
+
+export async function POST(req: NextRequest) {
+  return withHttpTrace(req, 'POST', '/api/manor', () => handlePost(req));
 }
