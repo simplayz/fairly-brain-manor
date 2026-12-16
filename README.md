@@ -696,6 +696,8 @@ fairly-brain-manor/
 
 Key tracked issues documented in detail in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md):
 
+**Profile persistence foundation:** Confirmed profile facts and pending approval proposals have separate SQLite tables and revision checks. This is an internal storage layer only: profile review UI, authenticated approval endpoints, VFS, and agent integration are not yet available. Profile data is stored in the configured database without application-level encryption. The existing manor reset does not delete profile records; dedicated user-facing review and deletion controls are still required.
+
 1. **DeepAgents and rich responses:** The existing workflow uses LangGraph and OpenCode; DeepAgents orchestration, dynamic profile/VFS, and rich fairy responses are still planned.
 2. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
 3. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
