@@ -111,6 +111,53 @@ function addBeveledVoxelRun(
   target.add(inst);
 }
 
+/** Texture slots a material may hold — released on rig teardown (F-07). */
+const MATERIAL_TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'alphaMap',
+  'bumpMap',
+  'displacementMap',
+  'specularMap',
+  'lightMap',
+  'envMap',
+] as const;
+
+/**
+ * Shared teardown for every fairy rig (F-07): geometry, materials,
+ * `InstancedMesh` instance buffers (a plain material/geometry dispose never
+ * releases those), and — for custom GLBs — every texture their materials
+ * reference, which `material.dispose()` alone leaves allocated on the GPU.
+ */
+function disposeRigResources(root: THREE.Object3D, disposeTextures = false): void {
+  const disposedTex = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    const inst = obj as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) inst.dispose();
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (disposeTextures) {
+          for (const slot of MATERIAL_TEXTURE_SLOTS) {
+            const tex = (m as unknown as Record<string, THREE.Texture | null>)[slot];
+            if (tex && tex.isTexture && !disposedTex.has(tex)) {
+              disposedTex.add(tex);
+              tex.dispose();
+            }
+          }
+        }
+        m.dispose();
+      }
+    }
+  });
+}
+
 /**
  * Builds an intricately sculpted beveled pixel-fairy bot using hundreds of high-poly
  * RoundedBoxGeometry micro-voxels, double-layered iridescent wings, expressive catchlight eyes,
@@ -825,14 +872,7 @@ export function buildVoxelFairyRig(
       haloRing.rotation.z = elapsed * 0.4;
     },
     dispose: () => {
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material.dispose();
-        }
-      });
+      disposeRigResources(root);
     },
   };
 }
@@ -1015,14 +1055,9 @@ export async function loadCustomFairyGlb(
       haloRing.rotation.z = elapsed * 0.4;
     },
     dispose: () => {
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material.dispose();
-        }
-      });
+      // Custom GLB rigs own loaded textures too (F-07 — map/normalMap/
+      // roughnessMap/emissiveMap/aoMap survive a plain material dispose).
+      disposeRigResources(root, true);
     },
   };
 }

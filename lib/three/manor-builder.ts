@@ -2750,7 +2750,26 @@ export function buildStorybookManor(
             }
           }
         }
+        // Materials parked on userData (created by furniture builders but
+        // unused by this item's type) never appear on a mesh — dispose them
+        // here or they leak on every rebuild (F-07).
+        const parked = obj.userData?.materials as THREE.Material[] | undefined;
+        if (Array.isArray(parked)) {
+          for (const m of parked) {
+            if (!disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        }
+        // Instance buffers are not geometry: InstancedMesh.dispose() releases
+        // instanceMatrix/instanceColor without touching shared geometry (F-07).
+        const inst = obj as THREE.InstancedMesh;
+        if (inst.isInstancedMesh) inst.dispose();
       });
+      // The smoke base template is cloned per puff and never added to the
+      // scene, so the traverse above can never reach it (F-07).
+      smokeMatBase.dispose();
     },
   };
 }

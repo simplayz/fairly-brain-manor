@@ -946,6 +946,11 @@ export function buildFurnitureItem(
   shadow.castShadow = false;
   shadow.receiveShadow = false;
 
+  // Park every pre-built material on the group so the manor teardown can
+  // dispose the ones this item's type never used (F-07 — otherwise each
+  // unused material leaks on every rebuild).
+  group.userData.materials = [woodMat, darkWoodMat, accentMat, brassMat, paperMat];
+
   group.scale.setScalar(item.scale || 1);
   group.rotation.y = item.rotationY || 0;
   return group;

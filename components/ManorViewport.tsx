@@ -1,6 +1,12 @@
 'use client';
 
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -150,10 +156,10 @@ function getPresetPose(
   };
 }
 
-export const ManorViewport = React.forwardRef<
+const ManorViewportInner = React.forwardRef<
   ManorViewportHandle,
   ManorViewportProps
->(function ManorViewport(
+>(function ManorViewportInner(
   {
     state,
     activeRoomId,
@@ -174,6 +180,7 @@ export const ManorViewport = React.forwardRef<
 ) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
 
   // Refs holding mutable scene state so React updates never tear down WebGL
   const stateRef = useRef(state);
@@ -218,41 +225,92 @@ export const ManorViewport = React.forwardRef<
     rim: THREE.DirectionalLight;
   } | null>(null);
 
-  const manorGeometryKey = JSON.stringify({
-    themeId: state.themeId,
-    roofColor: state.roofColor,
-    roofAccentColor: state.roofAccentColor,
-    exteriorWallColor: state.exteriorWallColor,
-    shutterColor: state.shutterColor,
-    enableFloor3: state.enableFloor3,
-    rooms: state.rooms.map((r) => ({
-      id: r.id,
-      floor: r.floor,
-      bounds: r.bounds,
-      wallColor: r.wallColor,
-      trimColor: r.trimColor,
-      rugColor: r.rugColor,
-      floorMaterial: r.floorMaterial,
-      lampIntensity: r.lampIntensity,
-      hidden: r.hidden,
-    })),
-    items: state.items,
-  });
+  // Structural key: everything that actually requires rebuilding the manor
+  // mesh. Memoized with granular deps so chat/notes renders never stringify
+  // (F-07), and excludes lampIntensity + item transforms — those are patched
+  // in place by the effect below instead of tearing the scene down.
+  const manorGeometryKey = useMemo(
+    () =>
+      JSON.stringify({
+        themeId: state.themeId,
+        roofColor: state.roofColor,
+        roofAccentColor: state.roofAccentColor,
+        exteriorWallColor: state.exteriorWallColor,
+        shutterColor: state.shutterColor,
+        enableFloor3: state.enableFloor3,
+        rooms: state.rooms.map((r) => ({
+          id: r.id,
+          floor: r.floor,
+          bounds: r.bounds,
+          wallColor: r.wallColor,
+          trimColor: r.trimColor,
+          rugColor: r.rugColor,
+          floorMaterial: r.floorMaterial,
+          hidden: r.hidden,
+        })),
+        items: state.items.map((it) => ({
+          id: it.id,
+          roomId: it.roomId,
+          type: it.type,
+          label: it.label,
+          primaryColor: it.primaryColor,
+          accentColor: it.accentColor,
+          linkedNoteId: it.linkedNoteId ?? null,
+        })),
+      }),
+    [
+      state.themeId,
+      state.roofColor,
+      state.roofAccentColor,
+      state.exteriorWallColor,
+      state.shutterColor,
+      state.enableFloor3,
+      state.rooms,
+      state.items,
+    ],
+  );
 
-  const fairyKey = JSON.stringify({
-    skinColor: state.fairy.skinColor,
-    hairColor: state.fairy.hairColor,
-    hairStyle: state.fairy.hairStyle,
-    dressColor: state.fairy.dressColor,
-    accentColor: state.fairy.accentColor,
-    wingColor: state.fairy.wingColor,
-    wingStyle: state.fairy.wingStyle,
-    wandStyle: state.fairy.wandStyle,
-    scale: state.fairy.scale,
-    voxelDetail: state.fairy.voxelDetail,
-    pixelizeCustomGlb: state.fairy.pixelizeCustomGlb,
-    customGlbName: state.fairy.customGlbName,
-  });
+  // Patchable key: slider-driven fields applied to the live scene handles.
+  const manorPatchKey = useMemo(
+    () =>
+      JSON.stringify({
+        lamps: state.rooms.map((r) => ({ id: r.id, v: r.lampIntensity })),
+        transforms: state.items.map((it) => ({
+          id: it.id,
+          x: it.x,
+          y: it.y,
+          z: it.z,
+          rotationY: it.rotationY,
+          scale: it.scale,
+        })),
+      }),
+    [state.rooms, state.items],
+  );
+
+  const fairyKey = useMemo(
+    () =>
+      JSON.stringify({
+        skinColor: state.fairy.skinColor,
+        hairColor: state.fairy.hairColor,
+        hairStyle: state.fairy.hairStyle,
+        dressColor: state.fairy.dressColor,
+        accentColor: state.fairy.accentColor,
+        wingColor: state.fairy.wingColor,
+        wingStyle: state.fairy.wingStyle,
+        wandStyle: state.fairy.wandStyle,
+        scale: state.fairy.scale,
+        voxelDetail: state.fairy.voxelDetail,
+        pixelizeCustomGlb: state.fairy.pixelizeCustomGlb,
+        customGlbName: state.fairy.customGlbName,
+      }),
+    [state.fairy],
+  );
+
+  // Keys the initial build was made with — effects #2/#3 skip when unchanged
+  // so mount (and React 19 StrictMode's double invoke) never rebuilds.
+  const lastManorKeyRef = useRef<string | null>(null);
+  const lastFairyKeyRef = useRef<string | null>(null);
+  const lastGlbBufferRef = useRef<ArrayBuffer | null>(null);
 
   // Expose imperative actions to parent page
   useImperativeHandle(ref, () => ({
@@ -312,10 +370,24 @@ export const ManorViewport = React.forwardRef<
     camera.position.set(3.8, 13.8, 25.4);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      // F-07: no-WebGL browsers must degrade to a readable fallback,
+      // not crash the app.
+      sceneRef.current = null;
+      cameraRef.current = null;
+      setInitError(
+        err instanceof Error && err.message
+          ? `3D view could not start: ${err.message}`
+          : '3D view could not start — WebGL is unavailable on this device.',
+      );
+      return;
+    }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = initialMood.exposure;
@@ -339,9 +411,11 @@ export const ManorViewport = React.forwardRef<
 
     // Studio PBR environment reflections via RoomEnvironment (zero external HDRs)
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const roomEnv = new RoomEnvironment();
+    const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
     scene.environment = envTex;
     pmrem.dispose();
+    roomEnv.dispose(); // F-07: dispose the env scene's own GPU buffers
 
     // Balanced warm/cool 3-point lighting rig
     const hemi = new THREE.HemisphereLight(
@@ -405,6 +479,12 @@ export const ManorViewport = React.forwardRef<
     fairyRig.root.position.copy(fairyPosRef.current);
     scene.add(fairyRig.root);
     fairyRigRef.current = fairyRig;
+
+    // Record which keys this initial build satisfies so effects #2/#3 skip
+    // their first invocation instead of disposing + rebuilding (F-07).
+    lastManorKeyRef.current = manorGeometryKey;
+    lastFairyKeyRef.current = fairyKey;
+    lastGlbBufferRef.current = customGlbBuffer;
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -520,31 +600,111 @@ export const ManorViewport = React.forwardRef<
     };
     window.addEventListener('resize', onResize);
 
-    // Lossless frame loop with software-WebGL pacing via afterDraw
+    // Lossless frame loop with software-WebGL pacing via afterDraw.
+    // F-07: exactly one pending frame handle (`pending`), the loop pauses
+    // while `document.hidden` (no GPU/battery drain in background tabs), and
+    // fence-sync objects are deleted on every path — including teardown
+    // while still unsignaled. Falls back to a plain timer when WebGL2
+    // fences are unavailable instead of assuming them.
     let frameId = 0;
     let disposed = false;
+    let rafPaused = false;
+    let pending = false;
+    let pendingSync: WebGLSync | null = null;
     const clock = new THREE.Clock();
     let elapsed = 0;
 
-    function afterDraw(cb: () => void) {
+    const clearPending = () => {
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      if (pendingSync) {
+        try {
+          const gl = renderer.getContext() as WebGL2RenderingContext;
+          if (typeof gl.deleteSync === 'function') gl.deleteSync(pendingSync);
+        } catch {
+          /* context already lost */
+        }
+        pendingSync = null;
+      }
+      pending = false;
+    };
+
+    function scheduleNext(delayMs = 0) {
+      if (disposed || rafPaused || pending) return;
+      pending = true;
+      if (delayMs > 0) {
+        frameId = window.setTimeout(() => {
+          pending = false;
+          tick();
+        }, delayMs);
+      } else {
+        frameId = requestAnimationFrame(() => {
+          pending = false;
+          tick();
+        });
+      }
+    }
+
+    function afterDraw() {
       const gl = renderer.getContext() as WebGL2RenderingContext;
+      const canFence =
+        typeof gl.fenceSync === 'function' &&
+        typeof gl.SYNC_GPU_COMMANDS_COMPLETE !== 'undefined';
+      if (!canFence) {
+        scheduleNext(90);
+        return;
+      }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      pendingSync = sync;
+      pending = true;
       gl.flush();
       const poll = () => {
-        if (disposed) return;
-        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (disposed || rafPaused || !sync) {
+          if (sync) {
+            try {
+              gl.deleteSync(sync);
+            } catch {
+              /* context already lost */
+            }
+          }
+          if (pendingSync === sync) pendingSync = null;
+          pending = false;
+          return;
+        }
+        const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (status === gl.UNSIGNALED) {
           frameId = window.setTimeout(poll, 5);
         } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          try {
+            gl.deleteSync(sync);
+          } catch {
+            /* context already lost */
+          }
+          if (pendingSync === sync) pendingSync = null;
+          pending = false;
+          scheduleNext(80);
         }
       };
       frameId = window.setTimeout(poll, 5);
     }
 
+    // Pause/resume with tab visibility (F-07): hidden ⇒ cancel the pending
+    // frame and fence; visible ⇒ restart cleanly with a fresh delta so the
+    // camera/fairy don't jump across the hidden interval.
+    const handleVisibility = () => {
+      if (document.hidden) {
+        rafPaused = true;
+        clearPending();
+      } else if (rafPaused && !disposed) {
+        rafPaused = false;
+        clock.getDelta();
+        scheduleNext();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     function tick() {
-      if (disposed) return;
+      if (disposed || rafPaused) return;
       const dt = Math.min(0.05, clock.getDelta());
       elapsed += dt;
 
@@ -683,17 +843,18 @@ export const ManorViewport = React.forwardRef<
       controls.update();
       renderer.render(scene, camera);
 
-      if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      if (isSoftwareGl) afterDraw();
+      else scheduleNext();
     }
 
     onReady?.();
-    frameId = requestAnimationFrame(tick);
+    scheduleNext();
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      rafPaused = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearPending();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -711,6 +872,16 @@ export const ManorViewport = React.forwardRef<
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
+      // Drop scene handles so post-unmount effects can never touch
+      // disposed resources (and StrictMode re-init starts clean).
+      sceneRef.current = null;
+      cameraRef.current = null;
+      controlsRef.current = null;
+      rendererRef.current = null;
+      texturesRef.current = null;
+      manorRef.current = null;
+      fairyRigRef.current = null;
+      lightsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -720,6 +891,10 @@ export const ManorViewport = React.forwardRef<
     const scene = sceneRef.current;
     const textures = texturesRef.current;
     if (!scene || !textures) return;
+    // Skip when the live scene already matches this key — the initial mount
+    // (and StrictMode's re-invocation) must not dispose + rebuild (F-07).
+    if (lastManorKeyRef.current === manorGeometryKey) return;
+    lastManorKeyRef.current = manorGeometryKey;
 
     if (manorRef.current) {
       scene.remove(manorRef.current.root);
@@ -739,10 +914,43 @@ export const ManorViewport = React.forwardRef<
     });
   }, [manorGeometryKey]);
 
+  // 2b. Patch slider edits (lamp intensity, furniture x/z/rotation/scale)
+  // directly onto the live scene handles — never a full rebuild (F-07).
+  useEffect(() => {
+    const m = manorRef.current;
+    if (!m) return;
+    for (const it of stateRef.current.items) {
+      const g = m.itemGroups.get(it.id);
+      if (!g) continue;
+      g.position.set(it.x, it.y, it.z);
+      g.rotation.y = it.rotationY;
+      g.scale.setScalar(it.scale);
+    }
+    for (const r of stateRef.current.rooms) {
+      const light = m.roomGlowLights.get(r.id);
+      if (!light) continue;
+      // Mirrors the build-time intensity (lampIntensity * 2.15); the
+      // per-frame atmosphere update applies the flicker on top.
+      const base = r.lampIntensity * 2.15;
+      light.userData.baseIntensity = base;
+      light.intensity = base;
+    }
+  }, [manorPatchKey]);
+
   // 3. Rebuild pixelized fairy avatar (or load custom GLB) when customized
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
+    // Skip when the live rig already matches — mount/StrictMode must not
+    // dispose + rebuild the fairy either (F-07).
+    if (
+      fairyKey === lastFairyKeyRef.current &&
+      customGlbBuffer === lastGlbBufferRef.current
+    ) {
+      return;
+    }
+    lastFairyKeyRef.current = fairyKey;
+    lastGlbBufferRef.current = customGlbBuffer;
     let cancelled = false;
 
     const replaceRig = (newRig: FairyAvatarRig) => {
@@ -824,16 +1032,70 @@ export const ManorViewport = React.forwardRef<
         className="w-full h-full cursor-grab active:cursor-grabbing"
         aria-label="Interactive 3D Storybook Manor"
       />
-      {contextLost && (
+      {(contextLost || initError) && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#f5ede0] text-[#3a3026] p-8">
           <div className="max-w-sm text-center space-y-2">
-            <h2 className="font-display text-xl font-semibold">3D View Paused</h2>
+            <h2 className="font-display text-xl font-semibold">
+              {initError ? '3D View Unavailable' : '3D View Paused'}
+            </h2>
             <p className="text-sm text-[#6b5a4b]">
-              The WebGL graphics context was interrupted. Refresh the page if it does not restore automatically.
+              {initError ??
+                'The WebGL graphics context was interrupted. Refresh the page if it does not restore automatically.'}
             </p>
           </div>
         </div>
       )}
     </div>
+  );
+});
+
+/**
+ * F-07: any render-phase or effect error inside the viewport (scene build,
+ * GPU alloc) degrades to a readable fallback instead of unmounting the app.
+ */
+class ViewportErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('ManorViewport crashed:', error);
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="relative w-full h-full">
+          <div className="absolute inset-0 flex items-center justify-center bg-[#f5ede0] text-[#3a3026] p-8">
+            <div className="max-w-sm text-center space-y-2">
+              <h2 className="font-display text-xl font-semibold">
+                3D View Unavailable
+              </h2>
+              <p className="text-sm text-[#6b5a4b]">
+                The 3D scene could not start on this device. Try a browser
+                with WebGL enabled, or refresh to retry.
+              </p>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const ManorViewport = React.forwardRef<
+  ManorViewportHandle,
+  ManorViewportProps
+>(function ManorViewport(props, ref) {
+  return (
+    <ViewportErrorBoundary>
+      <ManorViewportInner ref={ref} {...props} />
+    </ViewportErrorBoundary>
   );
 });
