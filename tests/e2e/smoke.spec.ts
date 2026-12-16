@@ -238,3 +238,34 @@ test('furniture edits persist and deleting a linked note unlinks it', async ({ p
   expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4 });
   expect((await getItem())?.linkedNoteId).toBeUndefined();
 });
+
+test('deleting a custom room clears links from furniture in other rooms', async ({ page }) => {
+  const initial = await (await page.request.get('/api/manor')).json();
+  const noteId = 'cross-room-deletion-note';
+  const roomId = 'cross-room-deletion-annex';
+  const room = {
+    ...initial.rooms[0], id: roomId, name: 'Cross-room Annex', isCustom: true, hidden: false,
+    notes: [{ id: noteId, title: 'Cross-room note', content: 'test', tags: [], pinned: false, updatedAt: new Date().toISOString() }],
+    resources: [], tasks: [],
+  };
+  const itemId = initial.items[0].id;
+  const item = initial.items[0];
+  item.linkedNoteId = noteId;
+  initial.rooms.push(room);
+  const seeded = await page.request.put('/api/manor', { data: initial });
+  expect(seeded.ok()).toBe(true);
+
+  await gotoManor(page);
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Customize' }).click();
+  await page.getByRole('button', { name: /Cross-room Annex · F/ }).click();
+  await page.getByRole('button', { name: 'Remove custom room' }).click();
+  const getState = async () => (await page.request.get('/api/manor')).json();
+  await expect.poll(async () => (await getState()).rooms.some((r: { id: string }) => r.id === roomId), { timeout: 20_000 }).toBe(false);
+  const after = await getState();
+  expect(after.items.find((i: { id: string }) => i.id === itemId)).toMatchObject({ id: itemId, roomId: item.roomId });
+  expect(after.items.find((i: { id: string }) => i.id === itemId).linkedNoteId).toBeUndefined();
+  await page.reload();
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  expect((await getState()).items.find((i: { id: string }) => i.id === itemId).linkedNoteId).toBeUndefined();
+});
