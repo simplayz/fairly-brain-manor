@@ -410,6 +410,13 @@ const ManorViewportInner = React.forwardRef<
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(width, height);
     rendererRef.current = renderer;
+    // E2E observability (F-14): Playwright reads `renderer.info.render` for
+    // the §5.1 budget assertion. Read-only reference, cleared on dispose.
+    (
+      window as unknown as {
+        __manorRendererInfo?: THREE.WebGLRenderer['info'];
+      }
+    ).__manorRendererInfo = renderer.info;
 
     container.appendChild(renderer.domElement);
 
@@ -948,6 +955,11 @@ const ManorViewportInner = React.forwardRef<
       cameraRef.current = null;
       controlsRef.current = null;
       rendererRef.current = null;
+      (
+        window as unknown as {
+          __manorRendererInfo?: THREE.WebGLRenderer['info'];
+        }
+      ).__manorRendererInfo = undefined;
       texturesRef.current = null;
       manorRef.current = null;
       fairyRigRef.current = null;
