@@ -213,6 +213,7 @@ export const agentRequestPayloadSchema = z
   .looseObject({
     goal: z.string().min(1).max(MAX_GOAL_CHARS),
     activeRoomId: z.string().max(80).optional(),
+    allowConfirmedProfile: z.boolean().optional(),
     fairy: fairyEntrySchema,
     rooms: z.array(roomEntrySchema).min(1).max(MAX_ROOMS),
     workflow: workflowEntrySchema,

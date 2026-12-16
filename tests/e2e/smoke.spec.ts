@@ -302,3 +302,32 @@ test('profile facts require review, survive reload, and can be forgotten', async
   await page.getByRole('button', { name: 'Profile', exact: true }).click();
   await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
 });
+
+test('profile access permission is opt-in and resets after a chat message', async ({ page }) => {
+  const permissions: boolean[] = [];
+  await page.route('**/api/agent', async (route) => {
+    const payload = route.request().postDataJSON() as { allowConfirmedProfile?: boolean };
+    permissions.push(payload.allowConfirmedProfile === true);
+    const event = permissions.length === 1
+      ? `event: interrupt\ndata: ${JSON.stringify({ threadId: 'test-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n`
+      : `event: done\ndata: ${JSON.stringify({ finalResponse: 'Finished', steps: [], visitedRooms: [], suggestedTasks: [] })}\n\n`;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: event });
+  });
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+  await page.getByPlaceholder('Run a goal through your second brain...').fill('Start test');
+  await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  const permission = page.getByRole('checkbox', { name: /Allow configured tools to send confirmed profile facts/ });
+  await expect(permission).toBeVisible();
+  await expect(permission).not.toBeChecked();
+  await permission.check();
+  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  await composer.fill('Use approved profile');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect.poll(() => permissions.length).toBe(2);
+  await expect(permission).not.toBeChecked();
+  await composer.fill('Do not use profile');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect.poll(() => permissions.length).toBe(3);
+  expect(permissions).toEqual([false, true, false]);
+});

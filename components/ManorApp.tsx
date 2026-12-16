@@ -588,6 +588,7 @@ export function ManorApp() {
           note?: string;
         };
         skipUserBubble?: boolean;
+        allowConfirmedProfile?: boolean;
       },
     ) => {
       setIsRunningAgent(true);
@@ -613,6 +614,7 @@ export function ManorApp() {
           body: JSON.stringify({
             goal,
             activeRoomId,
+            allowConfirmedProfile: opts?.allowConfirmedProfile === true,
             fairy: state.fairy,
             rooms: state.rooms,
             workflow: state.workflow,
@@ -1147,7 +1149,7 @@ export function ManorApp() {
           isRunning={isRunningAgent}
           theme={activeTheme}
           hasPendingHitl={hasPendingHitl}
-          onSendMessage={(goal) => void handleRunAgent(goal, { mode: 'intake' })}
+          onSendMessage={(goal, allowConfirmedProfile) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile })}
           onResolveHitl={handleResolveHitl}
           onDismissHitl={handleDismissHitl}
           onAcceptTask={handleAcceptTask}

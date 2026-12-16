@@ -21,6 +21,7 @@ import {
 } from '@/lib/application/workflow/compile';
 import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
 import { createRoomVfsTools } from '@/lib/adapters/vfs/workflow-tools';
+import { createConfirmedProfileTool } from '@/lib/adapters/vfs/profile-tool';
 import type {
   RunLogEntry,
   WorkflowEvent,
@@ -55,6 +56,7 @@ const NODE_TYPES: GraphNodeType[] = [
 interface AgentRequestPayload {
   goal: string;
   activeRoomId?: string;
+  allowConfirmedProfile?: boolean;
   fairy: { name: string; persona: string };
   rooms: ManorRoom[];
   workflow: StateGraphWorkflow;
@@ -192,7 +194,10 @@ async function handlePost(req: NextRequest) {
           rooms: body.rooms,
           model: createChatModel(),
           reader: createKnowledgeReader(),
-          roomTools: createRoomVfsTools,
+          roomTools: (roomId) => ({
+            ...createRoomVfsTools(roomId),
+            ...(body.allowConfirmedProfile === true ? { profile_read: createConfirmedProfileTool() } : {}),
+          }),
           // Persisted checkpointer — thread_id survives restarts (F-01).
           checkpointer: getManorCheckpointer(),
           promptContext: {

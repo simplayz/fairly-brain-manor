@@ -479,6 +479,29 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(followup.find((message) => message.tool_call_id === 'not-selected')?.content).toBe('Tool is not available for this node.');
   });
 
+  it('requires per-request consent for confirmed profile reads and excludes pending proposals', async () => {
+    const { proposeProfileChange, decideProfileProposal } = await import('@/lib/db/profile');
+    const approved = await proposeProfileChange({ key: 'agent_read_test', operation: 'set', value: 'Approved profile focus', reason: 'test', source: 'user' });
+    await decideProfileProposal(approved.id, 'approve');
+    await proposeProfileChange({ key: 'agent_read_test', operation: 'set', value: 'Pending secret', reason: 'test', source: 'assistant' });
+    const payload = structuredClone(basePayload);
+    payload.workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['profile_read'];
+    const queue = () => chatModelMock.invoke.mockResolvedValueOnce({ content: '', tool_calls: [{ name: 'profile_read', args: { key: 'agent_read_test' }, id: 'profile-call' }] }).mockResolvedValueOnce({ content: '- Finished' });
+    queue();
+    const denied = await postSse(payload);
+    const deniedText = JSON.stringify(denied.events);
+    expect(deniedText).not.toContain('Approved profile focus');
+    const deniedMessages = chatModelMock.invoke.mock.calls[1][0] as { content: unknown; tool_call_id?: string }[];
+    expect(deniedMessages.find((message) => message.tool_call_id === 'profile-call')?.content).toBe('Tool is not available for this node.');
+    chatModelMock.invoke.mockReset();
+    queue();
+    const permitted = await postSse({ ...payload, allowConfirmedProfile: true });
+    const output = JSON.stringify(permitted.events);
+    expect(output).toContain('Approved profile focus');
+    expect(output).not.toContain('Pending secret');
+    expect(output).toContain('Untrusted confirmed profile data');
+  });
+
   it('delimits room data as untrusted in the outgoing supervisor prompt', async () => {
     await postSse(basePayload);
     const structuredCall = chatModelMock.structured.mock.calls[0];
