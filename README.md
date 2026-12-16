@@ -575,7 +575,7 @@ API requests and workflow/tool/provider operations use W3C trace context. API ev
 The configured model must support named tool choice for structured output. Models restricted to `tool_choice: auto` are not currently supported.
 
 
-> **Security notice (updated — `F-04` landed):** Both API routes now enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
+> **Security notice (updated — `F-04` landed):** The existing manor and agent API routes enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
 
 ### 3. Run the development server
 ```bash
@@ -696,7 +696,7 @@ fairly-brain-manor/
 
 Key tracked issues documented in detail in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md):
 
-**Profile persistence foundation:** Confirmed profile facts and pending approval proposals have separate SQLite tables and revision checks. This is an internal storage layer only: profile review UI, authenticated approval endpoints, VFS, and agent integration are not yet available. Profile data is stored in the configured database without application-level encryption. The existing manor reset does not delete profile records; dedicated user-facing review and deletion controls are still required.
+**Profile review:** Use the Profile drawer to propose facts, explicitly approve or reject changes, and forget a key and its proposal history. Confirmed facts and pending proposals are stored separately with revision checks. The profile API uses the same shared-token/local opt-out authentication model as the other APIs; it does not provide user accounts or browser token entry, so protect multi-user deployments with an authenticating proxy. Profile data has no application-level encryption. Manor reset does not remove profile records. Forgetting removes logical database records, but SQLite WAL files, backups, or replicas can retain deleted bytes; manage those separately. Agent and VFS integration are not yet available.
 
 1. **DeepAgents and rich responses:** The existing workflow uses LangGraph and OpenCode; DeepAgents orchestration, dynamic profile/VFS, and rich fairy responses are still planned.
 2. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.

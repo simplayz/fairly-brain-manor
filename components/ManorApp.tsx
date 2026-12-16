@@ -15,6 +15,7 @@ import {
   Sparkles,
   Sun,
   Sunrise,
+  UserRound,
 } from 'lucide-react';
 import {
   DEFAULT_MANOR_STATE,
@@ -48,6 +49,7 @@ import { CustomizeDrawer } from './CustomizeDrawer';
 import { FairyChatBox } from './FairyChatBox';
 import { FairyDrawer } from './FairyDrawer';
 import { KnowledgeDrawer } from './KnowledgeDrawer';
+import { ProfileDrawer } from './ProfileDrawer';
 import {
   FairyInteractionMode,
   ManorViewport,
@@ -55,7 +57,7 @@ import {
 } from './ManorViewport';
 import { WorkflowDrawer } from './WorkflowDrawer';
 
-type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | null;
+type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 
 export function ManorApp() {
   const viewportRef = useRef<ManorViewportHandle | null>(null);
@@ -1083,6 +1085,8 @@ export function ManorApp() {
         />
       )}
 
+      {openDrawer === 'profile' && <ProfileDrawer onClose={() => setOpenDrawer(null)} />}
+
       {openDrawer === 'customize' && (
         <CustomizeDrawer
           state={state}
@@ -1361,6 +1365,18 @@ export function ManorApp() {
             >
               <BookOpen className="w-3.5 h-3.5" />
               Knowledge
+            </button>
+            <button
+              onClick={() => {
+                setFairyChatOpen(false);
+                setThemeMenuOpen(false);
+                setOpenDrawer((d) => (d === 'profile' ? null : 'profile'));
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-current/10"
+              aria-pressed={openDrawer === 'profile'}
+            >
+              <UserRound className="w-3.5 h-3.5" />
+              Profile
             </button>
             <button
               onClick={() => {

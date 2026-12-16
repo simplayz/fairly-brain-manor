@@ -3,7 +3,7 @@ import { and, asc, count, eq, isNotNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { ensureManorDb } from '@/lib/db';
 import { profileEntries, profileProposals } from '@/lib/db/schema';
-import { profileProposalInputSchema, ProfileProposalError } from '@/lib/application/profile/contracts';
+import { profileKeySchema, profileProposalInputSchema, ProfileProposalError } from '@/lib/application/profile/contracts';
 
 const MAX_PROFILE_KEYS = 200;
 const MAX_PENDING_PROPOSALS = 200;
@@ -83,5 +83,18 @@ export async function decideProfileProposal(id: string, decision: 'approve' | 'r
     await tx.update(profileProposals).set({ status: decision === 'approve' ? 'approved' : 'rejected', decidedAt: now })
       .where(and(eq(profileProposals.id, id), eq(profileProposals.status, 'pending')));
     return { id, status: decision === 'approve' ? 'approved' as const : 'rejected' as const };
+  });
+}
+
+/**
+ * Explicitly remove a key's fact and all proposal history in one transaction.
+ * Deleted bytes may still exist in SQLite WAL files, backups, or replicas.
+ */
+export async function forgetProfileKey(key: string): Promise<void> {
+  profileKeySchema.parse(key);
+  const db = await ensureManorDb();
+  await db.transaction(async (tx) => {
+    await tx.delete(profileProposals).where(eq(profileProposals.key, key));
+    await tx.delete(profileEntries).where(eq(profileEntries.key, key));
   });
 }

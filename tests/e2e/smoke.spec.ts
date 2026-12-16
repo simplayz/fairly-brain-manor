@@ -269,3 +269,36 @@ test('deleting a custom room clears links from furniture in other rooms', async 
   await expect(page.getByText('Synced', { exact: true })).toBeVisible();
   expect((await getState()).items.find((i: { id: string }) => i.id === itemId).linkedNoteId).toBeUndefined();
 });
+
+test('profile facts require review, survive reload, and can be forgotten', async ({ page }) => {
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: 'Profile review' });
+  await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
+  const key = panel.getByLabel(/Key \(lowercase/);
+  const value = panel.getByLabel('Value', { exact: true });
+  await key.fill('weekly_focus');
+  await value.fill('<img src=x onerror=alert(1)>');
+  await panel.getByRole('button', { name: 'Propose for review' }).click();
+  await expect(panel.getByRole('button', { name: 'Approve weekly_focus' })).toBeVisible();
+  await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
+  expect(await panel.locator('img').count()).toBe(0);
+  await panel.getByRole('button', { name: 'Approve weekly_focus' }).click();
+  await expect(panel.getByText('<img src=x onerror=alert(1)>', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  await expect(panel.getByText('<img src=x onerror=alert(1)>', { exact: true })).toBeVisible();
+
+  await key.fill('weekly_focus');
+  await value.fill('Rejected alternative');
+  await panel.getByRole('button', { name: 'Propose for review' }).click();
+  await panel.getByRole('button', { name: 'Reject weekly_focus' }).click();
+  await expect(panel.getByText('Rejected alternative')).toHaveCount(0);
+  await expect(panel.getByText('<img src=x onerror=alert(1)>', { exact: true })).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await panel.getByRole('button', { name: 'Forget weekly_focus', exact: true }).click();
+  await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
+});

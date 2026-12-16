@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
 /** Keys are identifiers, not paths; never interpret them as instructions. */
-const profileKey = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+export const profileKeySchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const common = {
-  key: profileKey,
+  key: profileKeySchema,
   reason: z.string().trim().min(1).max(500),
   source: z.enum(['assistant', 'user']),
 };
