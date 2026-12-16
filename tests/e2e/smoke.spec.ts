@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 /**
  * F-14 layer 4 — Playwright smoke for the data-loss scenarios named in the
@@ -371,6 +372,51 @@ test('Mermaid responses render on demand safely and survive reload', async ({ pa
   const svg = await image.evaluate(async (element) => fetch((element as HTMLImageElement).src).then((result) => result.text()));
   expect(await image.evaluate(async (element) => new DOMParser().parseFromString(await (await fetch((element as HTMLImageElement).src)).text(), 'image/svg+xml').documentElement.textContent)).toContain('Start here');
   expect(svg).not.toMatch(/<script|<foreignObject|\son\w+=|(?:xlink:)?href=/i);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download PNG' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('manor-diagram.png');
+  const filePath = await download.path();
+  expect(filePath).not.toBeNull();
+  const png = await readFile(filePath!);
+  expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  expect(width).toBeGreaterThan(0);
+  expect(height).toBeGreaterThan(0);
+  expect(width).toBeLessThanOrEqual(4096);
+  expect(height).toBeLessThanOrEqual(4096);
+  expect(width * height).toBeLessThanOrEqual(8_388_608);
+  const hasDrawing = await page.evaluate(async (base64) => {
+    const binary = atob(base64);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    try {
+      const bitmap = await createImageBitmap(await (await fetch(objectUrl)).blob());
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width; canvas.height = bitmap.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(bitmap, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const first = [pixels[0], pixels[1], pixels[2]];
+      return pixels.some((_, i) => i % 4 === 0 && (pixels[i] !== first[0] || pixels[i + 1] !== first[1] || pixels[i + 2] !== first[2]));
+    } finally { URL.revokeObjectURL(objectUrl); }
+  }, png.toString('base64'));
+  expect(hasDrawing).toBe(true);
+  // A browser encoding failure should surface safely and re-enable the button.
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    Object.assign(window, { __manorOriginalToBlob: original });
+    HTMLCanvasElement.prototype.toBlob = function (callback) { callback(null); };
+  });
+  await page.getByRole('button', { name: 'Download PNG' }).click();
+  await expect(page.getByText('Could not export this diagram as PNG.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download PNG' })).toBeEnabled();
+  await page.evaluate(() => {
+    const saved = (window as unknown as { __manorOriginalToBlob: typeof HTMLCanvasElement.prototype.toBlob }).__manorOriginalToBlob;
+    HTMLCanvasElement.prototype.toBlob = saved;
+  });
   await expect.poll(async () => {
     const state = await (await page.request.get('/api/manor')).json() as { chatHistory: { content: string }[] };
     return state.chatHistory.some((entry) => entry.content === response);
