@@ -33,6 +33,12 @@
 | F-16 | 4.2 | DX | `package.json`, `eslint.config.mjs`, `.gitignore`, `.github/workflows/ci.yml` (new), `next.config.ts` | `lint` re-enabled in build; `typecheck`/`test` scripts; CI workflow green on `lint|typecheck|test|build` | TODO |
 | F-15 | 4.3 | Docs | `.env.example`, `lib/default-data.ts` (copy), `components/FairyChatBox.tsx:52`, `lib/types.ts` | Docs-only check: links, fence parity; stale `"Garden Turret"` strings gone; `GEMINI_MODEL` documented | TODO |
 
+## Phase Gate Records
+
+| Phase | Gate result | Commit | Matrix evidence |
+| --- | --- | --- | --- |
+| Phase 1 (F-04 → F-03 → F-02 → F-10) | **GREEN** | `dd93f6ade7eea5fcf6252c771890ff49a25481a1` | `npm run typecheck` PASS · `npm run lint` PASS (0 problems) · `npm test` PASS (52/52) · `npm run build` PASS. Targeted: temp-SQLite round-trip (`themeId`, `hitl`, `isIntake`, revision CAS → 409), route contracts (400 malformed/invalid, 403 foreign origin, 401 prod fail-closed, 413 oversize, 429 burst). Browser-level F-02/F-10 simulations deferred to F-14 Playwright (queued in review §7 TESTS). |
+
 ## Notes
 
 - Layer-debt entries accumulate in `docs/review/decision-ledger.md` (strangler migration; `manor-builder.ts` split deferred to a follow-up unless a finding requires touching it).

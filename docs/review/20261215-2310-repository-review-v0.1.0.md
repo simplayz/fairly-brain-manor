@@ -3,8 +3,8 @@ title: "Repository Review — Storybook Manor (3D Second Brain)"
 repository: "simplayz/fairly-brain-manor"
 branch: "arena/8410d7c7-fairly-brain-manor"
 base_commit: "9744e14ba01ec2678506bfe16f80255af73b031b"
-version: "0.1.1"
-status: "Draft"
+version: "0.1.2"
+status: "In Execution — Phase 1 complete"
 reviewed_at_utc: "2026-12-15T23:10:00Z"
 role: "Prompt Technical Artist (AI Prompt Engineering & 3D/Rendering Pipeline)"
 scope: "Full static audit (~13,794 LOC across 26 source files, configs, and public/assets)"
@@ -304,6 +304,15 @@ flowchart LR
 | **Phase 3 — 3D Pipeline, DB & UI** | F-07, F-08, F-09, F-11, F-12, F-13 | Incremental viewport updates, leak-free disposal, fairy LODs + bookshelf instancing + light pooling, WAL + `drizzle-kit` migrations + granular routes, dark-theme drawers & WCAG contrast | Meets desktop/mobile `renderer.info.render` budgets; zero leak growth across 20 rebuilds |
 | **Phase 4 — Verification & DX** | F-14, F-15, F-16 | Vitest unit/integration suite, prompt evals, Playwright 3D smoke tests, clean `package.json`/ESLint/`.gitignore`, GitHub Actions CI, split `manor-builder.ts` | Green CI on `lint`, `typecheck`, `test`, `build` |
 
+**Execution status** (tracked in [`execution-plan.md`](./execution-plan.md), decisions in [`decision-ledger.md`](./decision-ledger.md)):
+
+| Phase | Status | Evidence |
+| --- | --- | --- |
+| Phase 1 (F-02, F-03, F-04, F-10) | **GREEN** — commit `dd93f6ade7eea5fcf6252c771890ff49a25481a1` | `typecheck` · `lint` · `build` PASS; 52/52 vitest cases (round-trip, 400/401/403/409/413/429 contracts) |
+| Phase 2 (F-01, F-05, F-06) | TODO | — |
+| Phase 3 (F-07, F-08, F-09, F-11, F-12, F-13) | TODO | — |
+| Phase 4 (F-14, F-15, F-16) | Partial groundwork (vitest + 52 tests landed early with Phase 1) | — |
+
 ---
 
 ## 7. Master Autonomous Execution Prompt (Plan → Execute → Verify, Zero HITL)
@@ -390,5 +399,6 @@ F-14's pyramid is your reviewer: unit tests (schemas, exporter, themes), DB/API 
 
 | Version | Date (UTC) | Summary |
 | --- | --- | --- |
+| `0.1.2` | `2026-12-15` | Phase 1 executed (F-02, F-03, F-04, F-10 GREEN at `dd93f6a`): hydration guard, `themeId`/`hitl`/`isIntake` persistence + revision CAS, zod/auth/rate-limit guards, Floor-3/GLB/ID/HITL client fixes, CCA layers (`lib/domain`, `lib/application`, `lib/adapters`), 52-test vitest suite; execution-status table added to §6. |
 | `0.1.1` | `2026-12-15` | Added §7 Master Autonomous Execution Prompt: pre-authorized decision charter (A1–A8), Clean Code Architecture layer map with lint-enforced dependency rule, strangler migration policy, self-heal execution loop, decision ledger replacing HITL gates, and tests-as-sign-off output contract. |
 | `0.1.0` | `2026-12-15` | Initial comprehensive static repository audit covering 16 prioritized findings (P0–P3), current-vs-promised capability matrix, strategic insights, 3D & prompt budgets, and 4-phase execution roadmap. |
