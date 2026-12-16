@@ -14,6 +14,9 @@
   "dependencies": {
     "@google/genai": "^3.9.0",
     "@hookform/resolvers": "^5.2.1",
+    "@langchain/core": "^1.5.5",
+    "@langchain/google-genai": "^2.3.10",
+    "@langchain/langgraph": "^1.8.1",
     "@libsql/client": "^0.18.0",
     "@types/three": "^0.187.0",
     "autoprefixer": "^10.4.21",

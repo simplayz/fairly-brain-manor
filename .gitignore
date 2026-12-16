@@ -1,6 +1,7 @@
 node_modules/
 .next/
 coverage/
+.tmp-exports/
 .DS_Store
 *.log
 .env*
