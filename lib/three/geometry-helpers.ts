@@ -30,9 +30,13 @@ export function roundedBox(
   h: number,
   d: number,
   radius = 0.03,
-  segments = 2,
-): RoundedBoxGeometry {
+  segments = 1, // F-08 default: single subdivision; callers may raise it
+): THREE.BufferGeometry {
   const safeR = Math.min(radius, Math.min(w, h, d) * 0.42);
+  // F-08: rounding below 4cm is imperceptible at scene scale, and a plain
+  // box is 12 tris vs 108-150 for a single-subdivision rounded box — the
+  // structural walls/beams/trim budget depends on this fast path.
+  if (safeR < 0.04) return new THREE.BoxGeometry(w, h, d);
   return new RoundedBoxGeometry(w, h, d, segments, safeR);
 }
 
@@ -59,8 +63,8 @@ export function createScallopedShingleGeometry(
     bevelEnabled: true,
     bevelThickness: 0.022,
     bevelSize: 0.02,
-    bevelSegments: 2,
-    curveSegments: 10,
+    bevelSegments: 1, // F-08: shingles are instanced thousands of times
+    curveSegments: 4,
   });
   // Lay flat on XZ with curved tip pointing +Z
   geo.rotateX(Math.PI / 2);
@@ -97,10 +101,7 @@ export function createBeveledRectTileGeometry(
 
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: thickness,
-    bevelEnabled: true,
-    bevelThickness: 0.022,
-    bevelSize: 0.022,
-    bevelSegments: 2,
+    bevelEnabled: false, // F-08: instanced ~470x; chamfer is sub-pixel
   });
   geo.rotateX(Math.PI / 2);
   // Subtle organic pillow crown on top face
@@ -147,7 +148,7 @@ export function createCurvedRoofDeckGeometry(
   lengthZ: number,
   thickness = 0.22,
   sag = 0.34,
-  segments = 20,
+  segments = 12, // F-08: roof decks merge into a few draw calls
 ): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   for (let i = 0; i <= segments; i++) {
@@ -171,8 +172,8 @@ export function createCurvedRoofDeckGeometry(
     bevelEnabled: true,
     bevelThickness: 0.028,
     bevelSize: 0.022,
-    bevelSegments: 2,
-    curveSegments: 8,
+    bevelSegments: 1,
+    curveSegments: 5, // F-08: roof decks are large but viewed at a distance
   });
   geo.translate(0, 0, -lengthZ / 2);
   geo.computeVertexNormals();
@@ -186,8 +187,8 @@ export function createSculptedHillsideGeometry(
   radiusTop = 9.4,
   radiusBottom = 11.4,
   height = 1.65,
-  radialSegs = 96,
-  heightSegs = 14,
+  radialSegs = 48,
+  heightSegs = 8,
 ): THREE.BufferGeometry {
   const geo = new THREE.CylinderGeometry(
     radiusTop,
@@ -254,7 +255,10 @@ export function createSculptedHillsideGeometry(
  * Creates a displaced natural boulder geometry with faceted yet smooth rock strata.
  */
 export function createSculptedRockGeometry(seed = 1, radius = 0.65): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(radius, 3);
+  // F-08: detail 1 (80 tris) instead of 3 (1,280) — the fbm displacement
+  // still reads as a sculpted boulder and the scene stays inside the §5.1
+  // triangle budget (114 boulders ≈ 9k tris instead of 146k).
+  const geo = new THREE.IcosahedronGeometry(radius, 1);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
@@ -277,7 +281,7 @@ export function createSculptedRockGeometry(seed = 1, radius = 0.65): THREE.Buffe
  */
 export function createMushroomCapGeometry(radius = 0.32): THREE.BufferGeometry {
   const pts: THREE.Vector2[] = [];
-  const steps = 16;
+  const steps = 8;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps; // 0 = apex, 1 = outer lip curled under
     const a = t * Math.PI * 0.62;
@@ -288,7 +292,7 @@ export function createMushroomCapGeometry(radius = 0.32): THREE.BufferGeometry {
   // Underside return for real cap thickness
   pts.push(new THREE.Vector2(radius * 0.9, 0.02));
   pts.push(new THREE.Vector2(radius * 0.28, 0.08));
-  const geo = new THREE.LatheGeometry(pts, 28);
+  const geo = new THREE.LatheGeometry(pts, 10);
   geo.computeVertexNormals();
   return geo;
 }
@@ -303,11 +307,11 @@ export function createSculptedLeafGeometry(length = 0.28, width = 0.18): THREE.B
   shape.quadraticCurveTo(-width, length * 0.35, 0, 0);
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: 0.024,
-    bevelEnabled: true,
+    bevelEnabled: false,
     bevelThickness: 0.008,
     bevelSize: 0.008,
-    bevelSegments: 1,
-    curveSegments: 8,
+    bevelSegments: 0,
+    curveSegments: 3, // F-08: fewer rim segments — 240 leaves in the default scene
   });
   geo.rotateX(-Math.PI / 2);
   // Natural downward droop curl
@@ -327,7 +331,9 @@ export function createSculptedLeafGeometry(length = 0.28, width = 0.18): THREE.B
 export function createFivePetalFlowerGeometry(radius = 0.12): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   const petals = 5;
-  const steps = 40;
+  // F-08: 10 outline steps and no bevel — 380 blooms + tree blossoms in
+  // the default garden, and at this radius the bevel is sub-pixel anyway.
+  const steps = 8;
   for (let i = 0; i <= steps; i++) {
     const a = (i / steps) * Math.PI * 2;
     const lobe = 0.48 + 0.52 * Math.pow(Math.abs(Math.sin((a * petals) / 2)), 0.75);
@@ -339,10 +345,7 @@ export function createFivePetalFlowerGeometry(radius = 0.12): THREE.BufferGeomet
   }
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: 0.028,
-    bevelEnabled: true,
-    bevelThickness: 0.012,
-    bevelSize: 0.01,
-    bevelSegments: 2,
+    bevelEnabled: false,
   });
   geo.rotateX(-Math.PI / 2);
   // Subtle cupped petal rise
@@ -373,7 +376,7 @@ export function createVoussoirArch(
     const ang = (i + 0.5) * step;
     const isKeystone = i === Math.floor(blockCount / 2);
     const bThick = isKeystone ? thickness * 1.24 : thickness * (0.94 + (i % 2) * 0.08);
-    const bGeo = roundedBox(arcLen * 1.08, bThick, depth + (isKeystone ? 0.05 : 0), 0.025, 2);
+    const bGeo = roundedBox(arcLen * 1.08, bThick, depth + (isKeystone ? 0.05 : 0), 0.025, 1);
     const bMat = new THREE.MeshStandardMaterial({
       color: stoneColors[i % stoneColors.length],
       roughness: 0.91,
@@ -405,7 +408,7 @@ export function createBalusterGeometry(height = 0.88): THREE.LatheGeometry {
     new THREE.Vector2(0.064, height),
     new THREE.Vector2(0.0, height),
   ];
-  return new THREE.LatheGeometry(pts, 18);
+  return new THREE.LatheGeometry(pts, 10);
 }
 
 /**
@@ -432,7 +435,9 @@ export function createIvyVine(
     color: '#ffffff',
     roughness: 0.78,
     metalness: 0.02,
-    side: THREE.DoubleSide,
+    // F-08: extruded leaves are closed volumes — FrontSide halves the
+    // rasterized fragments (overdraw) with no visible change.
+    side: THREE.FrontSide,
   });
   const leaves = new THREE.InstancedMesh(leafGeo, leafMat, leafCount);
   const dummy = new THREE.Object3D();

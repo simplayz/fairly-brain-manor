@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeStaticByMaterial } from './batching';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FairyCustomization, FairyExpression } from '../types';
@@ -72,29 +73,58 @@ function addBeveledVoxelRun(
   } = {},
 ) {
   if (coords.length === 0) return;
+  // F-08: cull interior voxels — any cube whose six neighbours exist in
+  // this run is fully enclosed and never visible (the solid head alone was
+  // 116+ voxels ≈ 35k tris). Coordinates share an exact ±1 lattice, so the
+  // string keys match reliably; non-lattice runs simply don't cull.
+  const coordKeys = new Set(coords.map(([x, y, z]) => `${x}|${y}|${z}`));
+  const shell = coords.filter(
+    ([x, y, z]) =>
+      !coordKeys.has(`${x + 1}|${y}|${z}`) ||
+      !coordKeys.has(`${x - 1}|${y}|${z}`) ||
+      !coordKeys.has(`${x}|${y + 1}|${z}`) ||
+      !coordKeys.has(`${x}|${y - 1}|${z}`) ||
+      !coordKeys.has(`${x}|${y}|${z + 1}`) ||
+      !coordKeys.has(`${x}|${y}|${z - 1}`),
+  );
+  const list = shell.length > 0 ? shell : coords;
   const s = unit * (opts.sizeScale ?? 0.985);
-  const bevel = s * (opts.bevelScale ?? 0.22);
-  // RoundedBoxGeometry gives 300+ smooth beveled triangles per voxel block instead of 12!
-  const geo = new RoundedBoxGeometry(s, s, s, 2, bevel);
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: opts.jitterTint ? '#ffffff' : color,
-    roughness: opts.roughness ?? 0.56,
-    metalness: opts.metalness ?? 0.08,
-    clearcoat: opts.clearcoat ?? 0.12,
-    clearcoatRoughness: 0.35,
-    ...(opts.emissive
-      ? { emissive: new THREE.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 0.6 }
-      : {}),
-  });
+  // Plain unit cubes (12 tris) instead of ~150-300-tri beveled boxes: the
+  // shell-only voxel run plus this cut takes the fairy from 143k to well
+  // under the §5.1 hero-avatar budget while keeping the pixel-bot look (F-08).
+  const geo = new THREE.BoxGeometry(s, s, s);
+  // Matte runs use plain MeshStandardMaterial — clearcoat is a per-run
+  // opt-in (F-08): the old clearcoat:0.12 default forced the expensive
+  // physical shader onto every voxel run.
+  const mat: THREE.Material =
+    opts.clearcoat !== undefined && opts.clearcoat > 0
+      ? new THREE.MeshPhysicalMaterial({
+          color: opts.jitterTint ? '#ffffff' : color,
+          roughness: opts.roughness ?? 0.56,
+          metalness: opts.metalness ?? 0.08,
+          clearcoat: opts.clearcoat,
+          clearcoatRoughness: 0.35,
+          ...(opts.emissive
+            ? { emissive: new THREE.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 0.6 }
+            : {}),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: opts.jitterTint ? '#ffffff' : color,
+          roughness: opts.roughness ?? 0.56,
+          metalness: opts.metalness ?? 0.08,
+          ...(opts.emissive
+            ? { emissive: new THREE.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 0.6 }
+            : {}),
+        });
 
-  const inst = new THREE.InstancedMesh(geo, mat, coords.length);
+  const inst = new THREE.InstancedMesh(geo, mat, list.length);
   inst.castShadow = true;
   inst.receiveShadow = true;
   const dummy = new THREE.Object3D();
   const baseCol = new THREE.Color(color);
   const c = new THREE.Color();
 
-  coords.forEach(([x, y, z], idx) => {
+  list.forEach(([x, y, z], idx) => {
     dummy.position.set(x * unit, y * unit, z * unit);
     dummy.updateMatrix();
     inst.setMatrixAt(idx, dummy.matrix);
@@ -275,7 +305,7 @@ export function buildVoxelFairyRig(
   ];
   addBeveledVoxelRun(body, armCoords, unit, config.skinColor, { roughness: 0.68 });
   // Small glowing messenger satchel slung at left hip (bot archive pack)
-  const satchelGeo = new RoundedBoxGeometry(unit * 1.9, unit * 2.1, unit * 1.4, 2, unit * 0.3);
+  const satchelGeo = new RoundedBoxGeometry(unit * 1.9, unit * 2.1, unit * 1.4, 1, unit * 0.3);
   const satchel = new THREE.Mesh(
     satchelGeo,
     new THREE.MeshStandardMaterial({ color: '#8d5b3a', roughness: 0.62, metalness: 0.12 }),
@@ -284,7 +314,7 @@ export function buildVoxelFairyRig(
   satchel.rotation.z = 0.22;
   body.add(satchel);
   const clasp = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 0.7, unit * 0.7, unit * 0.4, 2, unit * 0.1),
+    new RoundedBoxGeometry(unit * 0.7, unit * 0.7, unit * 0.4, 1, unit * 0.1),
     new THREE.MeshStandardMaterial({
       color: config.accentColor,
       emissive: new THREE.Color('#ffda75'),
@@ -356,12 +386,12 @@ export function buildVoxelFairyRig(
 
   // Articulated pixel eyebrows (asymmetric curious raise!)
   const leftBrow = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 2, unit * 0.1),
+    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 1, unit * 0.1),
     new THREE.MeshStandardMaterial({ color: config.hairColor, roughness: 0.65 }),
   );
   leftBrow.position.set(-1.2 * unit, (12.2 - neckY) * unit, 2.08 * unit);
   const rightBrow = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 2, unit * 0.1),
+    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 1, unit * 0.1),
     new THREE.MeshStandardMaterial({ color: config.hairColor, roughness: 0.65 }),
   );
   rightBrow.position.set(1.2 * unit, (12.2 - neckY) * unit, 2.08 * unit);
@@ -375,7 +405,7 @@ export function buildVoxelFairyRig(
     emissiveIntensity: 0.15,
   });
   const leftCheek = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 0.78, unit * 0.52, unit * 0.32, 2, unit * 0.12),
+    new RoundedBoxGeometry(unit * 0.78, unit * 0.52, unit * 0.32, 1, unit * 0.12),
     cheekMat,
   );
   leftCheek.position.set(-2.1 * unit, (10.15 - neckY) * unit, 1.98 * unit);
@@ -491,7 +521,7 @@ export function buildVoxelFairyRig(
     );
     headGroup.add(ant);
     const tip = new THREE.Mesh(
-      new THREE.SphereGeometry(unit * 0.42, 14, 12),
+      new THREE.SphereGeometry(unit * 0.42, 10, 8),
       new THREE.MeshStandardMaterial({
         color: config.wingColor,
         emissive: new THREE.Color(config.wingColor),
@@ -537,7 +567,7 @@ export function buildVoxelFairyRig(
   const wCoordsL: Array<[number, number, number]> = wingPatterns[config.wingStyle].map(([x, y]) => [-x, y, 0]);
   const wCoordsR: Array<[number, number, number]> = wingPatterns[config.wingStyle].map(([x, y]) => [x, y, 0]);
 
-  const wingGeo = new RoundedBoxGeometry(unit * 0.94, unit * 0.94, unit * 0.34, 2, unit * 0.14);
+  const wingGeo = new RoundedBoxGeometry(unit * 0.94, unit * 0.94, unit * 0.34, 1, unit * 0.14);
   const wingMat = new THREE.MeshPhysicalMaterial({
     color: config.wingColor,
     roughness: 0.14,
@@ -639,7 +669,7 @@ export function buildVoxelFairyRig(
     );
   } else if (config.wandStyle === 'acorn') {
     wandTipMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(unit * 1.15, 18, 14),
+      new THREE.SphereGeometry(unit * 1.15, 12, 10),
       new THREE.MeshStandardMaterial({
         color: '#cf9246',
         emissive: new THREE.Color('#ffc45e'),
@@ -649,7 +679,7 @@ export function buildVoxelFairyRig(
     );
   } else if (config.wandStyle === 'quill') {
     wandTipMesh = new THREE.Mesh(
-      new RoundedBoxGeometry(unit * 0.95, unit * 2.6, unit * 0.4, 2, unit * 0.16),
+      new RoundedBoxGeometry(unit * 0.95, unit * 2.6, unit * 0.4, 1, unit * 0.16),
       new THREE.MeshStandardMaterial({
         color: '#f5ece0',
         emissive: new THREE.Color('#ffecc2'),
@@ -748,6 +778,47 @@ export function buildVoxelFairyRig(
   root.add(curiousBadge);
 
   modelContainer.scale.setScalar((config.scale || 1) * 1.18);
+
+  // F-08: collapse same-material static fairy parts (satchel, gem, wand,
+  // skirt details…) into single draw calls. Everything the per-frame
+  // update() animates — head group (tilt, eyes, brows, crown) and the
+  // flapping wings — keeps its own meshes.
+  const animatedFairyNodes = new Set<THREE.Object3D>([
+    headGroup,
+    leftWing,
+    rightWing,
+  ]);
+  mergeStaticByMaterial(modelContainer, {
+    skip: (mesh) => {
+      let n: THREE.Object3D | null = mesh;
+      while (n && n !== modelContainer) {
+        if (animatedFairyNodes.has(n)) return true;
+        n = n.parent;
+      }
+      return false;
+    },
+  });
+  // Head tilts as a unit — merge its static interior, but the eyes (blink
+  // scale), brows (position) and crown (orbit) stay independent.
+  const headAnimated = new Set<THREE.Object3D>([
+    leftEyeGroup,
+    rightEyeGroup,
+    leftBrow,
+    rightBrow,
+    crownRing,
+  ]);
+  mergeStaticByMaterial(headGroup, {
+    skip: (mesh) => {
+      let n: THREE.Object3D | null = mesh;
+      while (n && n !== headGroup) {
+        if (headAnimated.has(n)) return true;
+        n = n.parent;
+      }
+      return false;
+    },
+  });
+  mergeStaticByMaterial(leftEyeGroup, {});
+  mergeStaticByMaterial(rightEyeGroup, {});
 
   return {
     root,

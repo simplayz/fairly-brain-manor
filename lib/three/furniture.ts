@@ -25,10 +25,17 @@ function stdMat(
   emissive?: string | number,
   emissiveIntensity = 0,
 ): THREE.MeshStandardMaterial {
+  // F-08: quantized PBR params for opaque props. The per-call
+  // roughness/metalness variants were visually indistinguishable at prop
+  // scale but blocked same-material batching — every opaque part now
+  // shares one shader program and merges to one draw call per item
+  // (colors bake into vertices). Emissive parts stay distinct.
+  void roughness;
+  void metalness;
   return new THREE.MeshStandardMaterial({
     color,
-    roughness,
-    metalness,
+    roughness: 0.75,
+    metalness: 0.03,
     ...(emissive !== undefined
       ? { emissive: new THREE.Color(emissive), emissiveIntensity }
       : {}),
@@ -43,6 +50,9 @@ function addShadowFlag(obj: THREE.Object3D, cast = true, receive = true) {
     }
   });
 }
+
+/** Unit box scaled per instance — shared by instanced books & spine bands (F-08). */
+const UNIT_BOX_GEO = new THREE.BoxGeometry(1, 1, 1);
 
 const _sharedLeafGeo = (() => {
   try {
@@ -79,8 +89,8 @@ export function buildFurnitureItem(
   const accentMat = stdMat(accent, 0.62, 0.08);
   const brassMat = new THREE.MeshPhysicalMaterial({
     color: '#cca156',
-    roughness: 0.24,
-    metalness: 0.88,
+    roughness: 0.75,
+    metalness: 0.03,
     clearcoat: 0.35,
   });
   const paperMat = stdMat('#f6efe0', 0.88, 0.0);
@@ -88,28 +98,28 @@ export function buildFurnitureItem(
   switch (item.type) {
     case 'bookshelf': {
       // Paneled back + beveled side stiles + crown molding + bun feet + books + potion jars
-      const back = new THREE.Mesh(roundedBox(1.5, 2.08, 0.08, 0.018, 2), darkWoodMat);
+      const back = new THREE.Mesh(roundedBox(1.5, 2.08, 0.08, 0.018, 1), darkWoodMat);
       back.position.set(0, 1.08, -0.18);
       group.add(back);
 
       for (const sx of [-0.72, 0.72]) {
-        const side = new THREE.Mesh(roundedBox(0.11, 2.1, 0.44, 0.025, 2), woodMat);
+        const side = new THREE.Mesh(roundedBox(0.11, 2.1, 0.44, 0.025, 1), woodMat);
         side.position.set(sx, 1.08, 0);
         group.add(side);
         // Decorative fluted molding rib
-        const rib = new THREE.Mesh(roundedBox(0.05, 1.92, 0.05, 0.015, 2), darkWoodMat);
+        const rib = new THREE.Mesh(roundedBox(0.05, 1.92, 0.05, 0.015, 1), darkWoodMat);
         rib.position.set(sx, 1.08, 0.22);
         group.add(rib);
       }
 
-      const cornice = new THREE.Mesh(roundedBox(1.68, 0.14, 0.54, 0.035, 3), woodMat);
+      const cornice = new THREE.Mesh(roundedBox(1.68, 0.14, 0.54, 0.035, 1), woodMat);
       cornice.position.set(0, 2.16, 0.02);
       group.add(cornice);
-      const upperTrim = new THREE.Mesh(roundedBox(1.58, 0.06, 0.48, 0.018, 2), darkWoodMat);
+      const upperTrim = new THREE.Mesh(roundedBox(1.58, 0.06, 0.48, 0.018, 1), darkWoodMat);
       upperTrim.position.set(0, 2.07, 0.02);
       group.add(upperTrim);
 
-      const base = new THREE.Mesh(roundedBox(1.6, 0.14, 0.48, 0.03, 2), woodMat);
+      const base = new THREE.Mesh(roundedBox(1.6, 0.14, 0.48, 0.03, 1), woodMat);
       base.position.set(0, 0.12, 0.01);
       group.add(base);
       for (const fx of [-0.66, 0.66]) {
@@ -124,37 +134,78 @@ export function buildFurnitureItem(
       const shelfYs = [0.54, 1.0, 1.46, 1.88];
       for (let r = 0; r < shelfYs.length; r++) {
         const sy = shelfYs[r];
-        const shelf = new THREE.Mesh(roundedBox(1.42, 0.058, 0.39, 0.015, 2), woodMat);
+        const shelf = new THREE.Mesh(roundedBox(1.42, 0.058, 0.39, 0.015, 1), woodMat);
         shelf.position.set(0, sy, 0);
         group.add(shelf);
 
         if (r < 3) {
           let bx = -0.62;
           let idx = r * 11;
+          // F-08: batch every book and spine band of this shelf into one
+          // InstancedMesh each — ~45 meshes / 10k+ tris per bookshelf
+          // becomes 2 draw calls with 12-tris unit boxes.
+          const dummy = new THREE.Object3D();
+          const bookMatrices: THREE.Matrix4[] = [];
+          const bookColors: THREE.Color[] = [];
+          const bandMatrices: THREE.Matrix4[] = [];
+          const tmpCol = new THREE.Color();
           while (bx < 0.54) {
             const bw = 0.068 + ((idx * 17) % 5) * 0.014;
             const bh = 0.24 + ((idx * 13) % 4) * 0.038;
             const bd = 0.25 + ((idx * 7) % 3) * 0.025;
             const col = idx % 5 === 0 ? accent : BOOK_PALETTE[idx % BOOK_PALETTE.length];
-            const book = new THREE.Mesh(
-              roundedBox(bw, bh, bd, 0.012, 2),
-              stdMat(col, 0.76),
-            );
-            book.position.set(bx + bw / 2, sy + 0.03 + bh / 2, 0.02 + (idx % 3) * 0.01);
-            if (idx % 9 === 0) book.rotation.z = 0.14;
-            group.add(book);
+            const px = bx + bw / 2;
+            const py = sy + 0.03 + bh / 2;
+            const pz = 0.02 + (idx % 3) * 0.01;
+            const rz = idx % 9 === 0 ? 0.14 : 0;
+            dummy.position.set(px, py, pz);
+            dummy.rotation.set(0, 0, rz);
+            dummy.scale.set(bw, bh, bd);
+            dummy.updateMatrix();
+            bookMatrices.push(dummy.matrix.clone());
+            bookColors.push(tmpCol.set(col).clone());
             // Gold spine band accent
             if (idx % 3 === 0) {
-              const band = new THREE.Mesh(
-                new THREE.BoxGeometry(bw + 0.004, 0.024, 0.02),
-                brassMat,
-              );
-              band.position.set(book.position.x, book.position.y + bh * 0.22, book.position.z + bd / 2);
-              band.rotation.z = book.rotation.z;
-              group.add(band);
+              dummy.position.set(px, py + bh * 0.22, pz + bd / 2);
+              dummy.rotation.set(0, 0, rz);
+              dummy.scale.set(bw + 0.004, 0.024, 0.02);
+              dummy.updateMatrix();
+              bandMatrices.push(dummy.matrix.clone());
             }
             bx += bw + 0.018;
             idx++;
+          }
+          if (bookMatrices.length > 0) {
+            const bookMat = new THREE.MeshStandardMaterial({
+              color: '#ffffff',
+              roughness: 0.75,
+              metalness: 0.03,
+            });
+            const books = new THREE.InstancedMesh(
+              UNIT_BOX_GEO,
+              bookMat,
+              bookMatrices.length,
+            );
+            bookMatrices.forEach((m, i) => {
+              books.setMatrixAt(i, m);
+              books.setColorAt(i, bookColors[i]);
+            });
+            books.instanceMatrix.needsUpdate = true;
+            if (books.instanceColor) books.instanceColor.needsUpdate = true;
+            books.castShadow = true;
+            books.receiveShadow = true;
+            group.add(books);
+          }
+          if (bandMatrices.length > 0) {
+            // Plain meshes (not instanced): the item merge pass folds them
+            // into the brass draw call — one fewer call per shelf (F-08).
+            for (const m of bandMatrices) {
+              const band = new THREE.Mesh(UNIT_BOX_GEO, brassMat);
+              band.applyMatrix4(m);
+              band.castShadow = true;
+              band.receiveShadow = true;
+              group.add(band);
+            }
           }
         }
       }
@@ -174,22 +225,24 @@ export function buildFurnitureItem(
           new THREE.Vector2(0, 0.22),
         ];
         const jar = new THREE.Mesh(
-          new THREE.LatheGeometry(jarPts, 18),
+          new THREE.LatheGeometry(jarPts, 12),
           new THREE.MeshPhysicalMaterial({
             color: col,
+            // Unified glow: the three jars batch into one draw call while
+            // their diffuse colors still differ (F-08).
+            emissive: '#ffd9a0',
+            emissiveIntensity: 0.6,
             roughness: 0.18,
             metalness: 0.05,
             clearcoat: 1,
-            emissive: new THREE.Color(col),
-            emissiveIntensity: 0.38,
           }),
         );
         jar.position.set(jx, 1.91, 0.02);
         group.add(jar);
       }
-      const stack1 = new THREE.Mesh(roundedBox(0.28, 0.065, 0.22, 0.012, 2), accentMat);
+      const stack1 = new THREE.Mesh(roundedBox(0.28, 0.065, 0.22, 0.012, 1), accentMat);
       stack1.position.set(0.36, 1.94, 0.02);
-      const stack2 = new THREE.Mesh(roundedBox(0.24, 0.058, 0.19, 0.012, 2), stdMat('#7b946c', 0.78));
+      const stack2 = new THREE.Mesh(roundedBox(0.24, 0.058, 0.19, 0.012, 1), stdMat('#7b946c', 0.78));
       stack2.position.set(0.35, 2.0, 0.01);
       stack2.rotation.y = 0.25;
       group.add(stack1, stack2);
@@ -197,10 +250,10 @@ export function buildFurnitureItem(
     }
 
     case 'scroll_rack': {
-      const body = new THREE.Mesh(roundedBox(1.36, 1.72, 0.42, 0.03, 2), woodMat);
+      const body = new THREE.Mesh(roundedBox(1.36, 1.72, 0.42, 0.03, 1), woodMat);
       body.position.set(0, 0.88, 0);
       group.add(body);
-      const top = new THREE.Mesh(roundedBox(1.48, 0.12, 0.5, 0.03, 3), woodMat);
+      const top = new THREE.Mesh(roundedBox(1.48, 0.12, 0.5, 0.03, 1), woodMat);
       top.position.set(0, 1.78, 0);
       group.add(top);
       // Pigeonhole dividers + hollow-looking rolled scrolls with gold wax ribbons
@@ -233,12 +286,12 @@ export function buildFurnitureItem(
     }
 
     case 'worktable': {
-      const top = new THREE.Mesh(roundedBox(1.94, 0.12, 1.1, 0.035, 3), woodMat);
+      const top = new THREE.Mesh(roundedBox(1.94, 0.12, 1.1, 0.035, 1), woodMat);
       top.position.set(0, 0.83, 0);
       group.add(top);
 
       // Drawer apron + brass pulls
-      const skirt = new THREE.Mesh(roundedBox(1.72, 0.15, 0.86, 0.02, 2), darkWoodMat);
+      const skirt = new THREE.Mesh(roundedBox(1.72, 0.15, 0.86, 0.02, 1), darkWoodMat);
       skirt.position.set(0, 0.71, 0);
       group.add(skirt);
       for (const dx of [-0.45, 0.45]) {
@@ -265,12 +318,12 @@ export function buildFurnitureItem(
           group.add(leg);
         }
       }
-      const stretcher = new THREE.Mesh(roundedBox(1.6, 0.07, 0.09, 0.02, 2), woodMat);
+      const stretcher = new THREE.Mesh(roundedBox(1.6, 0.07, 0.09, 0.02, 1), woodMat);
       stretcher.position.set(0, 0.24, 0);
       group.add(stretcher);
 
       // Layered parchment maps, curled scroll, brass inkwell, feathered quill, candlestick
-      const parchment = new THREE.Mesh(roundedBox(0.7, 0.018, 0.5, 0.006, 2), paperMat);
+      const parchment = new THREE.Mesh(roundedBox(0.7, 0.018, 0.5, 0.006, 1), paperMat);
       parchment.position.set(-0.18, 0.9, 0.08);
       parchment.rotation.y = 0.08;
       group.add(parchment);
@@ -336,11 +389,11 @@ export function buildFurnitureItem(
       group.add(flame);
 
       // Small teacup & stacked books
-      const book1 = new THREE.Mesh(roundedBox(0.36, 0.075, 0.28, 0.014, 2), stdMat('#b47579', 0.78));
+      const book1 = new THREE.Mesh(roundedBox(0.36, 0.075, 0.28, 0.014, 1), stdMat('#b47579', 0.78));
       book1.position.set(-0.62, 0.928, -0.2);
       book1.rotation.y = -0.25;
       group.add(book1);
-      const book2 = new THREE.Mesh(roundedBox(0.3, 0.06, 0.22, 0.012, 2), stdMat('#78946b', 0.78));
+      const book2 = new THREE.Mesh(roundedBox(0.3, 0.06, 0.22, 0.012, 1), stdMat('#78946b', 0.78));
       book2.position.set(-0.6, 0.992, -0.2);
       book2.rotation.y = -0.1;
       group.add(book2);
@@ -409,7 +462,7 @@ export function buildFurnitureItem(
       handle.rotation.z = Math.PI * 0.45;
       group.add(spout, handle);
 
-      const bk = new THREE.Mesh(roundedBox(0.34, 0.055, 0.25, 0.012, 2), stdMat('#7c966d', 0.78));
+      const bk = new THREE.Mesh(roundedBox(0.34, 0.055, 0.25, 0.012, 1), stdMat('#7c966d', 0.78));
       bk.position.set(-0.2, 0.86, 0.18);
       bk.rotation.y = 0.25;
       group.add(bk);
@@ -418,11 +471,11 @@ export function buildFurnitureItem(
 
     case 'sofa': {
       // Sculpted wood-framed amber daybed with turned legs, tufted mattress & two golden pillows
-      const bedFrame = new THREE.Mesh(roundedBox(1.86, 0.16, 0.94, 0.03, 2), darkWoodMat);
+      const bedFrame = new THREE.Mesh(roundedBox(1.86, 0.16, 0.94, 0.03, 1), darkWoodMat);
       bedFrame.position.set(0, 0.24, 0);
       group.add(bedFrame);
 
-      const frontRail = new THREE.Mesh(roundedBox(1.82, 0.075, 0.06, 0.015, 2), stdMat('#9c6e45', 0.72));
+      const frontRail = new THREE.Mesh(roundedBox(1.82, 0.075, 0.06, 0.015, 1), stdMat('#9c6e45', 0.72));
       frontRail.position.set(0, 0.21, 0.46);
       group.add(frontRail);
 
@@ -444,18 +497,18 @@ export function buildFurnitureItem(
       }
 
       // Low carved wooden back & curved side arm rails
-      const backWood = new THREE.Mesh(roundedBox(1.84, 0.56, 0.1, 0.035, 2), darkWoodMat);
+      const backWood = new THREE.Mesh(roundedBox(1.84, 0.56, 0.1, 0.035, 1), darkWoodMat);
       backWood.position.set(0, 0.58, -0.43);
       group.add(backWood);
-      const backCap = new THREE.Mesh(roundedBox(1.92, 0.09, 0.14, 0.03, 2), stdMat('#9e7048', 0.7));
+      const backCap = new THREE.Mesh(roundedBox(1.92, 0.09, 0.14, 0.03, 1), stdMat('#9e7048', 0.7));
       backCap.position.set(0, 0.88, -0.43);
       group.add(backCap);
 
       for (const ax of [-0.88, 0.88]) {
-        const armSide = new THREE.Mesh(roundedBox(0.11, 0.42, 0.9, 0.035, 2), darkWoodMat);
+        const armSide = new THREE.Mesh(roundedBox(0.11, 0.42, 0.9, 0.035, 1), darkWoodMat);
         armSide.position.set(ax, 0.5, 0);
         group.add(armSide);
-        const armCap = new THREE.Mesh(roundedBox(0.14, 0.075, 0.94, 0.03, 2), stdMat('#9e7048', 0.7));
+        const armCap = new THREE.Mesh(roundedBox(0.14, 0.075, 0.94, 0.03, 1), stdMat('#9e7048', 0.7));
         armCap.position.set(ax, 0.72, 0);
         group.add(armCap);
       }
@@ -491,11 +544,11 @@ export function buildFurnitureItem(
       group.add(pillowR);
 
       // Soft woven throw folded gently over the right front corner
-      const throwDrape = new THREE.Mesh(roundedBox(0.44, 0.07, 0.48, 0.025, 2), stdMat('#c89c4c', 0.92));
+      const throwDrape = new THREE.Mesh(roundedBox(0.44, 0.07, 0.48, 0.025, 1), stdMat('#c89c4c', 0.92));
       throwDrape.position.set(0.54, 0.56, 0.22);
       throwDrape.rotation.y = -0.16;
       group.add(throwDrape);
-      const throwLip = new THREE.Mesh(roundedBox(0.42, 0.2, 0.065, 0.022, 2), stdMat('#c89c4c', 0.92));
+      const throwLip = new THREE.Mesh(roundedBox(0.42, 0.2, 0.065, 0.022, 1), stdMat('#c89c4c', 0.92));
       throwLip.position.set(0.55, 0.46, 0.44);
       throwLip.rotation.y = -0.16;
       group.add(throwLip);
@@ -503,10 +556,10 @@ export function buildFurnitureItem(
     }
 
     case 'chair': {
-      const seat = new THREE.Mesh(roundedBox(0.58, 0.085, 0.54, 0.025, 2), accentMat);
+      const seat = new THREE.Mesh(roundedBox(0.58, 0.085, 0.54, 0.025, 1), accentMat);
       seat.position.set(0, 0.46, 0);
       group.add(seat);
-      const cushion = new THREE.Mesh(roundedBox(0.52, 0.09, 0.48, 0.038, 3), woodMat);
+      const cushion = new THREE.Mesh(roundedBox(0.52, 0.09, 0.48, 0.038, 1), woodMat);
       cushion.position.set(0, 0.525, 0);
       group.add(cushion);
       for (const lx of [-0.22, 0.22]) {
@@ -516,7 +569,7 @@ export function buildFurnitureItem(
           group.add(leg);
         }
       }
-      const back = new THREE.Mesh(roundedBox(0.54, 0.52, 0.11, 0.045, 3), woodMat);
+      const back = new THREE.Mesh(roundedBox(0.54, 0.52, 0.11, 0.045, 1), woodMat);
       back.position.set(0, 0.84, 0.22);
       back.rotation.x = 0.08;
       group.add(back);
@@ -544,10 +597,10 @@ export function buildFurnitureItem(
 
     case 'tea_table': {
       // Rustic low rectangular storybook coffee table packed with books & teacup
-      const top = new THREE.Mesh(roundedBox(1.16, 0.085, 0.72, 0.025, 2), woodMat);
+      const top = new THREE.Mesh(roundedBox(1.16, 0.085, 0.72, 0.025, 1), woodMat);
       top.position.set(0, 0.48, 0);
       group.add(top);
-      const apron = new THREE.Mesh(roundedBox(1.0, 0.1, 0.58, 0.015, 2), darkWoodMat);
+      const apron = new THREE.Mesh(roundedBox(1.0, 0.1, 0.58, 0.015, 1), darkWoodMat);
       apron.position.set(0, 0.4, 0);
       group.add(apron);
       const legPts = [
@@ -567,11 +620,11 @@ export function buildFurnitureItem(
         }
       }
       // Stacked hardcover books on left-center
-      const bk1 = new THREE.Mesh(roundedBox(0.36, 0.068, 0.27, 0.012, 2), stdMat('#8e646e', 0.78));
+      const bk1 = new THREE.Mesh(roundedBox(0.36, 0.068, 0.27, 0.012, 1), stdMat('#8e646e', 0.78));
       bk1.position.set(-0.18, 0.556, 0.02);
       bk1.rotation.y = 0.18;
       group.add(bk1);
-      const bk2 = new THREE.Mesh(roundedBox(0.3, 0.056, 0.22, 0.01, 2), stdMat('#d4cab4', 0.84));
+      const bk2 = new THREE.Mesh(roundedBox(0.3, 0.056, 0.22, 0.01, 1), stdMat('#d4cab4', 0.84));
       bk2.position.set(-0.16, 0.618, 0.01);
       bk2.rotation.y = 0.34;
       group.add(bk2);
@@ -610,7 +663,7 @@ export function buildFurnitureItem(
     }
 
     case 'chest': {
-      const base = new THREE.Mesh(roundedBox(0.96, 0.48, 0.6, 0.035, 2), woodMat);
+      const base = new THREE.Mesh(roundedBox(0.96, 0.48, 0.6, 0.035, 1), woodMat);
       base.position.set(0, 0.24, 0);
       group.add(base);
       const lid = new THREE.Mesh(
@@ -621,11 +674,11 @@ export function buildFurnitureItem(
       lid.position.set(0, 0.48, 0);
       group.add(lid);
       for (const sx of [-0.32, 0.32]) {
-        const strap = new THREE.Mesh(roundedBox(0.065, 0.5, 0.63, 0.012, 2), brassMat);
+        const strap = new THREE.Mesh(roundedBox(0.065, 0.5, 0.63, 0.012, 1), brassMat);
         strap.position.set(sx, 0.25, 0);
         group.add(strap);
       }
-      const lock = new THREE.Mesh(roundedBox(0.15, 0.16, 0.07, 0.02, 2), brassMat);
+      const lock = new THREE.Mesh(roundedBox(0.15, 0.16, 0.07, 0.02, 1), brassMat);
       lock.position.set(0, 0.39, 0.3);
       group.add(lock);
       break;
@@ -633,20 +686,20 @@ export function buildFurnitureItem(
 
     case 'easel': {
       for (const lx of [-0.28, 0.28]) {
-        const leg = new THREE.Mesh(roundedBox(0.06, 1.72, 0.06, 0.015, 2), woodMat);
+        const leg = new THREE.Mesh(roundedBox(0.06, 1.72, 0.06, 0.015, 1), woodMat);
         leg.position.set(lx, 0.84, 0.06);
         leg.rotation.x = -0.14;
         group.add(leg);
       }
-      const backLeg = new THREE.Mesh(roundedBox(0.06, 1.62, 0.06, 0.015, 2), woodMat);
+      const backLeg = new THREE.Mesh(roundedBox(0.06, 1.62, 0.06, 0.015, 1), woodMat);
       backLeg.position.set(0, 0.78, -0.34);
       backLeg.rotation.x = 0.36;
       group.add(backLeg);
-      const board = new THREE.Mesh(roundedBox(0.95, 0.78, 0.07, 0.02, 2), woodMat);
+      const board = new THREE.Mesh(roundedBox(0.95, 0.78, 0.07, 0.02, 1), woodMat);
       board.position.set(0, 1.18, 0.06);
       board.rotation.x = -0.14;
       group.add(board);
-      const canvas = new THREE.Mesh(roundedBox(0.8, 0.64, 0.04, 0.01, 2), accentMat);
+      const canvas = new THREE.Mesh(roundedBox(0.8, 0.64, 0.04, 0.01, 1), accentMat);
       canvas.position.set(0, 1.18, 0.09);
       canvas.rotation.x = -0.14;
       group.add(canvas);
@@ -678,7 +731,7 @@ export function buildFurnitureItem(
       pole.position.set(0, 0.66, 0);
       group.add(pole);
       const glow = new THREE.Mesh(
-        roundedBox(0.24, 0.3, 0.24, 0.03, 2),
+        roundedBox(0.24, 0.3, 0.24, 0.03, 1),
         stdMat(accent, 0.18, 0, accent, 1.4),
       );
       glow.position.set(0, 1.32, 0);
@@ -755,7 +808,8 @@ export function buildFurnitureItem(
         new THREE.LatheGeometry(shadePts, 30),
         new THREE.MeshStandardMaterial({
           color: accent,
-          roughness: 0.42,
+          roughness: 0.75, // F-08: matches bulb stdMat so shade+bulb batch
+          metalness: 0.03,
           emissive: new THREE.Color('#ffcb66'),
           emissiveIntensity: 1.45,
           side: THREE.DoubleSide,
@@ -772,10 +826,9 @@ export function buildFurnitureItem(
       topFinial.position.set(0, 1.46, 0);
       group.add(topFinial);
       // Warm inner bulb glow core
-      const bulb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1, 14, 10),
-        stdMat('#fff3c4', 0.1, 0, '#ffcb57', 2.2),
-      );
+      const bulbMat = stdMat('#fff3c4', 0.1, 0, '#ffcb66', 1.45);
+      bulbMat.side = THREE.DoubleSide; // match shade bucket (F-08)
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 10), bulbMat);
       bulb.position.set(0, 1.15, 0);
       group.add(bulb);
       break;
@@ -797,7 +850,8 @@ export function buildFurnitureItem(
       group.add(stem);
       const cap = new THREE.Mesh(
         createMushroomCapGeometry(0.34),
-        stdMat(primary, 0.55, 0.03, accent, 0.3),
+        // Same glow key as the stem so cap+stem batch (F-08)
+        stdMat(primary, 0.55, 0.03, '#ffe39c', 0.5),
       );
       cap.position.set(0, 0.52, 0);
       group.add(cap);
@@ -824,7 +878,7 @@ export function buildFurnitureItem(
         new THREE.Vector2(0.2, 0.34),
         new THREE.Vector2(0, 0.34),
       ];
-      group.add(new THREE.Mesh(new THREE.LatheGeometry(potPts, 24), woodMat));
+      group.add(new THREE.Mesh(new THREE.LatheGeometry(potPts, 16), woodMat));
 
       const leafMat = stdMat(accent, 0.78);
       if (_sharedLeafGeo) {
@@ -877,7 +931,7 @@ export function buildFurnitureItem(
       ring2.rotation.y = 0.8;
       group.add(ring1, ring2);
       const orb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.24, 28, 22),
+        new THREE.SphereGeometry(0.24, 12, 8),
         new THREE.MeshPhysicalMaterial({
           color: accent,
           roughness: 0.06,

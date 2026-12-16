@@ -391,7 +391,20 @@ const ManorViewportInner = React.forwardRef<
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = initialMood.exposure;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    // F-08 mobile tier (§5.1): coarse-pointer devices cap dpr at 1.5 and
+    // use 1024² shadow maps; desktop keeps dpr ≤ 2 and 2048².
+    const isMobileTier = (() => {
+      try {
+        return window.matchMedia('(pointer: coarse)').matches;
+      } catch {
+        return false;
+      }
+    })();
+    renderer.setPixelRatio(
+      isSoftwareGl
+        ? 1
+        : Math.min(window.devicePixelRatio, isMobileTier ? 1.5 : 2),
+    );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(width, height);
@@ -431,8 +444,8 @@ const ManorViewportInner = React.forwardRef<
     );
     key.position.set(12, 18, 14);
     key.castShadow = !isSoftwareGl;
-    key.shadow.mapSize.width = 2048;
-    key.shadow.mapSize.height = 2048;
+    key.shadow.mapSize.width = isMobileTier ? 1024 : 2048;
+    key.shadow.mapSize.height = isMobileTier ? 1024 : 2048;
     const d = 16;
     key.shadow.camera.left = -d;
     key.shadow.camera.right = d;
