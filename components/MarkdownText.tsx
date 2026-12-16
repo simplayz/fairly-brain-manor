@@ -3,6 +3,7 @@
 import React from 'react';
 
 import { parseMarkdown, type InlineSpan } from '../lib/markdown';
+import { MermaidDiagram } from './MermaidDiagram';
 
 function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
   return spans.map((span, idx) => {
@@ -97,6 +98,7 @@ export function MarkdownText({
       );
     }
     if (block.kind === 'code') {
+      if (block.lang.toLowerCase() === 'mermaid') return <MermaidDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} />;
       return (
         <pre
           key={idx}

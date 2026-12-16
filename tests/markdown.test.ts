@@ -100,3 +100,16 @@ describe('parseInline — spans', () => {
     ]);
   });
 });
+
+
+describe('untrusted markdown safety', () => {
+  it('renders only absolute HTTP and HTTPS links as links', () => {
+    for (const input of ['[bad](javascript:alert)', '[bad](data:text/html,x)', '[bad](//example.com)', '[bad](/relative)', '[bad](javascript%3Aalert)']) {
+      expect(parseInline(input).every((span) => span.kind !== 'link')).toBe(true);
+    }
+    expect(parseInline('[safe](https://example.com)')[0]).toMatchObject({ kind: 'link', href: 'https://example.com' });
+  });
+  it('preserves whitespace in fenced source', () => {
+    expect(parseMarkdown('```mermaid\nflowchart TD\n  A[Hello] --> B[World]\n```')[0]).toMatchObject({ kind: 'code', text: 'flowchart TD\n  A[Hello] --> B[World]' });
+  });
+});

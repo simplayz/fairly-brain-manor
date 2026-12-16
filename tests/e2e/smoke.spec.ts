@@ -341,3 +341,43 @@ test('profile access permission is opt-in and resets after a chat message', asyn
   expect(proposalPermissions).toEqual([false, true, false]);
   expect(threadIds[1]).toMatch(/^[0-9a-f-]{36}$/);
 });
+
+test('Mermaid responses render on demand safely and survive reload', async ({ page }) => {
+  const source = 'flowchart TD\n  A[Start here] --> B[Next step]';
+  const response = `Diagram:\n\n\`\`\`mermaid\n${source}\n\`\`\`\n\nUnsafe link: [go](javascript:alert)\n\n\`\`\`mermaid\nflowchart TD\nA --> B\nclick A "https://example.com"\n\`\`\``;
+  await page.route('**/api/agent', async (route) => {
+    const body = route.request().postDataJSON() as { goal: string };
+    const event = body.goal === 'Open chat'
+      ? `event: interrupt\ndata: ${JSON.stringify({ threadId: 'test-diagram-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n`
+      : `event: done\ndata: ${JSON.stringify({ finalResponse: response, steps: [], visitedRooms: [], suggestedTasks: [] })}\n\n`;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: event });
+  });
+  const openChat = async () => {
+    await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+    await page.getByPlaceholder('Run a goal through your second brain...').fill('Open chat');
+    await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+    await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+  };
+  await gotoManor(page);
+  await openChat();
+  await page.getByPlaceholder(/Ask .* to orchestrate/).fill('Show a diagram');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Diagram not rendered: only simple flowcharts without directives, links or HTML are supported.')).toBeVisible();
+  expect(await page.locator('a[href^="javascript:"]').count()).toBe(0);
+  await page.getByRole('button', { name: 'Render diagram', exact: true }).click();
+  const image = page.getByRole('img', { name: 'Rendered Mermaid flowchart' });
+  await expect(image).toBeVisible({ timeout: 30000 });
+  await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  const svg = await image.evaluate(async (element) => fetch((element as HTMLImageElement).src).then((result) => result.text()));
+  expect(await image.evaluate(async (element) => new DOMParser().parseFromString(await (await fetch((element as HTMLImageElement).src)).text(), 'image/svg+xml').documentElement.textContent)).toContain('Start here');
+  expect(svg).not.toMatch(/<script|<foreignObject|\son\w+=|(?:xlink:)?href=/i);
+  await expect.poll(async () => {
+    const state = await (await page.request.get('/api/manor')).json() as { chatHistory: { content: string }[] };
+    return state.chatHistory.some((entry) => entry.content === response);
+  }, { timeout: 20000 }).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45000 });
+  await openChat();
+  await expect(page.getByText('  A[Start here] --> B[Next step]', { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Render diagram', exact: true }).first()).toBeVisible();
+});

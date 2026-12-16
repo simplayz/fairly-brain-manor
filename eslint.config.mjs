@@ -5,4 +5,5 @@ import { defineConfig } from 'eslint/config';
 // next@15 — F-16); FlatCompat adapts them for ESLint 9 flat config.
 const compat = new FlatCompat({ baseDirectory: import.meta.dirname });
 
-export default defineConfig([...compat.extends('next')]);
+// Build output is generated vendor code, not application source.
+export default defineConfig([{ ignores: ['.next/**'] }, ...compat.extends('next')]);
