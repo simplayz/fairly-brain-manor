@@ -10,6 +10,13 @@ import {
   agentRequestPayloadSchema,
   MAX_AGENT_POST_BYTES,
 } from '@/lib/application/dto/schemas';
+import { agentOutputSchema } from '@/lib/application/dto/agent-output';
+import { resolveGeminiModel } from '@/lib/ai/model';
+import {
+  buildSupervisorSystemInstruction,
+  buildSupervisorUserPrompt,
+  SUPERVISOR_PROMPT_META,
+} from '@/lib/prompts/supervisor.v1';
 import {
   checkAuth,
   checkOrigin,
@@ -41,27 +48,64 @@ interface AgentRequestPayload {
   };
 }
 
+/** Per-field character budgets for room context (F-06: bounded input). */
+const ROOM_NOTE_CHARS = 600;
+const ROOM_FIELD_CHARS = 4_000;
+const ROOMS_TOTAL_CHARS = 16_000;
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}… [truncated]`;
+}
+
+/** Bounded, delimiter-wrapped room summary (untrusted data — F-06). */
 function summarizeRoomContext(room: ManorRoom): string {
   const notesText = room.notes
-    .map((n) => `- [${n.pinned ? 'PINNED ' : ''}Note] ${n.title}: ${n.content}`)
+    .map(
+      (n) =>
+        `- [${n.pinned ? 'PINNED ' : ''}Note] ${clip(n.title, 120)}: ${clip(n.content, ROOM_NOTE_CHARS)}`,
+    )
     .join('\n');
   const resText = room.resources
-    .map((r) => `- [Resource/${r.kind}] ${r.title} (${r.urlOrRef}): ${r.summary}`)
+    .map(
+      (r) =>
+        `- [Resource/${r.kind}] ${clip(r.title, 120)} (${clip(r.urlOrRef, 200)}): ${clip(r.summary, 300)}`,
+    )
     .join('\n');
   const taskText = room.tasks
     .map(
       (t) =>
-        `- [${t.completed ? 'DONE' : 'OPEN'} · ${t.priority}] ${t.title}${
+        `- [${t.completed ? 'DONE' : 'OPEN'} · ${t.priority}] ${clip(t.title, 120)}${
           t.dueDate ? ` (due ${t.dueDate})` : ''
         }`,
     )
     .join('\n');
-  return `ROOM: ${room.name} (Floor ${room.floor})
+  return clip(
+    `<untrusted_room_data room_id="${room.id}">
+ROOM: ${room.name} (Floor ${room.floor})
 Sub-Agent: ${room.subAgentName} — ${room.subAgentRole}
-System Prompt: ${room.systemPrompt}
+System Prompt: ${clip(room.systemPrompt, 800)}
 Notes:\n${notesText || '(none)'}
 Resources:\n${resText || '(none)'}
-Tasks:\n${taskText || '(none)'}`;
+Tasks:\n${taskText || '(none)'}
+</untrusted_room_data>`,
+    ROOM_FIELD_CHARS,
+  );
+}
+
+/** Rooms joined under a hard total budget (F-06: bounded context). */
+function buildRoomsContext(rooms: ManorRoom[]): string {
+  const parts: string[] = [];
+  let used = 0;
+  for (const room of rooms) {
+    const part = summarizeRoomContext(room);
+    if (used + part.length > ROOMS_TOTAL_CHARS) break;
+    parts.push(part);
+    used += part.length;
+  }
+  if (parts.length === 0 && rooms.length > 0) {
+    parts.push(summarizeRoomContext(rooms[0]).slice(0, ROOMS_TOTAL_CHARS));
+  }
+  return parts.join('\n\n');
 }
 
 export async function POST(req: NextRequest) {
@@ -120,14 +164,7 @@ export async function POST(req: NextRequest) {
     const mode = body.mode ?? 'workflow';
     const hasHitlReply = mode === 'hitl_reply' && Boolean(body.hitlContext);
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    const ai = new GoogleGenAI({ apiKey });
 
     const roomMap = new Map(body.rooms.map((r) => [r.id, r]));
     const executableNodes = body.workflow.nodes.filter(
@@ -154,69 +191,37 @@ export async function POST(req: NextRequest) {
     const roomsContext = body.rooms.map(summarizeRoomContext).join('\n\n---\n\n');
     const activeRoom = body.activeRoomId ? roomMap.get(body.activeRoomId) : undefined;
 
-    const systemInstruction = `You are ${body.fairy.name}, the AI Orchestration Supervisor & LangChain DeepAgent living inside Storybook Manor.
-Persona: ${body.fairy.persona}
-Mode: ${mode}
-Workflow has Human-in-the-Loop review node: ${hasReviewNode ? 'yes' : 'no'}
+    // Versioned prompt module (F-06 / AGENTS §3.5) — never inline prompt text.
+    const systemInstruction = buildSupervisorSystemInstruction({
+      fairyName: body.fairy.name.slice(0, 80),
+      fairyPersona: body.fairy.persona.slice(0, 600),
+      mode,
+      hasHitlReply,
+      hasReviewNode,
+    });
 
-You coordinate the user's LangGraph StateGraph workflow across the manor's 3D knowledge-base rooms.
-
-Rules:
-- Execute the relevant nodes from the StateGraph in logical order (typically router -> relevant room sub-agent(s) -> review/synthesizer).
-- Ground every node's findings strictly in the actual Notes, Resources, and Tasks provided for its linked room.
-- Be practical, warm, crisp, and actionable for personal productivity and task management.
-- Format finalResponse in clean markdown (short headings, bullet points, bold highlights).
-
-Human-in-the-Loop (HITL) Supervisor Intake rules:
-${
-  hasHitlReply
-    ? `- The user just responded to a Human-in-the-Loop prompt! Set needsHumanInput to FALSE, incorporate their exact choice/reply into the orchestration, run the room sub-agents fully, and return concrete suggestedTasks (1-3) and optionally suggestedNote.`
-    : `- When mode is "intake" or "workflow" and NO prior HITL reply was provided, set needsHumanInput to TRUE if ANY of these apply:
-  1. The user asks to check with them, ask first, review, approve, clarify, or confirm before executing.
-  2. The goal is broad, open-ended, or ambiguous (e.g., "plan my week", "help me organize", "get started", "what should I focus on?") where user priorities, timeframe, or room focus should be confirmed.
-  3. The workflow includes a review/approval decision that genuinely benefits from the user's preference before committing changes.
-- When needsHumanInput is TRUE:
-  - Keep finalResponse short and curious (1-2 friendly sentences explaining what you paused to check).
-  - Populate hitlRequest with:
-    - title: concise 3-7 word heading (e.g., "Confirm your weekly focus")
-    - reason: 1 clear sentence explaining why you need input before dispatching room sub-agents
-    - requiredInputs: 2-3 specific short bullets describing what you need from the user
-    - options: 2-4 concise, distinct actionable decision choices (label, value, short description)
-    - approvalLabel: short button label (e.g., "Dispatch Sub-Agents")
-    - targetRoomId: optional valid roomId from the manor rooms
-  - Include only the initial supervisor/router step in steps (do not fabricate completion of unapproved steps).
-  - Omit suggestedTasks until after user approval.
-- When the request is already specific and unambiguous (and does not ask for confirmation/review), set needsHumanInput to FALSE, execute the full workflow, and return 1-3 concrete suggestedTasks (with valid roomId) and optionally 1 suggestedNote.`
-}`;
-
-    const hitlPromptSection = body.hitlContext
-      ? `\nHUMAN-IN-THE-LOOP RESPONSE RECEIVED:
-Previous Prompt: ${body.hitlContext.questionTitle}
-Selected Option: ${body.hitlContext.selectedOption || '(none)'}
-User Reply: ${body.hitlContext.userReply || '(approved as proposed)'}\n`
-      : '';
-
-    const prompt = `USER GOAL / MESSAGE:
-${goal}
-${hitlPromptSection}
-ACTIVE ROOM: ${activeRoom ? `${activeRoom.name} (${activeRoom.id})` : 'Manor overview'}
-
-LANGGRAPH STATEGRAPH: "${body.workflow.name}"
-Nodes:
-${nodesManifest}
-
-Edges:
-${edgesManifest}
-
-MANOR ROOM KNOWLEDGE BASES:
-${roomsContext}`;
+    const prompt = buildSupervisorUserPrompt({
+      goal,
+      ...(body.hitlContext ? { hitlContext: body.hitlContext } : {}),
+      activeRoomLabel: activeRoom
+        ? `${activeRoom.name} (${activeRoom.id})`
+        : 'Manor overview',
+      workflowName: body.workflow.name,
+      nodesManifest,
+      edgesManifest,
+      roomsContext,
+    });
 
     const started = Date.now();
+    const roomIds = body.rooms.map((r) => r.id);
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: resolveGeminiModel(),
       contents: prompt,
       config: {
         systemInstruction,
+        temperature: SUPERVISOR_PROMPT_META.temperature,
+        maxOutputTokens: SUPERVISOR_PROMPT_META.maxOutputTokens,
+        abortSignal: AbortSignal.timeout(SUPERVISOR_PROMPT_META.timeoutMs),
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -238,6 +243,8 @@ ${roomsContext}`;
                 },
                 options: {
                   type: Type.ARRAY,
+                  minItems: '2',
+                  maxItems: '4',
                   items: {
                     type: Type.OBJECT,
                     properties: {
@@ -249,7 +256,7 @@ ${roomsContext}`;
                   },
                 },
                 approvalLabel: { type: Type.STRING },
-                targetRoomId: { type: Type.STRING },
+                targetRoomId: { type: Type.STRING, format: 'enum', enum: roomIds },
               },
               required: ['title', 'reason', 'requiredInputs', 'options'],
             },
@@ -263,9 +270,9 @@ ${roomsContext}`;
               items: {
                 type: Type.OBJECT,
                 properties: {
-                  nodeId: { type: Type.STRING },
+                  nodeId: { type: Type.STRING, enum: body.workflow.nodes.map((n) => n.id) },
                   nodeLabel: { type: Type.STRING },
-                  roomId: { type: Type.STRING },
+                  roomId: { type: Type.STRING, format: 'enum', enum: roomIds },
                   summary: { type: Type.STRING },
                   output: { type: Type.STRING },
                 },
@@ -277,9 +284,13 @@ ${roomsContext}`;
               items: {
                 type: Type.OBJECT,
                 properties: {
-                  title: { type: Type.STRING },
-                  priority: { type: Type.STRING },
-                  roomId: { type: Type.STRING },
+                  title: { type: Type.STRING, maxLength: '120' },
+                  priority: {
+                    type: Type.STRING,
+                    format: 'enum',
+                    enum: ['low', 'medium', 'high'],
+                  },
+                  roomId: { type: Type.STRING, format: 'enum', enum: roomIds },
                 },
                 required: ['title', 'priority', 'roomId'],
               },
@@ -287,9 +298,9 @@ ${roomsContext}`;
             suggestedNote: {
               type: Type.OBJECT,
               properties: {
-                title: { type: Type.STRING },
+                title: { type: Type.STRING, maxLength: '120' },
                 content: { type: Type.STRING },
-                roomId: { type: Type.STRING },
+                roomId: { type: Type.STRING, format: 'enum', enum: roomIds },
               },
               required: ['title', 'content', 'roomId'],
             },
@@ -300,39 +311,44 @@ ${roomsContext}`;
     });
 
     const elapsed = Date.now() - started;
-    const rawText = (response.text ?? '{}').trim();
-    const parsed = JSON.parse(rawText) as {
-      needsHumanInput?: boolean;
-      hitlRequest?: {
-        title: string;
-        reason: string;
-        requiredInputs?: string[];
-        options?: Array<{ label: string; value: string; description?: string }>;
-        approvalLabel?: string;
-        targetRoomId?: string;
-      };
-      finalResponse?: string;
-      steps?: Array<{
-        nodeId: string;
-        nodeLabel: string;
-        roomId?: string;
-        summary: string;
-        output: string;
-      }>;
-      suggestedTasks?: Array<{
-        title: string;
-        priority: string;
-        roomId: string;
-      }>;
-      suggestedNote?: {
-        title: string;
-        content: string;
-        roomId: string;
-      };
-    };
+    const rawText = (response.text ?? '').trim();
+
+    // Strict post-validation (F-06): JSON.parse + zod, never a bare cast.
+    let rawParsed: unknown;
+    try {
+      rawParsed = JSON.parse(rawText || '{}');
+    } catch {
+      console.error(
+        '[api/agent POST] model returned non-JSON output:',
+        rawText.slice(0, 300),
+      );
+      throw new Error('Model output was not valid JSON.');
+    }
+    const parsedResult = agentOutputSchema.safeParse(rawParsed);
+    if (!parsedResult.success) {
+      console.error(
+        '[api/agent POST] model output failed schema validation:',
+        JSON.stringify(parsedResult.error.issues.slice(0, 5)),
+      );
+      throw new Error('Model output failed schema validation.');
+    }
+    const parsed = parsedResult.data;
+
+    // Reject steps referencing nodes that are not in the workflow (F-06).
+    const knownNodeIds = new Set(body.workflow.nodes.map((n) => n.id));
+    const rawSteps = parsed.steps ?? [];
+    const validSteps = rawSteps.filter((st) => knownNodeIds.has(st.nodeId));
+    if (validSteps.length !== rawSteps.length) {
+      console.error(
+        '[api/agent POST] dropped steps with unknown nodeIds:',
+        JSON.stringify(
+          rawSteps.filter((st) => !knownNodeIds.has(st.nodeId)).map((s) => s.nodeId),
+        ),
+      );
+    }
 
     const nodeTypeMap = new Map(body.workflow.nodes.map((n) => [n.id, n.type]));
-    const steps: AgentRunStep[] = (parsed.steps ?? []).map((st) => {
+    const steps: AgentRunStep[] = validSteps.map((st) => {
       const room = st.roomId ? roomMap.get(st.roomId) : undefined;
       return {
         nodeId: st.nodeId,
@@ -341,7 +357,10 @@ ${roomsContext}`;
         ...(room ? { roomId: room.id, roomName: room.name } : {}),
         summary: st.summary,
         output: st.output,
-        durationMs: Math.max(80, Math.round(elapsed / Math.max(1, (parsed.steps ?? []).length))),
+        durationMs: Math.max(
+          80,
+          Math.round(elapsed / Math.max(1, validSteps.length)),
+        ),
       };
     });
 
@@ -349,27 +368,30 @@ ${roomsContext}`;
       new Set(steps.map((s) => s.roomId).filter((id): id is string => Boolean(id))),
     );
 
-    const safeTasks = (parsed.suggestedTasks ?? [])
-      .filter((t) => t.title && roomMap.has(t.roomId))
-      .map((t) => ({
-        title: t.title,
-        priority: (['low', 'medium', 'high'].includes(t.priority)
-          ? t.priority
-          : 'medium') as 'low' | 'medium' | 'high',
-        roomId: t.roomId,
-      }));
+    const needsHumanInput =
+      !hasHitlReply &&
+      parsed.needsHumanInput &&
+      Boolean(parsed.hitlRequest?.title);
+
+    // HITL invariant enforced in CODE (F-06 / AGENTS §3.5): a paused run
+    // never carries task/note suggestions.
+    const safeTasks = needsHumanInput
+      ? []
+      : (parsed.suggestedTasks ?? [])
+          .filter((t) => t.title && roomMap.has(t.roomId))
+          .map((t) => ({
+            title: t.title.slice(0, 120),
+            priority: t.priority,
+            roomId: t.roomId,
+          }));
 
     const safeNote =
+      !needsHumanInput &&
       parsed.suggestedNote &&
       parsed.suggestedNote.title &&
       roomMap.has(parsed.suggestedNote.roomId)
         ? parsed.suggestedNote
         : undefined;
-
-    const needsHumanInput =
-      !hasHitlReply &&
-      Boolean(parsed.needsHumanInput) &&
-      Boolean(parsed.hitlRequest?.title);
 
     const hitlRequest =
       needsHumanInput && parsed.hitlRequest
@@ -379,10 +401,8 @@ ${roomsContext}`;
               parsed.hitlRequest.reason ||
               'I need a quick decision before dispatching the room sub-agents.',
             requiredInputs:
-              parsed.hitlRequest.requiredInputs?.filter(Boolean).slice(0, 4) ?? [
-                'Choose which direction fits your goal best.',
-              ],
-            options: (parsed.hitlRequest.options ?? []).slice(0, 4),
+              parsed.hitlRequest.requiredInputs.filter(Boolean).slice(0, 4),
+            options: parsed.hitlRequest.options.slice(0, 4),
             approvalLabel: parsed.hitlRequest.approvalLabel || 'Approve & Continue',
             ...(parsed.hitlRequest.targetRoomId &&
             roomMap.has(parsed.hitlRequest.targetRoomId)
