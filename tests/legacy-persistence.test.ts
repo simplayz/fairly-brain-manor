@@ -57,4 +57,25 @@ describe('legacy SQLite persistence', () => {
     expect(reloaded.rooms[0]).toEqual(state.rooms[0]);
     expect(reloaded.items[0]).toEqual(state.items[0]);
   });
+  it('preserves customized default room and item transforms when upgrading a pre-v5 layout', async () => {
+    const { DEFAULT_MANOR_STATE } = await import('@/lib/default-data');
+    const current = await readManorStateFromDb();
+    const defaultItem = DEFAULT_MANOR_STATE.items.find((item) => item.roomId === 'turret');
+    if (!defaultItem) throw new Error('Expected a turret fixture item');
+    const room = {
+      ...current.rooms[0], id: 'turret', name: 'Garden Turret', description: 'User description',
+      isCustom: false, subAgentName: 'My agent', bounds: { cx: 12, cy: 13, cz: 14, width: 7, depth: 8, height: 9 },
+    };
+    const item = { ...defaultItem, x: 3.1, y: 0.4, z: -1.9, rotationY: 2.1, scale: 1.6, linkedNoteId: undefined };
+    await writeManorStateToDb({ ...current, rooms: [room], items: [item] });
+    await getLibsqlClient().execute("UPDATE manor_settings SET version = 1 WHERE id = 'default'");
+    const upgraded = await readManorStateFromDb();
+    expect(upgraded.version).toBeGreaterThanOrEqual(5);
+    expect(upgraded.rooms[0]).toMatchObject({ name: 'Garden Turret', description: 'User description', subAgentName: 'My agent', bounds: room.bounds });
+    expect(upgraded.items[0]).toMatchObject({ x: 3.1, y: 0.4, z: -1.9, rotationY: 2.1, scale: 1.6 });
+    const reread = await readManorStateFromDb();
+    expect(reread.rooms[0].bounds).toEqual(room.bounds);
+    expect(reread.items[0]).toMatchObject({ x: 3.1, y: 0.4, z: -1.9, rotationY: 2.1, scale: 1.6 });
+  });
+
 });
