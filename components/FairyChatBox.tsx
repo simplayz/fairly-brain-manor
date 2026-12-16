@@ -26,7 +26,7 @@ interface FairyChatBoxProps {
   isRunning: boolean;
   theme: ManorThemePreset;
   hasPendingHitl: boolean;
-  onSendMessage: (goal: string, allowConfirmedProfile: boolean) => void;
+  onSendMessage: (goal: string, allowConfirmedProfile: boolean, allowProfileProposals: boolean) => void;
   onResolveHitl: (
     messageId: string,
     replyText: string,
@@ -73,6 +73,7 @@ export function FairyChatBox({
   const ui = theme.ui;
   const [draft, setDraft] = useState('');
   const [allowConfirmedProfile, setAllowConfirmedProfile] = useState(false);
+  const [allowProfileProposals, setAllowProfileProposals] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [selectedHitlOptions, setSelectedHitlOptions] = useState<
     Record<string, string>
@@ -100,8 +101,9 @@ export function FairyChatBox({
     const trimmed = draft.trim();
     if (!trimmed || isRunning) return;
     setDraft('');
-    onSendMessage(trimmed, allowConfirmedProfile);
+    onSendMessage(trimmed, allowConfirmedProfile, allowProfileProposals);
     setAllowConfirmedProfile(false);
+    setAllowProfileProposals(false);
   };
 
   const statusText = hasPendingHitl
@@ -219,7 +221,7 @@ export function FairyChatBox({
                 key={starter}
                 type="button"
                 disabled={isRunning}
-                onClick={() => { onSendMessage(starter, allowConfirmedProfile); setAllowConfirmedProfile(false); }}
+                onClick={() => { onSendMessage(starter, allowConfirmedProfile, allowProfileProposals); setAllowConfirmedProfile(false); setAllowProfileProposals(false); }}
                 className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50"
                 style={{
                   backgroundColor: ui.chipBg,
@@ -623,6 +625,10 @@ export function FairyChatBox({
       <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
         <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
         Allow configured tools to send confirmed profile facts to the model for this message. Results may persist in chat and checkpoints. New reads are disabled on resumed runs.
+      </label>
+      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+        <input type="checkbox" checked={allowProfileProposals} disabled={isRunning} onChange={(event) => setAllowProfileProposals(event.target.checked)} />
+        Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
       </label>
       {/* Composer */}
       <form

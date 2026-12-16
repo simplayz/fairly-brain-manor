@@ -22,6 +22,7 @@ import {
 import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
 import { createRoomVfsTools } from '@/lib/adapters/vfs/workflow-tools';
 import { createConfirmedProfileTool } from '@/lib/adapters/vfs/profile-tool';
+import { createProfileProposalTool } from '@/lib/adapters/vfs/profile-proposal-tool';
 import type {
   RunLogEntry,
   WorkflowEvent,
@@ -57,6 +58,7 @@ interface AgentRequestPayload {
   goal: string;
   activeRoomId?: string;
   allowConfirmedProfile?: boolean;
+  allowProfileProposals?: boolean;
   fairy: { name: string; persona: string };
   rooms: ManorRoom[];
   workflow: StateGraphWorkflow;
@@ -197,6 +199,7 @@ async function handlePost(req: NextRequest) {
           roomTools: (roomId) => ({
             ...createRoomVfsTools(roomId),
             ...(body.allowConfirmedProfile === true ? { profile_read: createConfirmedProfileTool() } : {}),
+            ...(body.allowProfileProposals === true ? { profile_propose: createProfileProposalTool(threadId) } : {}),
           }),
           // Persisted checkpointer — thread_id survives restarts (F-01).
           checkpointer: getManorCheckpointer(),

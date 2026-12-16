@@ -214,6 +214,7 @@ export const agentRequestPayloadSchema = z
     goal: z.string().min(1).max(MAX_GOAL_CHARS),
     activeRoomId: z.string().max(80).optional(),
     allowConfirmedProfile: z.boolean().optional(),
+    allowProfileProposals: z.boolean().optional(),
     fairy: fairyEntrySchema,
     rooms: z.array(roomEntrySchema).min(1).max(MAX_ROOMS),
     workflow: workflowEntrySchema,
@@ -242,6 +243,10 @@ export const agentRequestPayloadSchema = z
         selectedOption: z.string().max(200).optional(),
       })
       .optional(),
+  })
+  .refine((v) => !v.allowProfileProposals || Boolean(v.threadId), {
+    message: 'A stable threadId is required when allowing profile proposals.',
+    path: ['threadId'],
   })
   .refine((v) => v.goal.trim().length > 0, {
     message: 'Goal must contain non-whitespace characters.',

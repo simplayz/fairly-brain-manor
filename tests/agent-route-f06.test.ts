@@ -502,6 +502,31 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(output).toContain('Untrusted confirmed profile data');
   });
 
+  it('requires proposal permission and persists one assistant proposal for explicit user review', async () => {
+    const { listPendingProfileProposals, readConfirmedProfile, decideProfileProposal } = await import('@/lib/db/profile');
+    const payload = structuredClone(basePayload);
+    payload.workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['profile_propose'];
+    const args = { key: 'agent_proposal_test', operation: 'set', value: 'Learn illustration', reason: 'User asked to remember a goal' };
+    const queue = () => chatModelMock.invoke.mockResolvedValueOnce({ content: '', tool_calls: [{ name: 'profile_propose', args, id: 'propose-1' }, { name: 'profile_propose', args, id: 'propose-2' }] }).mockResolvedValueOnce({ content: '- Proposal awaits review' });
+    queue();
+    await postSse(payload);
+    expect((await listPendingProfileProposals()).filter((p) => p.key === args.key)).toHaveLength(0);
+    const deniedMessages = chatModelMock.invoke.mock.calls[1][0] as { content: unknown; tool_call_id?: string }[];
+    expect(deniedMessages.find((m) => m.tool_call_id === 'propose-1')?.content).toBe('Tool is not available for this node.');
+    chatModelMock.invoke.mockReset();
+    queue();
+    const missingThread = await postSse({ ...payload, allowProfileProposals: true });
+    expect(missingThread.status).toBe(400);
+    const allowed = await postSse({ ...payload, allowProfileProposals: true, threadId: 'proposal-thread-1' });
+    expect(JSON.stringify(allowed.events)).toContain('Proposal recorded for user review');
+    const proposals = (await listPendingProfileProposals()).filter((p) => p.key === args.key);
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({ source: 'assistant', proposedValue: args.value, status: 'pending' });
+    expect((await readConfirmedProfile()).some((p) => p.key === args.key)).toBe(false);
+    await decideProfileProposal(proposals[0].id, 'approve');
+    expect((await readConfirmedProfile()).find((p) => p.key === args.key)?.value).toBe(args.value);
+  });
+
   it('delimits room data as untrusted in the outgoing supervisor prompt', async () => {
     await postSse(basePayload);
     const structuredCall = chatModelMock.structured.mock.calls[0];

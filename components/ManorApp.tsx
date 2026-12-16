@@ -589,6 +589,7 @@ export function ManorApp() {
         };
         skipUserBubble?: boolean;
         allowConfirmedProfile?: boolean;
+        allowProfileProposals?: boolean;
       },
     ) => {
       setIsRunningAgent(true);
@@ -615,11 +616,12 @@ export function ManorApp() {
             goal,
             activeRoomId,
             allowConfirmedProfile: opts?.allowConfirmedProfile === true,
+            allowProfileProposals: opts?.allowProfileProposals === true,
             fairy: state.fairy,
             rooms: state.rooms,
             workflow: state.workflow,
             mode: opts?.mode ?? 'intake',
-            ...(opts?.threadId ? { threadId: opts.threadId } : {}),
+            ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
             ...(opts?.resume ? { resume: opts.resume } : {}),
             ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
           }),
@@ -1149,7 +1151,7 @@ export function ManorApp() {
           isRunning={isRunningAgent}
           theme={activeTheme}
           hasPendingHitl={hasPendingHitl}
-          onSendMessage={(goal, allowConfirmedProfile) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile })}
+          onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals })}
           onResolveHitl={handleResolveHitl}
           onDismissHitl={handleDismissHitl}
           onAcceptTask={handleAcceptTask}

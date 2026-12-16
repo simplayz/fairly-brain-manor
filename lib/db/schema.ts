@@ -145,3 +145,9 @@ export const profileProposals = sqliteTable('profile_proposals', {
   createdAt: text('created_at').notNull(),
   decidedAt: text('decided_at'),
 }, (t) => [index('idx_profile_proposals_status').on(t.status)]);
+
+/** Replay protection retained independently of forgettable profile data. */
+export const profileProposalOperations = sqliteTable('profile_proposal_operations', {
+  operationHash: text('operation_hash').primaryKey(),
+  proposalId: text('proposal_id').notNull(),
+});

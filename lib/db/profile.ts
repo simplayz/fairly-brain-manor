@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, count, eq, isNotNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { ensureManorDb } from '@/lib/db';
-import { profileEntries, profileProposals } from '@/lib/db/schema';
+import { profileEntries, profileProposals, profileProposalOperations } from '@/lib/db/schema';
 import { profileKeySchema, profileProposalInputSchema, ProfileProposalError } from '@/lib/application/profile/contracts';
 
 const MAX_PROFILE_KEYS = 200;
@@ -41,6 +41,43 @@ export async function proposeProfileChange(input: unknown) {
     };
     await tx.insert(profileProposals).values(proposal);
     return proposal;
+  });
+}
+
+/**
+ * Server-attributed assistant proposal. A thread/key pair is one operation,
+ * including across retries and restarts. Its opaque replay marker survives
+ * forgetting the proposal so a delayed replay cannot recreate forgotten data.
+ * The caller must require explicit user permission before calling this method.
+ */
+export async function proposeAssistantProfileChange(input: unknown, threadId: string) {
+  z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/).parse(threadId);
+  const parsed = profileProposalInputSchema.parse({ ...(typeof input === 'object' && input !== null ? input : {}), source: 'assistant' });
+  const operationHash = createHash('sha256').update(JSON.stringify(['profile-proposal-v1', threadId, parsed.key])).digest('hex');
+  const db = await ensureManorDb();
+  return db.transaction(async (tx) => {
+    const [seen] = await tx.select().from(profileProposalOperations).where(eq(profileProposalOperations.operationHash, operationHash)).limit(1);
+    if (seen) {
+      const [existing] = await tx.select().from(profileProposals).where(eq(profileProposals.id, seen.proposalId)).limit(1);
+      if (!existing) return { status: 'already_used' as const };
+      const same = existing.source === 'assistant' && existing.key === parsed.key && existing.operation === parsed.operation &&
+        existing.proposedValue === (parsed.operation === 'set' ? parsed.value : null) && existing.reason === parsed.reason;
+      return { status: !same ? 'operation_conflict' as const : existing.status === 'pending' ? 'already_recorded' as const : 'already_decided' as const };
+    }
+    const [{ operations }] = await tx.select({ operations: count() }).from(profileProposalOperations);
+    const [{ pending }] = await tx.select({ pending: count() }).from(profileProposals).where(eq(profileProposals.status, 'pending'));
+    const [{ total }] = await tx.select({ total: count() }).from(profileProposals);
+    const [{ keys }] = await tx.select({ keys: count() }).from(profileEntries);
+    const [current] = await tx.select().from(profileEntries).where(eq(profileEntries.key, parsed.key)).limit(1);
+    if (operations >= MAX_TOTAL_PROPOSALS || pending >= MAX_PENDING_PROPOSALS || total >= MAX_TOTAL_PROPOSALS || (!current && keys >= MAX_PROFILE_KEYS)) throw new ProfileProposalError('limit');
+    const id = randomUUID();
+    await tx.insert(profileProposals).values({
+      id, key: parsed.key, operation: parsed.operation, proposedValue: parsed.operation === 'set' ? parsed.value : null,
+      reason: parsed.reason, source: 'assistant', baseRevision: current?.revision ?? 0,
+      status: 'pending', createdAt: new Date().toISOString(), decidedAt: null,
+    });
+    await tx.insert(profileProposalOperations).values({ operationHash, proposalId: id });
+    return { status: 'created' as const };
   });
 }
 

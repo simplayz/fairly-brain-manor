@@ -61,7 +61,7 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
         <button onClick={onClose} aria-label="Close profile" className="p-2 rounded-lg hover:bg-[var(--m-surface-muted)]"><X className="w-4 h-4" /></button>
       </div>
       <div className="flex-1 overflow-y-auto manor-scroll p-4 space-y-5">
-        <p className="text-xs text-[var(--m-text-muted)]">Only approved facts are confirmed. Profile records are stored separately from the manor and are not removed by manor reset.</p>
+        <p className="text-xs text-[var(--m-text-muted)]">Only approved facts are confirmed. Review assistant proposals carefully; their stated reasons are not verified evidence. Profile records are separate from manor reset. Forgetting retains a pseudonymous replay marker for assistant proposals.</p>
         {error && <p role="alert" className="text-xs text-[#a84646]">{error}</p>}
         {loading ? <p>Loading profile…</p> : (
           <>

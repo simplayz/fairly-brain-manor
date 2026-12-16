@@ -96,3 +96,54 @@ describe('profile proposal persistence and user control', () => {
   });
 
 });
+
+describe('assistant proposal replay protection', () => {
+  it('creates one pending proposal per thread and key, attributes it server-side, and never auto-applies', async () => {
+    const { proposeAssistantProfileChange, forgetProfileKey } = await import('@/lib/db/profile');
+    const draft = { key: 'assistant_focus', operation: 'set', value: 'Study art', reason: 'User requested a preference', source: 'user' };
+    const result = await proposeAssistantProfileChange(draft, 'thread-replay-1');
+    expect(result).toEqual({ status: 'created' });
+    const pending = (await listPendingProfileProposals()).find((p) => p.key === 'assistant_focus');
+    expect(pending).toMatchObject({ source: 'assistant', proposedValue: 'Study art', status: 'pending' });
+    expect((await readConfirmedProfile()).find((p) => p.key === 'assistant_focus')).toBeUndefined();
+    expect(await proposeAssistantProfileChange(draft, 'thread-replay-1')).toEqual({ status: 'already_recorded' });
+    expect(await proposeAssistantProfileChange({ ...draft, value: 'Different' }, 'thread-replay-1')).toEqual({ status: 'operation_conflict' });
+    expect((await listPendingProfileProposals()).filter((p) => p.key === 'assistant_focus')).toHaveLength(1);
+    await decideProfileProposal(pending!.id, 'approve');
+    expect((await readConfirmedProfile()).find((p) => p.key === 'assistant_focus')?.value).toBe('Study art');
+    expect(await proposeAssistantProfileChange(draft, 'thread-replay-1')).toEqual({ status: 'already_decided' });
+    await forgetProfileKey('assistant_focus');
+    expect(await proposeAssistantProfileChange(draft, 'thread-replay-1')).toEqual({ status: 'already_used' });
+    expect((await listPendingProfileProposals()).find((p) => p.key === 'assistant_focus')).toBeUndefined();
+  });
+
+  it('preserves replay markers across reopening and supports reviewed deletion', async () => {
+    const { proposeAssistantProfileChange, forgetProfileKey } = await import('@/lib/db/profile');
+    const initial = await proposeProfileChange(set('assistant_delete', 'Before deletion'));
+    await decideProfileProposal(initial.id, 'approve');
+    const draft = { key: 'assistant_delete', operation: 'delete', reason: 'User requested removal' };
+    expect(await proposeAssistantProfileChange(draft, 'thread-delete-1')).toEqual({ status: 'created' });
+    const proposal = (await listPendingProfileProposals()).find((p) => p.key === 'assistant_delete')!;
+    expect((await readConfirmedProfile()).find((p) => p.key === 'assistant_delete')?.value).toBe('Before deletion');
+    await decideProfileProposal(proposal.id, 'approve');
+    expect((await readConfirmedProfile()).find((p) => p.key === 'assistant_delete')).toBeUndefined();
+    await forgetProfileKey('assistant_delete');
+    getLibsqlClient().close();
+    const globals = globalThis as unknown as { manorLibsqlClient?: unknown; manorDrizzleDb?: unknown; manorDbInitPromise?: unknown; manorSchemaReady?: boolean };
+    delete globals.manorLibsqlClient; delete globals.manorDrizzleDb; delete globals.manorDbInitPromise; delete globals.manorSchemaReady;
+    expect(await proposeAssistantProfileChange(draft, 'thread-delete-1')).toEqual({ status: 'already_used' });
+  });
+
+  it('serializes duplicate attempts and validates payloads without side effects', async () => {
+    const { proposeAssistantProfileChange } = await import('@/lib/db/profile');
+    const draft = { key: 'assistant_race', operation: 'set', value: 'Once', reason: 'Requested' };
+    const results = await Promise.allSettled([proposeAssistantProfileChange(draft, 'thread-race-123'), proposeAssistantProfileChange(draft, 'thread-race-123')]);
+    expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+    expect(await proposeAssistantProfileChange(draft, 'thread-race-123')).toEqual({ status: 'already_recorded' });
+    expect((await listPendingProfileProposals()).filter((p) => p.key === 'assistant_race')).toHaveLength(1);
+    await expect(proposeAssistantProfileChange({ ...draft, key: '../bad' }, 'thread-race-123')).rejects.toThrow();
+    await expect(proposeAssistantProfileChange({ ...draft, value: '' }, 'thread-race-123')).rejects.toThrow();
+    await expect(proposeAssistantProfileChange({ ...draft, injected: true }, 'thread-race-123')).rejects.toThrow();
+    await expect(proposeAssistantProfileChange(draft, '../bad')).rejects.toThrow();
+  });
+});

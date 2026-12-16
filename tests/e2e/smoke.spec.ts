@@ -305,9 +305,13 @@ test('profile facts require review, survive reload, and can be forgotten', async
 
 test('profile access permission is opt-in and resets after a chat message', async ({ page }) => {
   const permissions: boolean[] = [];
+  const proposalPermissions: boolean[] = [];
+  const threadIds: (string | undefined)[] = [];
   await page.route('**/api/agent', async (route) => {
-    const payload = route.request().postDataJSON() as { allowConfirmedProfile?: boolean };
+    const payload = route.request().postDataJSON() as { allowConfirmedProfile?: boolean; allowProfileProposals?: boolean; threadId?: string };
     permissions.push(payload.allowConfirmedProfile === true);
+    proposalPermissions.push(payload.allowProfileProposals === true);
+    threadIds.push(payload.threadId);
     const event = permissions.length === 1
       ? `event: interrupt\ndata: ${JSON.stringify({ threadId: 'test-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n`
       : `event: done\ndata: ${JSON.stringify({ finalResponse: 'Finished', steps: [], visitedRooms: [], suggestedTasks: [] })}\n\n`;
@@ -321,13 +325,19 @@ test('profile access permission is opt-in and resets after a chat message', asyn
   await expect(permission).toBeVisible();
   await expect(permission).not.toBeChecked();
   await permission.check();
+  const proposalPermission = page.getByRole('checkbox', { name: /Allow configured tools to propose profile changes/ });
+  await expect(proposalPermission).not.toBeChecked();
+  await proposalPermission.check();
   const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
   await composer.fill('Use approved profile');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect.poll(() => permissions.length).toBe(2);
   await expect(permission).not.toBeChecked();
+  await expect(proposalPermission).not.toBeChecked();
   await composer.fill('Do not use profile');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect.poll(() => permissions.length).toBe(3);
   expect(permissions).toEqual([false, true, false]);
+  expect(proposalPermissions).toEqual([false, true, false]);
+  expect(threadIds[1]).toMatch(/^[0-9a-f-]{36}$/);
 });
