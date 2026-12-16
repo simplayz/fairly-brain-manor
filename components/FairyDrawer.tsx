@@ -28,7 +28,10 @@ export function FairyDrawer({
   onClose,
 }: FairyDrawerProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const handleExport = async () => {
@@ -36,9 +39,12 @@ export function FairyDrawer({
     setStatus(null);
     try {
       await onExportGlb();
-      setStatus('Exported pixelized fairy as .glb binary.');
+      setStatus({ kind: 'success', text: 'Exported pixelized fairy as .glb binary.' });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Export failed.');
+      setStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Export failed.',
+      });
     } finally {
       setBusy(false);
     }
@@ -50,10 +56,18 @@ export function FairyDrawer({
     setBusy(true);
     setStatus(null);
     try {
+      // Upload resolves only after extension/size/magic-byte validation and
+      // IndexedDB persistence succeed — never before (F-10).
       await onUploadGlb(file);
-      setStatus(`Loaded ${file.name} as your active fairy avatar.`);
+      setStatus({
+        kind: 'success',
+        text: `Loaded ${file.name} as your active fairy avatar.`,
+      });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not parse .glb file.');
+      setStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not parse .glb file.',
+      });
     } finally {
       setBusy(false);
       e.target.value = '';
@@ -109,7 +123,7 @@ export function FairyDrawer({
             <input
               ref={fileRef}
               type="file"
-              accept=".glb,.gltf"
+              accept=".glb"
               onChange={handleFile}
               className="hidden"
             />
@@ -140,7 +154,14 @@ export function FairyDrawer({
             </div>
           )}
           {status && (
-            <p className="text-[11px] text-[#4f6e49] font-medium">{status}</p>
+            <p
+              className={`text-[11px] font-medium ${
+                status.kind === 'error' ? 'text-[#a84646]' : 'text-[#4f6e49]'
+              }`}
+              role={status.kind === 'error' ? 'alert' : undefined}
+            >
+              {status.text}
+            </p>
           )}
         </div>
 

@@ -952,7 +952,7 @@ export const DEFAULT_WORKFLOW: StateGraphWorkflow = {
 };
 
 export const DEFAULT_MANOR_STATE: ManorState = {
-  version: 5,
+  version: 6,
   manorName: 'Storybook Manor',
   themeId: 'rosewater',
   roofColor: '#cf939b',

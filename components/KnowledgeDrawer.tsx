@@ -72,7 +72,7 @@ export function KnowledgeDrawer({
 
   const handleAddNote = () => {
     const newNote: KnowledgeNote = {
-      id: `note-${Date.now()}`,
+      id: `note-${crypto.randomUUID()}`,
       title: 'Untitled Note',
       content: '',
       tags: [],
@@ -87,7 +87,7 @@ export function KnowledgeDrawer({
     e.preventDefault();
     if (!resTitle.trim() || !resUrl.trim()) return;
     const item: KnowledgeResource = {
-      id: `res-${Date.now()}`,
+      id: `res-${crypto.randomUUID()}`,
       title: resTitle.trim(),
       kind: resKind,
       urlOrRef: resUrl.trim(),
@@ -103,7 +103,7 @@ export function KnowledgeDrawer({
     e.preventDefault();
     if (!taskTitle.trim()) return;
     const t: RoomTask = {
-      id: `task-${Date.now()}`,
+      id: `task-${crypto.randomUUID()}`,
       title: taskTitle.trim(),
       completed: false,
       priority: taskPriority,

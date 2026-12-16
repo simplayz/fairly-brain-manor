@@ -218,10 +218,17 @@ export interface ChatMessage {
   suggestedNote?: { title: string; content: string; roomId: string };
   hitl?: HitlRequirement;
   isIntake?: boolean;
+  /** Server checkpointer / SSE session linkage (added with LangGraph runtime). */
+  threadId?: string;
 }
 
 export interface ManorState {
   version: number;
+  /**
+   * Monotonic persistence revision (optimistic concurrency). Not stored as a
+   * user field — read from `manor_settings.revision` and echoed on PUT.
+   */
+  revision?: number;
   manorName: string;
   themeId?: string;
   roofColor: string;

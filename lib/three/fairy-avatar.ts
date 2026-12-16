@@ -878,6 +878,11 @@ export async function loadCustomFairyGlb(
 
   const loaded = gltf.scene;
   const box = new THREE.Box3().setFromObject(loaded);
+  // An empty bounds box (no mesh geometry) would produce NaN transforms —
+  // reject it so the caller can fall back to the built-in rig (F-10).
+  if (box.isEmpty()) {
+    throw new Error('the model contains no renderable geometry');
+  }
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
   box.getSize(size);

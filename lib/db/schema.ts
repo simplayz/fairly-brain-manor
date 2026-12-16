@@ -11,6 +11,7 @@ export const manorSettings = sqliteTable('manor_settings', {
   shutterColor: text('shutter_color').notNull(),
   enableFloor3: integer('enable_floor_3').notNull().default(0),
   fairyJson: text('fairy_json').notNull(),
+  revision: integer('revision').notNull().default(0),
   updatedAt: text('updated_at').notNull(),
 });
 
@@ -108,5 +109,8 @@ export const chatMessages = sqliteTable('chat_messages', {
   visitedRoomsJson: text('visited_rooms_json'),
   suggestedTasksJson: text('suggested_tasks_json'),
   suggestedNoteJson: text('suggested_note_json'),
+  hitlJson: text('hitl_json'),
+  isIntake: integer('is_intake').notNull().default(0),
+  threadId: text('thread_id'),
   sortOrder: integer('sort_order').notNull().default(0),
 });

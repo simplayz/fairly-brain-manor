@@ -4,6 +4,7 @@ import { createClient, Client } from '@libsql/client';
 import { asc, eq } from 'drizzle-orm';
 import { drizzle, LibSQLDatabase } from 'drizzle-orm/libsql';
 import { DEFAULT_MANOR_STATE } from '../default-data';
+import { RevisionConflictError } from '../domain/errors';
 import {
   ChatMessage,
   FairyCustomization,
@@ -24,9 +25,20 @@ const globalForDb = globalThis as unknown as {
   manorDbInitPromise?: Promise<void>;
 };
 
+/**
+ * Current persisted layout version. v6 adds additive columns
+ * (`manor_settings.revision`, `chat_messages.hitl_json`/`is_intake`/`thread_id`)
+ * and never re-triggers the destructive `< 5` upgrades (AGENTS §3.1).
+ */
+const SCHEMA_LAYOUT_VERSION = 6;
+
 function resolveDatabaseUrl(): string {
   const configured = process.env.DATABASE_URL?.trim();
   if (configured && configured.length > 0) {
+    // Preserve in-memory URLs untouched (AGENTS §3.1) — never path.resolve them.
+    if (configured === 'file::memory:' || configured === ':memory:') {
+      return 'file::memory:';
+    }
     if (configured.startsWith('file:')) {
       const filePart = configured.slice('file:'.length);
       const absPath = path.isAbsolute(filePart)
@@ -75,6 +87,7 @@ async function createTables(client: Client): Promise<void> {
       shutter_color TEXT NOT NULL,
       enable_floor_3 INTEGER NOT NULL DEFAULT 0,
       fairy_json TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
 
@@ -168,17 +181,27 @@ async function createTables(client: Client): Promise<void> {
       visited_rooms_json TEXT,
       suggested_tasks_json TEXT,
       suggested_note_json TEXT,
+      hitl_json TEXT,
+      is_intake INTEGER NOT NULL DEFAULT 0,
+      thread_id TEXT,
       sort_order INTEGER NOT NULL DEFAULT 0
     );
   `);
 
-  // Safe migration for pre-existing manor.db files created before theme_id
-  try {
-    await client.execute(
-      `ALTER TABLE manor_settings ADD COLUMN theme_id TEXT NOT NULL DEFAULT 'rosewater';`,
-    );
-  } catch {
-    // Column already exists
+  // Safe additive migrations for pre-existing manor.db files (AGENTS §3.1).
+  const additiveMigrations = [
+    `ALTER TABLE manor_settings ADD COLUMN theme_id TEXT NOT NULL DEFAULT 'rosewater';`,
+    `ALTER TABLE manor_settings ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE chat_messages ADD COLUMN hitl_json TEXT;`,
+    `ALTER TABLE chat_messages ADD COLUMN is_intake INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE chat_messages ADD COLUMN thread_id TEXT;`,
+  ];
+  for (const migration of additiveMigrations) {
+    try {
+      await client.execute(migration);
+    } catch {
+      // Column already exists — additive migrations are idempotent.
+    }
   }
 }
 
@@ -199,6 +222,11 @@ export async function ensureManorDb(): Promise<LibSQLDatabase> {
         await writeManorStateToDb(DEFAULT_MANOR_STATE);
       }
     })();
+    // Clear the cached promise on rejection so one transient failure does
+    // not poison the process forever (AGENTS §3.1).
+    globalForDb.manorDbInitPromise.catch(() => {
+      globalForDb.manorDbInitPromise = undefined;
+    });
   }
 
   await globalForDb.manorDbInitPromise;
@@ -408,12 +436,23 @@ export async function readManorStateFromDb(): Promise<ManorState> {
           ),
         }
       : {}),
+    ...(row.hitlJson
+      ? {
+          hitl: safeJsonParse<ChatMessage['hitl']>(row.hitlJson, undefined),
+        }
+      : {}),
+    ...(row.isIntake === 1 ? { isIntake: true } : {}),
+    ...(row.threadId ? { threadId: row.threadId } : {}),
   }));
 
   const result: ManorState = {
-    version: needsV4FloorAlignment ? 5 : settingsRow.version,
+    version: Math.max(
+      needsV4FloorAlignment ? 5 : settingsRow.version,
+      SCHEMA_LAYOUT_VERSION,
+    ),
     manorName: settingsRow.manorName,
     themeId: settingsRow.themeId || 'rosewater',
+    revision: settingsRow.revision ?? 0,
     roofColor: settingsRow.roofColor,
     roofAccentColor: settingsRow.roofAccentColor,
     exteriorWallColor: settingsRow.exteriorWallColor,
@@ -430,25 +469,49 @@ export async function readManorStateFromDb(): Promise<ManorState> {
   };
 
   if (needsV4FloorAlignment) {
-    await writeManorStateToDb(result);
+    try {
+      await writeManorStateToDb(result);
+    } catch (err) {
+      // A concurrent writer may have won the alignment race — the additive
+      // migration already ran, so the read result is still valid.
+      if (!(err instanceof RevisionConflictError)) throw err;
+    }
   }
   return result;
 }
 
-export async function writeManorStateToDb(state: ManorState): Promise<void> {
+export async function writeManorStateToDb(
+  state: ManorState,
+): Promise<{ savedAt: string; revision: number }> {
   const client = getLibsqlClient();
   const db = getDb();
   const now = new Date().toISOString();
 
   await createTables(client);
 
-  await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
+    // Optimistic concurrency: state.revision (when present) must match the
+    // stored revision; stale writers get a RevisionConflictError → 409.
+    const [settingsRow] = await tx
+      .select({ revision: schema.manorSettings.revision })
+      .from(schema.manorSettings)
+      .where(eq(schema.manorSettings.id, 'default'))
+      .limit(1);
+    const currentRevision = settingsRow?.revision ?? 0;
+    if (
+      typeof state.revision === 'number' &&
+      state.revision !== currentRevision
+    ) {
+      throw new RevisionConflictError(currentRevision);
+    }
+    const nextRevision = currentRevision + 1;
+
     // Upsert settings
     await tx
       .insert(schema.manorSettings)
       .values({
         id: 'default',
-        version: state.version ?? 1,
+        version: Math.max(state.version ?? SCHEMA_LAYOUT_VERSION, SCHEMA_LAYOUT_VERSION),
         manorName: state.manorName,
         themeId: state.themeId ?? 'rosewater',
         roofColor: state.roofColor,
@@ -457,12 +520,16 @@ export async function writeManorStateToDb(state: ManorState): Promise<void> {
         shutterColor: state.shutterColor,
         enableFloor3: state.enableFloor3 ? 1 : 0,
         fairyJson: JSON.stringify(state.fairy),
+        revision: nextRevision,
         updatedAt: now,
       })
       .onConflictDoUpdate({
         target: schema.manorSettings.id,
         set: {
-          version: state.version ?? 1,
+          version: Math.max(
+            state.version ?? SCHEMA_LAYOUT_VERSION,
+            SCHEMA_LAYOUT_VERSION,
+          ),
           manorName: state.manorName,
           themeId: state.themeId ?? 'rosewater',
           roofColor: state.roofColor,
@@ -471,6 +538,7 @@ export async function writeManorStateToDb(state: ManorState): Promise<void> {
           shutterColor: state.shutterColor,
           enableFloor3: state.enableFloor3 ? 1 : 0,
           fairyJson: JSON.stringify(state.fairy),
+          revision: nextRevision,
           updatedAt: now,
         },
       });
@@ -592,8 +660,15 @@ export async function writeManorStateToDb(state: ManorState): Promise<void> {
         suggestedNoteJson: m.suggestedNote
           ? JSON.stringify(m.suggestedNote)
           : null,
+        hitlJson: m.hitl ? JSON.stringify(m.hitl) : null,
+        isIntake: m.isIntake ? 1 : 0,
+        threadId: m.threadId ?? null,
         sortOrder: i,
       });
     }
+
+    return { savedAt: now, revision: nextRevision };
   });
+
+  return result;
 }

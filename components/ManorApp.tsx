@@ -39,6 +39,11 @@ import {
   RoomItem,
   StateGraphWorkflow,
 } from '@/lib/types';
+import {
+  clearCustomGlb,
+  loadCustomGlb,
+  saveCustomGlb,
+} from '@/lib/adapters/glb-storage';
 import { CustomizeDrawer } from './CustomizeDrawer';
 import { FairyChatBox } from './FairyChatBox';
 import { FairyDrawer } from './FairyDrawer';
@@ -55,7 +60,12 @@ type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | null;
 export function ManorApp() {
   const viewportRef = useRef<ManorViewportHandle | null>(null);
   const [state, setState] = useState<ManorState>(DEFAULT_MANOR_STATE);
-  const [dbLoaded, setDbLoaded] = useState(false);
+  /**
+   * True ONLY after a successful 2xx hydration (F-02). Auto-save stays
+   * disarmed until this flips — a failed GET must never arm a PUT that
+   * would overwrite SQLite with DEFAULT_MANOR_STATE.
+   */
+  const [dbHydrated, setDbHydrated] = useState(false);
   const [saveLabel, setSaveLabel] = useState<'Synced' | 'Saving' | 'Offline'>('Synced');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -76,6 +86,11 @@ export function ManorApp() {
 
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
+  /** Monotonic base revision from the last GET/PUT (optimistic concurrency). */
+  const revisionRef = useRef<number>(0);
+  /** Single-flight save queue: latest state wins, requests never overlap. */
+  const saveInFlightRef = useRef(false);
+  const pendingSaveRef = useRef<ManorState | null>(null);
 
   const activeTheme = getManorTheme(state.themeId);
   const pendingHitlMessage =
@@ -98,63 +113,143 @@ export function ManorApp() {
         ? 'happy'
         : 'normal';
 
-  // 1. Hydrate state from SQLite (libSQL + Drizzle ORM RC) on mount
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const res = await fetch('/api/manor', { cache: 'no-store' });
-        if (!res.ok) throw new Error('Could not load saved manor from SQLite.');
-        const data = (await res.json()) as ManorState;
-        if (active && Array.isArray(data.rooms) && data.rooms.length > 0) {
-          skipNextSaveRef.current = true;
-          setState(data);
-          setActiveRoomId(data.rooms[0].id);
-          setLightingMood(getManorTheme(data.themeId).lightingMood);
-          setSaveLabel('Synced');
-        }
-      } catch (err) {
-        if (active) {
-          setSaveLabel('Offline');
-          setErrorBanner(
-            err instanceof Error ? err.message : 'Unable to reach SQLite database.',
-          );
-        }
-      } finally {
-        if (active) setDbLoaded(true);
+  // 1. Hydrate state from SQLite on mount (and on explicit Retry).
+  //    Auto-save is armed ONLY by a successful 2xx parse (F-02).
+  const hydrateManorState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/manor', { cache: 'no-store' });
+      if (!res.ok) throw new Error('Could not load saved manor from SQLite.');
+      const data = (await res.json()) as ManorState;
+      if (!Array.isArray(data.rooms) || data.rooms.length === 0) {
+        throw new Error('Saved manor state is empty or malformed.');
       }
-    })();
-    return () => {
-      active = false;
-    };
+      skipNextSaveRef.current = true;
+      setState(data);
+      revisionRef.current = data.revision ?? 0;
+      setActiveRoomId(data.rooms[0].id);
+      setLightingMood(getManorTheme(data.themeId).lightingMood);
+      setSaveLabel('Synced');
+      setErrorBanner(null);
+      setDbHydrated(true);
+      // Restore the custom .glb binary from IndexedDB (Charter A3).
+      if (data.fairy.customGlbName) {
+        try {
+          const buf = await loadCustomGlb();
+          if (buf) setCustomGlbBuffer(buf);
+        } catch {
+          // IndexedDB unavailable — built-in fairy keeps rendering; the
+          // persisted filename stays visible in the drawer.
+        }
+      } else {
+        setCustomGlbBuffer(null);
+      }
+    } catch (err) {
+      setSaveLabel('Offline');
+      setDbHydrated(false);
+      setErrorBanner(
+        err instanceof Error
+          ? `${err.message} Auto-save is paused to protect your data.`
+          : 'Unable to reach SQLite database. Auto-save is paused to protect your data.',
+      );
+    }
   }, []);
 
-  // 2. Debounced auto-save to SQLite via /api/manor
   useEffect(() => {
-    if (!dbLoaded) return;
+    // Kick off hydration outside the synchronous effect body (the fetch +
+    // setState chain is fully async); Retry re-invokes the same callback.
+    // The flag keeps StrictMode's double-mount from double-hydrating.
+    const cancelled = { value: false };
+    queueMicrotask(() => {
+      if (!cancelled.value) void hydrateManorState();
+    });
+    return () => {
+      cancelled.value = true;
+    };
+  }, [hydrateManorState]);
+
+  // 2. Serialized, debounced auto-save (F-02): never overlaps, retries once
+  //    on 409 by refreshing the base revision, and stays disarmed while
+  //    hydration has not succeeded.
+  // Latest-ref indirection so the queue can chain without a direct
+  // self-reference inside the memoized callback (React Compiler rule).
+  const flushSaveRef = useRef<(payload: ManorState) => Promise<void>>(
+    async () => {},
+  );
+
+  const flushSave = useCallback(async (payload: ManorState) => {
+    const putOnce = async (): Promise<Response> =>
+      fetch('/api/manor', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, revision: revisionRef.current }),
+      });
+
+    let failed = false;
+    try {
+      let res = await putOnce();
+      if (res.status === 409) {
+        // Stale base revision: refresh it and retry exactly once.
+        const fresh = await fetch('/api/manor', { cache: 'no-store' });
+        if (fresh.ok) {
+          const freshState = (await fresh.json()) as ManorState;
+          revisionRef.current = freshState.revision ?? revisionRef.current + 1;
+          res = await putOnce();
+        }
+      }
+      if (!res.ok) throw new Error('Failed to save manor changes.');
+      const data = (await res.json()) as { revision?: number };
+      if (typeof data.revision === 'number') revisionRef.current = data.revision;
+    } catch {
+      failed = true;
+      setSaveLabel('Offline');
+    } finally {
+      saveInFlightRef.current = false;
+      const next = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (next) {
+        setSaveLabel('Saving');
+        void flushSaveRef.current(next);
+      } else if (!failed) {
+        setSaveLabel('Synced');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    flushSaveRef.current = flushSave;
+  }, [flushSave]);
+
+  useEffect(() => {
+    if (!dbHydrated) return;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
       return;
     }
     setSaveLabel('Saving');
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(async () => {
-      try {
-        const res = await fetch('/api/manor', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(state),
-        });
-        if (!res.ok) throw new Error('Failed to save manor changes.');
-        setSaveLabel('Synced');
-      } catch {
-        setSaveLabel('Offline');
+    saveTimerRef.current = window.setTimeout(() => {
+      if (saveInFlightRef.current) {
+        pendingSaveRef.current = state;
+        return;
       }
+      saveInFlightRef.current = true;
+      void flushSave(state);
     }, 650);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [state, dbLoaded]);
+  }, [state, dbHydrated, flushSave]);
+
+  // Warn before unloading while a save is still in flight.
+  useEffect(() => {
+    if (saveLabel !== 'Saving') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [saveLabel]);
 
   // Keyboard shortcut 'H' to toggle HUD dock (cinema mode)
   useEffect(() => {
@@ -218,7 +313,7 @@ export function ManorApp() {
     setState((prev) => {
       if (prev.chatHistory.some((m) => m.isIntake)) return prev;
       const intakeMsg: ChatMessage = {
-        id: `msg-intake-${Date.now()}`,
+        id: `msg-intake-${crypto.randomUUID()}`,
         role: 'assistant',
         content:
           prev.fairy.greeting ||
@@ -240,7 +335,7 @@ export function ManorApp() {
       const room = state.rooms.find((r) => r.id === activeRoomId) ?? state.rooms[0];
       if (!room) return;
       const newItem: RoomItem = {
-        id: `item-${Date.now().toString(36)}`,
+        id: `item-${crypto.randomUUID()}`,
         roomId: room.id,
         type,
         label: entry.name,
@@ -269,19 +364,21 @@ export function ManorApp() {
   );
 
   const handleDuplicateItem = useCallback((itemId: string) => {
+    // Generate the ID and select outside the setState updater (React purity).
+    const copyId = `item-${crypto.randomUUID()}`;
     setState((prev) => {
       const target = prev.items.find((i) => i.id === itemId);
       if (!target) return prev;
       const copy: RoomItem = {
         ...target,
-        id: `item-${Date.now().toString(36)}`,
+        id: copyId,
         label: `${target.label} Copy`,
         x: Math.min(2.2, target.x + 0.55),
         z: Math.min(1.6, target.z + 0.35),
       };
-      setSelectedItemId(copy.id);
       return { ...prev, items: [...prev.items, copy] };
     });
+    setSelectedItemId(copyId);
   }, []);
 
   const handleDeleteItem = useCallback((itemId: string) => {
@@ -293,22 +390,35 @@ export function ManorApp() {
   }, []);
 
   const handleToggleFloor3 = useCallback(() => {
+    // Preserve Observatory data: toggle `room.hidden` instead of removing the
+    // room (F-10). Notes/tasks/resources/items all survive the round-trip.
+    const nextEnabled = !state.enableFloor3;
     setState((prev) => {
-      const nextEnabled = !prev.enableFloor3;
       const hasObs = prev.rooms.some((r) => r.id === 'observatory');
       let nextRooms = prev.rooms;
       if (nextEnabled && !hasObs) {
-        nextRooms = [...prev.rooms, OBSERVATORY_ROOM];
-      } else if (!nextEnabled && hasObs) {
-        nextRooms = prev.rooms.filter((r) => r.id !== 'observatory');
+        nextRooms = [...prev.rooms, { ...OBSERVATORY_ROOM, hidden: false }];
+      } else if (hasObs) {
+        nextRooms = prev.rooms.map((r) =>
+          r.id === 'observatory' ? { ...r, hidden: !nextEnabled } : r,
+        );
       }
       return { ...prev, enableFloor3: nextEnabled, rooms: nextRooms };
     });
-  }, []);
+    // Un-strand view state when floor 3 disappears (no setters inside the
+    // updater above — this runs alongside, not within, setState).
+    if (!nextEnabled) {
+      if (floorView === 'floor3') setFloorView('all');
+      if (activeRoomId === 'observatory') {
+        setActiveRoomId('atelier');
+        viewportRef.current?.flyFairyToRoom('atelier');
+      }
+    }
+  }, [state.enableFloor3, floorView, activeRoomId]);
 
   const handleAddCustomRoom = useCallback(() => {
     const customCount = state.rooms.filter((r) => r.isCustom).length;
-    const id = `annex-${Date.now().toString(36)}`;
+    const id = `annex-${crypto.randomUUID()}`;
     const side = customCount % 2 === 0 ? -1 : 1;
     const row = Math.floor(customCount / 2);
     const newRoom: ManorRoom = {
@@ -342,14 +452,26 @@ export function ManorApp() {
     setActiveRoomId(id);
   }, [state.rooms]);
 
-  const handleDeleteCustomRoom = useCallback((roomId: string) => {
-    setState((prev) => ({
-      ...prev,
-      rooms: prev.rooms.filter((r) => r.id !== roomId),
-      items: prev.items.filter((i) => i.roomId !== roomId),
-    }));
-    setActiveRoomId('atelier');
-  }, []);
+  const handleDeleteCustomRoom = useCallback(
+    (roomId: string) => {
+      const selectedItem = state.items.find((i) => i.id === selectedItemId);
+      setState((prev) => ({
+        ...prev,
+        rooms: prev.rooms.filter((r) => r.id !== roomId),
+        items: prev.items.filter((i) => i.roomId !== roomId),
+        // Drop dangling workflow references to the deleted room (F-10).
+        workflow: {
+          ...prev.workflow,
+          nodes: prev.workflow.nodes.map((n) =>
+            n.roomId === roomId ? { ...n, roomId: undefined } : n,
+          ),
+        },
+      }));
+      if (selectedItem?.roomId === roomId) setSelectedItemId(null);
+      if (activeRoomId === roomId) setActiveRoomId('atelier');
+    },
+    [state.items, selectedItemId, activeRoomId],
+  );
 
   const handleExportFairyGlb = useCallback(async () => {
     if (!viewportRef.current) return;
@@ -366,7 +488,27 @@ export function ManorApp() {
   }, [state.fairy.name]);
 
   const handleUploadFairyGlb = useCallback(async (file: File) => {
+    // Strict validation before anything is accepted (F-10 / Charter A3):
+    // extension, size cap, and GLB magic bytes.
+    if (!file.name.toLowerCase().endsWith('.glb')) {
+      throw new Error('Only binary .glb files are supported.');
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      throw new Error('GLB file exceeds the 10 MB limit.');
+    }
     const buffer = await file.arrayBuffer();
+    const magic = new DataView(buffer, 0, Math.min(4, buffer.byteLength));
+    const isGlb =
+      magic.byteLength === 4 &&
+      magic.getUint8(0) === 0x67 &&
+      magic.getUint8(1) === 0x6c &&
+      magic.getUint8(2) === 0x54 &&
+      magic.getUint8(3) === 0x46; // 'glTF'
+    if (!isGlb) {
+      throw new Error('File is not a valid GLB binary (missing glTF header).');
+    }
+    // Persist bytes client-side so the avatar survives reloads (A3).
+    await saveCustomGlb(buffer);
     setCustomGlbBuffer(buffer);
     setState((prev) => ({
       ...prev,
@@ -375,6 +517,9 @@ export function ManorApp() {
   }, []);
 
   const handleResetFairyGlb = useCallback(() => {
+    void clearCustomGlb().catch(() => {
+      // Best-effort cleanup — state reset below still restores the default.
+    });
     setCustomGlbBuffer(null);
     setState((prev) => ({
       ...prev,
@@ -400,7 +545,7 @@ export function ManorApp() {
 
       if (!opts?.skipUserBubble) {
         const userMsg: ChatMessage = {
-          id: `msg-${Date.now()}`,
+          id: `msg-${crypto.randomUUID()}`,
           role: 'user',
           content: goal,
           timestamp: new Date().toISOString(),
@@ -434,7 +579,7 @@ export function ManorApp() {
           Boolean(data.needsHumanInput) && Boolean(data.hitlRequest?.title);
 
         const assistantMsg: ChatMessage = {
-          id: `msg-${Date.now() + 1}`,
+          id: `msg-${crypto.randomUUID()}`,
           role: 'assistant',
           content: data.finalResponse,
           timestamp: new Date().toISOString(),
@@ -446,7 +591,7 @@ export function ManorApp() {
             ? {
                 hitl: {
                   ...data.hitlRequest,
-                  id: `hitl-${Date.now()}`,
+                  id: `hitl-${crypto.randomUUID()}`,
                   status: 'pending' as const,
                 },
               }
@@ -524,6 +669,9 @@ export function ManorApp() {
 
       void handleRunAgent(priorUserMsg, {
         mode: 'hitl_reply',
+        // Don't re-append the original goal as a duplicate user bubble (F-10);
+        // the resolution summary already renders on the HITL card.
+        skipUserBubble: true,
         hitlContext: {
           questionTitle,
           userReply: replyText,
@@ -562,7 +710,7 @@ export function ManorApp() {
         ...r,
         tasks: [
           {
-            id: `task-${Date.now().toString(36)}`,
+            id: `task-${crypto.randomUUID()}`,
             title: task.title,
             priority: task.priority,
             completed: false,
@@ -580,7 +728,7 @@ export function ManorApp() {
         ...r,
         notes: [
           {
-            id: `note-${Date.now().toString(36)}`,
+            id: `note-${crypto.randomUUID()}`,
             title: note.title,
             content: note.content,
             tags: ['agent'],
@@ -605,7 +753,14 @@ export function ManorApp() {
       const fresh = (await res.json()) as ManorState;
       skipNextSaveRef.current = true;
       setState(fresh);
+      revisionRef.current = fresh.revision ?? 0;
+      // Reset view state too (F-10) — mood/floor/camera must not strand
+      // references to data that no longer exists.
+      setLightingMood(getManorTheme(fresh.themeId).lightingMood);
+      setFloorView('all');
+      setCameraPreset('diorama');
       setCustomGlbBuffer(null);
+      void clearCustomGlb().catch(() => {});
       setSelectedItemId(null);
       setActiveRoomId('atelier');
       setConfirmReset(false);
@@ -640,6 +795,7 @@ export function ManorApp() {
         }}
         onSelectItem={handleSelectItem}
         onClickFairy={handleClickFairy}
+        onCustomGlbError={(msg) => setErrorBanner(msg)}
       />
 
       {/* Minimal Top-Left Wordmark & Quiet Metadata */}
@@ -670,16 +826,26 @@ export function ManorApp() {
         </div>
       </header>
 
-      {/* Error Notice */}
+      {/* Error Notice — Retry re-runs hydration while auto-save is disarmed */}
       {errorBanner && (
         <div className="fixed top-20 left-5 max-w-sm z-40 px-4 py-2.5 rounded-xl bg-[#f5e1e0] border border-[#d6a5a3] text-[#6e2d2b] text-xs shadow-md flex items-center justify-between gap-3">
           <span>{errorBanner}</span>
-          <button
-            onClick={() => setErrorBanner(null)}
-            className="font-medium underline shrink-0"
-          >
-            Dismiss
-          </button>
+          <span className="flex items-center gap-2 shrink-0">
+            {!dbHydrated && (
+              <button
+                onClick={() => void hydrateManorState()}
+                className="font-medium underline"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              onClick={() => setErrorBanner(null)}
+              className="font-medium underline"
+            >
+              Dismiss
+            </button>
+          </span>
         </div>
       )}
 

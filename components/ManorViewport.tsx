@@ -43,6 +43,8 @@ interface ManorViewportProps {
   onSelectItem: (itemId: string | null, roomId?: string) => void;
   onClickFairy: () => void;
   onReady?: () => void;
+  /** Surfaced when a custom .glb fails to parse (F-10 — never silent). */
+  onCustomGlbError?: (message: string) => void;
 }
 
 const _camGoal = new THREE.Vector3();
@@ -166,6 +168,7 @@ export const ManorViewport = React.forwardRef<
     onSelectItem,
     onClickFairy,
     onReady,
+    onCustomGlbError,
   },
   ref,
 ) {
@@ -177,6 +180,7 @@ export const ManorViewport = React.forwardRef<
   const onSelectRoomRef = useRef(onSelectRoom);
   const onSelectItemRef = useRef(onSelectItem);
   const onClickFairyRef = useRef(onClickFairy);
+  const onCustomGlbErrorRef = useRef(onCustomGlbError);
   const activeRoomIdRef = useRef(activeRoomId);
   const selectedItemIdRef = useRef(selectedItemId);
   const floorViewRef = useRef(floorView);
@@ -189,6 +193,7 @@ export const ManorViewport = React.forwardRef<
   onSelectRoomRef.current = onSelectRoom;
   onSelectItemRef.current = onSelectItem;
   onClickFairyRef.current = onClickFairy;
+  onCustomGlbErrorRef.current = onCustomGlbError;
   activeRoomIdRef.current = activeRoomId;
   selectedItemIdRef.current = selectedItemId;
   floorViewRef.current = floorView;
@@ -757,8 +762,14 @@ export const ManorViewport = React.forwardRef<
     if (customGlbBuffer && stateRef.current.fairy.customGlbName) {
       loadCustomFairyGlb(customGlbBuffer.slice(0), stateRef.current.fairy)
         .then(replaceRig)
-        .catch(() => {
+        .catch((err: unknown) => {
+          // Fall back to the built-in fairy and tell the user (F-10).
           replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
+          onCustomGlbErrorRef.current?.(
+            err instanceof Error && err.message
+              ? `Custom GLB could not be rendered: ${err.message} Falling back to the built-in fairy.`
+              : 'Custom GLB could not be rendered. Falling back to the built-in fairy.',
+          );
         });
     } else {
       replaceRig(buildVoxelFairyRig(stateRef.current.fairy));

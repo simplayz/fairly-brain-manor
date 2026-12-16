@@ -1,67 +1,162 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { hydrateManor, resetManor, saveManor } from '@/lib/application/manor-use-cases';
+import {
+  manorStatePayloadSchema,
+  MAX_MANOR_PUT_BYTES,
+  resetActionSchema,
+} from '@/lib/application/dto/schemas';
+import {
+  checkAuth,
+  checkOrigin,
+  checkPayloadSize,
+  serverError,
+} from '@/lib/adapters/http-guard';
 import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
+import { RevisionConflictError } from '@/lib/domain/errors';
 import { readManorStateFromDb, writeManorStateToDb } from '@/lib/db';
 import { ManorState } from '@/lib/types';
+import { MANOR_THEMES } from '@/lib/themes';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+/** Composition root: wire the libSQL driver into the application port. */
+const manorRepository = {
+  read: readManorStateFromDb,
+  write: writeManorStateToDb,
+};
+
+const THEME_IDS = new Set<string>(MANOR_THEMES.map((t) => t.id));
+
+const VALID_STATE_VERSION_FLOOR = 5;
+
 export async function GET() {
   try {
-    const state = await readManorStateFromDb();
+    const state = await hydrateManor(manorRepository);
     return NextResponse.json(state, { status: 200 });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Failed to load manor database';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return serverError('api/manor GET', err, 'Failed to load manor database.');
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
-    const body = (await req.json()) as Partial<ManorState>;
-    if (!body || !Array.isArray(body.rooms) || !Array.isArray(body.items) || !body.workflow || !body.fairy) {
+    const origin = checkOrigin(req);
+    if (!origin.ok) return origin.response;
+    const auth = checkAuth(req);
+    if (!auth.ok) return auth.response;
+    const size = checkPayloadSize(req, MAX_MANOR_PUT_BYTES);
+    if (!size.ok) return size.response;
+
+    let raw: unknown;
+    try {
+      raw = await req.json();
+    } catch {
       return NextResponse.json(
-        { error: 'Invalid manor state payload.' },
+        { error: 'Malformed JSON body.' },
         { status: 400 },
       );
     }
 
+    const parsed = manorStatePayloadSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: 'Invalid manor state payload.',
+          issues: parsed.error.issues.map((i) => ({
+            path: i.path.join('.'),
+            message: i.message,
+          })),
+        },
+        { status: 400 },
+      );
+    }
+    const body = parsed.data;
+
+    // Never default version below the layout floor — a missing/legacy version
+    // must not re-trigger the destructive `< 5` upgrade (F-04 / AGENTS §3.1).
+    const version =
+      typeof body.version === 'number' &&
+      Number.isFinite(body.version) &&
+      body.version >= VALID_STATE_VERSION_FLOOR
+        ? Math.round(body.version)
+        : DEFAULT_MANOR_STATE.version;
+
     const sanitized: ManorState = {
-      version: typeof body.version === 'number' ? body.version : 1,
+      version,
+      ...(typeof body.revision === 'number' ? { revision: body.revision } : {}),
       manorName: String(body.manorName || 'Storybook Manor').slice(0, 120),
+      // Persist the theme (F-03) — validated against the known preset IDs.
+      themeId:
+        typeof body.themeId === 'string' && THEME_IDS.has(body.themeId)
+          ? body.themeId
+          : DEFAULT_MANOR_STATE.themeId,
       roofColor: String(body.roofColor || DEFAULT_MANOR_STATE.roofColor),
-      roofAccentColor: String(body.roofAccentColor || DEFAULT_MANOR_STATE.roofAccentColor),
-      exteriorWallColor: String(body.exteriorWallColor || DEFAULT_MANOR_STATE.exteriorWallColor),
+      roofAccentColor: String(
+        body.roofAccentColor || DEFAULT_MANOR_STATE.roofAccentColor,
+      ),
+      exteriorWallColor: String(
+        body.exteriorWallColor || DEFAULT_MANOR_STATE.exteriorWallColor,
+      ),
       shutterColor: String(body.shutterColor || DEFAULT_MANOR_STATE.shutterColor),
       enableFloor3: Boolean(body.enableFloor3),
-      rooms: body.rooms,
-      items: body.items,
-      fairy: body.fairy,
-      workflow: body.workflow,
-      chatHistory: Array.isArray(body.chatHistory) ? body.chatHistory : [],
+      // zod validated structure/bounds; the sanitizer owns deep semantics.
+      rooms: body.rooms as unknown as ManorState['rooms'],
+      items: body.items as unknown as ManorState['items'],
+      fairy: body.fairy as unknown as ManorState['fairy'],
+      workflow: body.workflow as unknown as ManorState['workflow'],
+      chatHistory: body.chatHistory as unknown as ManorState['chatHistory'],
     };
 
-    await writeManorStateToDb(sanitized);
-    return NextResponse.json({ ok: true, savedAt: new Date().toISOString() });
+    try {
+      const result = await saveManor(manorRepository, sanitized);
+      return NextResponse.json({
+        ok: true,
+        savedAt: result.savedAt,
+        revision: result.revision,
+      });
+    } catch (err) {
+      if (err instanceof RevisionConflictError) {
+        return NextResponse.json(
+          {
+            error: 'Stale save rejected: the manor changed elsewhere.',
+            currentRevision: err.currentRevision,
+          },
+          { status: 409 },
+        );
+      }
+      throw err;
+    }
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Failed to save manor database';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return serverError('api/manor PUT', err, 'Failed to save manor database.');
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json().catch(() => ({}))) as { action?: string };
-    if (body.action === 'reset') {
-      await writeManorStateToDb(DEFAULT_MANOR_STATE);
-      return NextResponse.json(DEFAULT_MANOR_STATE, { status: 200 });
+    const origin = checkOrigin(req);
+    if (!origin.ok) return origin.response;
+    const auth = checkAuth(req);
+    if (!auth.ok) return auth.response;
+    const size = checkPayloadSize(req, 64_000);
+    if (!size.ok) return size.response;
+
+    let raw: unknown;
+    try {
+      raw = await req.json();
+    } catch {
+      raw = {};
     }
-    return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
+
+    const parsed = resetActionSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
+    }
+
+    // Reset intentionally carries no base revision — it always overwrites.
+    const fresh = await resetManor(manorRepository);
+    return NextResponse.json(fresh, { status: 200 });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Database action failed';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return serverError('api/manor POST', err, 'Database action failed.');
   }
 }

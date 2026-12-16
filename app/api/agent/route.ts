@@ -6,9 +6,26 @@ import {
   ManorRoom,
   StateGraphWorkflow,
 } from '@/lib/types';
+import {
+  agentRequestPayloadSchema,
+  MAX_AGENT_POST_BYTES,
+} from '@/lib/application/dto/schemas';
+import {
+  checkAuth,
+  checkOrigin,
+  checkPayloadSize,
+  clientKey,
+  rateLimit,
+  serverError,
+  tooManyRequests,
+} from '@/lib/adapters/http-guard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+/** Per-IP budget for LLM-backed calls (F-04). */
+const AGENT_RATE_LIMIT = 20;
+const AGENT_RATE_WINDOW_MS = 60_000;
 
 interface AgentRequestPayload {
   goal: string;
@@ -49,6 +66,46 @@ Tasks:\n${taskText || '(none)'}`;
 
 export async function POST(req: NextRequest) {
   try {
+    const origin = checkOrigin(req);
+    if (!origin.ok) return origin.response;
+    const auth = checkAuth(req);
+    if (!auth.ok) return auth.response;
+    const size = checkPayloadSize(req, MAX_AGENT_POST_BYTES);
+    if (!size.ok) return size.response;
+    if (!rateLimit(`agent:${clientKey(req)}`, AGENT_RATE_LIMIT, AGENT_RATE_WINDOW_MS)) {
+      return tooManyRequests();
+    }
+
+    // Validate BEFORE touching configuration: malformed/invalid payloads are
+    // a client error (400) regardless of server key state (F-04).
+    let raw: unknown;
+    try {
+      raw = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Malformed JSON body.' },
+        { status: 400 },
+      );
+    }
+
+    const parsedPayload = agentRequestPayloadSchema.safeParse(raw);
+    if (!parsedPayload.success) {
+      return NextResponse.json(
+        {
+          error: 'Invalid agent request payload.',
+          issues: parsedPayload.error.issues.map((i) => ({
+            path: i.path.join('.'),
+            message: i.message,
+          })),
+        },
+        { status: 400 },
+      );
+    }
+    // zod owns structural validation; the interface below is the handler's
+    // internal contract for the (already validated) payload.
+    const body = parsedPayload.data as unknown as AgentRequestPayload;
+    const goal = body.goal.trim();
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -58,12 +115,6 @@ export async function POST(req: NextRequest) {
         },
         { status: 500 },
       );
-    }
-
-    const body = (await req.json()) as AgentRequestPayload;
-    const goal = (body.goal || '').trim();
-    if (!goal) {
-      return NextResponse.json({ error: 'Goal or message is required.' }, { status: 400 });
     }
 
     const mode = body.mode ?? 'workflow';
@@ -354,8 +405,10 @@ ${roomsContext}`;
       ...(safeNote ? { suggestedNote: safeNote } : {}),
     });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Agent workflow execution failed.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return serverError(
+      'api/agent POST',
+      err,
+      'Agent workflow execution failed.',
+    );
   }
 }
