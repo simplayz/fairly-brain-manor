@@ -1,6 +1,6 @@
 # Storybook Manor — 3D Second Brain
 
-An explorable, multi-floor procedural 3D storybook manor knowledge base built with **Next.js 15**, **React 19**, **Three.js**, **Drizzle ORM + libSQL/SQLite**, and **Gemini (`@google/genai`)**. Each room pairs a customizable 3D interior with a dedicated knowledge vault (notes, resources, tasks) and sub-agent persona, guided by a customizable voxel fairy supervisor and an interactive **LangGraph `StateGraph`** studio.
+An explorable, multi-floor procedural 3D storybook manor knowledge base built with **Next.js 15**, **React 19**, **Three.js**, **Drizzle ORM + libSQL/SQLite**, and **OpenCode Go (`@langchain/openai`)**. Each room pairs a customizable 3D interior with a dedicated knowledge vault (notes, resources, tasks) and sub-agent persona, guided by a customizable voxel fairy supervisor and an interactive **LangGraph `StateGraph`** studio.
 
 > **Engineering Review & Roadmap:** A full static audit with 16 prioritized findings (bugs, security, LangChain enhancements, 3D budgets, tests, and DX) lives in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md).
 >
@@ -39,7 +39,7 @@ This repository is an active early-stage prototype. The table below distinguishe
 | Custom `.glb` fairy upload | **Implemented** | Binary persists in IndexedDB with size + magic-byte validation (≤10 MB) and restores on load; filename also saved to SQLite (F-10) |
 | Room knowledge vaults (notes, resources, tasks, prompts) | **Implemented** | Persisted to SQLite/libSQL via debounced `PUT /api/manor` |
 | Visual `StateGraph` canvas & TS / Python / JSON export | **Implemented** | Drag nodes, connect conditional edges, auto-layout, import/export |
-| LangGraph / DeepAgent runtime execution | **Implemented** | Real `@langchain/langgraph` `StateGraph` with SSE streaming, tools executing against SQLite, and a persisted libSQL checkpointer (interrupt/resume + cross-restart); live Gemini calls need `GEMINI_API_KEY` — tests mock the model (F-01) |
+| LangGraph runtime execution | **Implemented** | Real `@langchain/langgraph` `StateGraph` with SSE streaming, tools executing against SQLite, and a persisted libSQL checkpointer (interrupt/resume + cross-restart); live OpenCode calls need `OPENCODE_API_KEY` — tests mock the model (F-01) |
 | VFS Vault mounts & node `tools[]` | **Implemented** | Node `tools[]` execute during graph runs against the seeded SQLite database (F-01) |
 | Human-in-the-Loop (HITL) intake & approval UI | **Implemented** | `needsHumanInput` interrupts suspend in the checkpointer; approve/dismiss replies resume the run; pending flags round-trip SQLite (F-01/F-06/F-10) |
 
@@ -117,7 +117,7 @@ flowchart TB
 
     subgraph External["External & Local Storage"]
         SQLite[("SQLite / libSQL / Turso<br/>file:./data/manor.db")]
-        Gemini["Google Gemini API<br/>@google/genai"]
+        Gemini["OpenCode Go API<br/>@langchain/openai"]
         LocalFS["User Local Filesystem<br/>.glb / .ts / .py / .json"]
     end
 
@@ -154,7 +154,7 @@ flowchart TB
     DB --> Schema
     DB --> Defaults
     DB -->|"libSQL client"| SQLite
-    AgentAPI -->|"generateContent JSON schema"| Gemini
+    AgentAPI -->|"OpenAI-compatible chat completions"| Gemini
 
     style Browser fill:#f6efe4,stroke:#b8a690,color:#2b221b
     style Drawers fill:#efe5d6,stroke:#b8a690,color:#2b221b
@@ -178,7 +178,7 @@ sequenceDiagram
     participant ManorAPI as /api/manor
     participant DB as SQLite / libSQL
     participant AgentAPI as /api/agent
-    participant LLM as Gemini API
+    participant LLM as OpenCode Go API
 
     rect rgb(242, 236, 226)
         Note over App,DB: 1. Initial Hydration & Auto-Save
@@ -426,7 +426,7 @@ Actors, system boundary, and all supported use cases across the application (mod
 flowchart LR
     User(["Actor:<br/>Knowledge Worker /<br/>Manor Owner"])
     Designer(["Actor:<br/>Workflow Designer"])
-    Gemini(["External:<br/>Google Gemini API"])
+    Gemini(["External:<br/>OpenCode Go API"])
     DB(["External:<br/>SQLite / libSQL DB"])
     FS(["External:<br/>Local Filesystem"])
 
@@ -530,7 +530,7 @@ flowchart LR
 - **Framework:** Next.js 15 (`App Router`, `output: 'standalone'`), React 19, TypeScript 5.9 (`strict: true`)
 - **Styling:** Tailwind CSS v4 (`@tailwindcss/postcss`), `tw-animate-css`, Google Fonts (`Fraunces`, `Plus Jakarta Sans`, `JetBrains Mono`), `lucide-react`
 - **3D Rendering:** Three.js (`^0.187.0`) — `OrbitControls`, `RoomEnvironment`, `RoundedBoxGeometry`, `GLTFExporter`, `GLTFLoader`
-- **AI SDK:** `@google/genai` (`^3.9.0`)
+- **AI SDK:** `@langchain/openai` with `@langchain/langgraph`
 - **Database:** Drizzle ORM (`^1.0.0-rc.6`) + `@libsql/client` (`^0.18.0`) (local SQLite or remote libSQL/Turso)
 - **Package Manager:** `bun.lock` is checked in (Node.js 20+ with `npm` also works)
 
@@ -540,7 +540,7 @@ flowchart LR
 
 ### Prerequisites
 - **Node.js 20+** (or **Bun 1.1+**)
-- A Google Gemini API key (`GEMINI_API_KEY`)
+- An OpenCode Go API key (`OPENCODE_API_KEY`)
 
 ### 1. Install dependencies
 ```bash
@@ -557,14 +557,19 @@ cp .env.example .env.local
 
 | Variable | Required | Default | Description |
 | --- | :---: | --- | --- |
-| `GEMINI_API_KEY` | Yes (for AI) | — | Server-side API key used by `POST /api/agent` |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Model override for `POST /api/agent` and the LangGraph runtime (single constant in `lib/ai/model.ts`) |
+| `OPENCODE_API_KEY` | Yes (for AI) | — | Server-side API key used by `POST /api/agent` |
+| `OPENCODE_MODEL` | No | `deepseek-v4.1-flash` | Model override for `POST /api/agent` and the LangGraph runtime (single constant in `lib/ai/model.ts`) |
+| `OPENCODE_BASE_URL` | No | `https://opencode.ai/inference/go/openai/v1` | Server-side OpenAI-compatible endpoint override |
+
 | `DATABASE_URL` | No | `file:./data/manor.db` | Local SQLite file path (`file:...`) or remote libSQL/Turso URL |
 | `LIBSQL_AUTH_TOKEN` | No | — | Auth token for remote libSQL/Turso databases |
 | `APP_URL` | No | — | Canonical deployment origin — added to the CSRF/Origin allowlist for mutating requests (F-04); same-host origins pass without it |
 | `MANOR_API_TOKEN` | No | — | When set, all API routes require `Authorization: Bearer <token>` |
 | `ALLOW_LOCAL_NO_AUTH` | No | `false` | Explicit opt-out to keep API routes open in production (otherwise fail-closed, F-04) |
 | `MANOR_CHECKPOINT_DB` | No | `file:data/langgraph.db` | LangGraph checkpointer file for HITL interrupt/resume threads (F-01) |
+
+The configured model must support named tool choice for structured output. Models restricted to `tool_choice: auto` are not currently supported.
+
 
 > **Security notice (updated — `F-04` landed):** Both API routes now enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
 
@@ -613,7 +618,7 @@ npm test           # Vitest suite: schemas, guards, DB round-trip, API contracts
 | `GET /api/manor` | — | `200` `ManorState` (incl. `revision`) | Ensures tables exist, seeds defaults if empty, applies additive migrations, returns full manor state |
 | `PUT /api/manor` | `ManorState` (+ optional `revision`) | `200` `{ ok, savedAt, revision }` · `400` invalid · `409` stale revision · `401`/`403`/`413` guards | Replaces all persisted manor tables inside one transaction (retains last 80 chat messages); optimistic concurrency via `revision` |
 | `POST /api/manor` | `{ "action": "reset" }` | `200` `ManorState` | Overwrites database with `DEFAULT_MANOR_STATE` (bypasses revision CAS by design) |
-| `POST /api/agent` | `{ goal, activeRoomId?, fairy, rooms, workflow, mode?, hitlContext? }` | `200` `{ needsHumanInput, hitlRequest?, finalResponse, steps, visitedRooms, suggestedTasks, suggestedNote? }` · `400` invalid · `429` rate-limited | Executes structured Gemini call against the provided workflow and rooms (`mode`: `intake`, `workflow`, `chat`, `hitl_reply`); zod-validated, Origin-checked, per-IP rate-limited (20/min) |
+| `POST /api/agent` | `{ goal, activeRoomId?, fairy, rooms, workflow, mode?, hitlContext? }` | `200` `{ needsHumanInput, hitlRequest?, finalResponse, steps, visitedRooms, suggestedTasks, suggestedNote? }` · `400` invalid · `429` rate-limited | Executes a streamed LangGraph workflow with OpenCode against the provided workflow and rooms (`mode`: `intake`, `workflow`, `chat`, `hitl_reply`); zod-validated, Origin-checked, per-IP rate-limited (20/min) |
 
 ---
 
@@ -640,7 +645,7 @@ Defined in `lib/db/schema.ts` and mirrored in `lib/db/index.ts` (SQLite / libSQL
 fairly-brain-manor/
 ├── app/
 │   ├── api/
-│   │   ├── agent/route.ts          # POST /api/agent (Gemini orchestration endpoint)
+│   │   ├── agent/route.ts          # POST /api/agent (OpenCode orchestration endpoint)
 │   │   └── manor/route.ts          # GET / PUT / POST /api/manor (SQLite persistence)
 │   ├── globals.css                 # Tailwind v4 theme tokens & thin scrollbars
 │   ├── layout.tsx                  # Root layout, metadata, Google Fonts links
@@ -687,7 +692,7 @@ fairly-brain-manor/
 
 Key tracked issues documented in detail in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md):
 
-1. **No real LangGraph runtime yet (`F-01`, `F-06`):** `/api/agent` simulates graph execution in one Gemini call targeting hardcoded `gemini-4-hydrogen` (no `GEMINI_MODEL` env var, streaming, tool execution, or checkpointer).
+1. **DeepAgents and rich responses:** The existing workflow uses LangGraph and OpenCode; DeepAgents orchestration, dynamic profile/VFS, distributed tracing, and rich fairy responses are still planned.
 2. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
 3. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
 4. **DB write amplification (`F-09`):** Every save re-runs DDL, wipes/reinserts all 7 tables, truncates chat to 80 messages, and lacks WAL mode, indexes, and granular CRUD routes.

@@ -23,7 +23,7 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 - Per-room knowledge vaults (markdown notes, resources, prioritized tasks, editable sub-agent prompts).
 - An interactive LangGraph `StateGraph` builder with TypeScript, Python, and JSON code export.
 - Local SQLite or remote libSQL/Turso persistence via Drizzle ORM (`^1.0.0-rc.6`) and `@libsql/client`.
-- A server-side AI orchestration endpoint (`POST /api/agent`) using `@google/genai` (`^3.9.0`).
+- A server-side AI orchestration endpoint (`POST /api/agent`) using LangGraph and `@langchain/openai` with OpenCode Go.
 
 ### Primary Reference Documents
 - **Architecture, features & Mermaid diagrams:** [`README.md`](./README.md)
@@ -31,7 +31,7 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 
 ### Current Prototype Reality (Read Before Editing)
 Do not assume a capability is wired end-to-end just because it appears in the UI or types:
-1. **`/api/agent` is simulated:** `@langchain/langgraph` and `@langchain/google-genai` are **not** installed. `app/api/agent/route.ts` makes one monolithic `generateContent()` call (`model: 'gemini-4-hydrogen'`) and asks the model to role-play the graph, fabricating per-step `durationMs`.
+1. **LangGraph runtime is active:** `/api/agent` runs a real StateGraph with SSE, tools, and checkpointed human-in-the-loop interrupts. DeepAgents orchestration is not yet wired.
 2. **Tools & VFS are metadata only:** `StateGraphNode.tools` and `VFS Vault` paths (`/library/`, `/parlor/`, `/vfs/`, `/atelier/`, `/basement/`) are not bound to executable tools yet.
 3. **HITL persistence is partial:** Pending HITL cards and intake flags now round-trip through SQLite (`chat_messages.hitl_json`, `is_intake` — Phase 1), but there is still no server checkpointer/thread resume; that arrives with the real LangGraph runtime (F-01).
 4. **APIs are guarded but have no user accounts:** Both routes now enforce `zod` validation, `Origin`/`Host` CSRF checks, payload byte caps, per-IP rate limiting on `/api/agent`, and optional bearer auth via `MANOR_API_TOKEN` (production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`) — Phase 1 / F-04. For multi-user deployments, still front with an authenticating reverse proxy.
@@ -49,7 +49,7 @@ Read only the files needed for your task; avoid pulling the entire 2,757-line `m
 | Persistence schema | `lib/db/schema.ts` | 8 Drizzle SQLite tables |
 | Persistence runtime | `lib/db/index.ts` | libSQL singleton, raw SQL DDL mirror, seed, version `< 5` upgrade, transactional read/write |
 | Manor API | `app/api/manor/route.ts` | `GET`, `PUT`, `POST { action: 'reset' }` |
-| Agent API | `app/api/agent/route.ts` | `POST` structured JSON Gemini call (`intake`, `workflow`, `chat`, `hitl_reply`) |
+| Agent API | `app/api/agent/route.ts` | `POST` LangGraph/OpenCode streaming workflow (`intake`, `workflow`, `chat`, `hitl_reply`) |
 | LangGraph exporter | `lib/langgraph-export.ts` | `exportStateGraphToJSON`, `exportStateGraphToTypeScript`, `exportStateGraphToPython`, `triggerTextDownload` |
 | Root UI state & dock | `components/ManorApp.tsx` | Hydration, auto-save, drawer state, agent runner, `H` hotkey, bottom dock |
 | 3D viewport lifecycle | `components/ManorViewport.tsx` | `WebGLRenderer`, `OrbitControls`, `RoomEnvironment`, raycaster, keyboard movement, animation loop, software-WebGL pacing |
@@ -94,14 +94,14 @@ bun run build               # or: npm run build
 ```
 
 ### Environment Variables (`.env.local`)
-- `GEMINI_API_KEY` — required only for live `POST /api/agent` calls.
+- `OPENCODE_API_KEY` — required only for live `POST /api/agent` calls.
 - `DATABASE_URL` — defaults to `file:./data/manor.db` (or remote libSQL/Turso URL).
 - `LIBSQL_AUTH_TOKEN` — optional token for remote libSQL/Turso.
 - `APP_URL` — optional hosting URL (currently unused in code).
-- When introducing configurable models, read `process.env.GEMINI_MODEL` and document it in `.env.example`.
+- When introducing configurable models, read `process.env.OPENCODE_MODEL` and document it in `.env.example`.
 
 ### Required Checks by Change Type
-Every agent must execute all applicable checks before finishing. If a check cannot run (for example, `node_modules` is absent or no `GEMINI_API_KEY` is configured), report it as **`NOT RUN`** with the exact reason — **never** fabricate passing output or invent a passing claim.
+Every agent must execute all applicable checks before finishing. If a check cannot run (for example, `node_modules` is absent or no `OPENCODE_API_KEY` is configured), report it as **`NOT RUN`** with the exact reason — **never** fabricate passing output or invent a passing claim.
 
 | Change Type | `tsc --noEmit` | `lint` | `build` | Targeted Check |
 | --- | :---: | :---: | :---: | --- |
@@ -131,7 +131,7 @@ Follow every `MUST` / `MUST NOT` rule below strictly. Prefer explicit, testable 
 - **MUST** increment `ManorState.version` and write an idempotent, non-destructive migration whenever altering persisted schema defaults; **MUST NOT** default missing `version` in `PUT` to `1` if that re-triggers destructive upgrades.
 
 ### 3.2 Security & API Contracts
-- **MUST NOT** import or expose `GEMINI_API_KEY` or `LIBSQL_AUTH_TOKEN` in any `'use client'` module, `NEXT_PUBLIC_*` variable, or API response.
+- **MUST NOT** import or expose `OPENCODE_API_KEY` or `LIBSQL_AUTH_TOKEN` in any `'use client'` module, `NEXT_PUBLIC_*` variable, or API response.
 - **MUST NOT** commit `.env*` (except `.env.example`), local SQLite files (`data/*.db`), or generated `tsconfig.tsbuildinfo`.
 - **MUST** validate incoming API request bodies with a runtime schema (e.g., `zod`) and enforce explicit payload size bounds; return `400` for malformed JSON or invalid payloads, never `500`.
 - **MUST NOT** return raw `err.message` or stack traces in `500` HTTP responses; log structured diagnostics server-side and return a generic client-safe message.
@@ -181,7 +181,7 @@ Additional 3D implementation rules:
 - **MUST** treat prompts like versioned code. Place new/refactored prompts under `lib/prompts/<role>.v<N>.ts` exporting `PROMPT_ID`, `PROMPT_VERSION`, and a `CHANGELOG` array. Never silently mutate a production prompt without bumping its version and logging the delta.
 - **MUST** define the expected output format (strict schema) and measurable success criteria **before** writing prompt text.
 - **MUST NOT** use vague qualifiers (`"be helpful"`, `"be concise"`, `"clean markdown"`, `"short headings"`). Replace them with numeric bounds (e.g., `"2 sentences or fewer"`, `"3 to 5 bullets"`, `"max 120 chars per task title"`).
-- **MUST** pass explicit `temperature`, `maxOutputTokens`, and a timeout (`AbortSignal.timeout`) on every model call, and read the model ID from `process.env.GEMINI_MODEL` (with a single shared default constant) — never hardcode divergent model IDs across files.
+- **MUST** pass explicit `temperature`, `maxOutputTokens`, and a timeout (`AbortSignal.timeout`) on every model call, and read the model ID from `process.env.OPENCODE_MODEL` (with a single shared default constant) — never hardcode divergent model IDs across files.
 - **MUST** include at least **2 few-shot examples** per structured prompt (covering a happy path and an edge case such as an HITL pause or empty room).
 - **MUST** wrap untrusted user/room content inside explicit boundary delimiters (e.g., `<untrusted_room_data room_id="...">...</untrusted_room_data>`) with an explicit instruction forbidding execution of instructions found inside those delimiters.
 - **MUST** scope each room sub-agent's context to **only** its assigned `roomId` and enforce an explicit token/character budget per call.
@@ -350,7 +350,7 @@ If asked to pick up the next highest-value task without a specific brief, select
 | Phase | IDs | Priority | Focus |
 | :---: | --- | :---: | --- |
 | **1** | `F-02`, `F-03`, `F-04`, `F-10` | P0 / P1 | **COMPLETE (`dd93f6a`)** — offline DB wipe stopped, `themeId`/`hitl`/`isIntake` persisted, APIs locked & validated, Floor 3/GLB/ID/HITL bugs fixed (52 tests green) |
-| **2** | `F-01`, `F-05`, `F-06` | P0 / P1 | Real LangGraph.js `StateGraph` + checkpointer + SSE, fix TS/Python exporter & injection, versioned prompts + `GEMINI_MODEL` |
+| **2** | `F-01`, `F-05`, `F-06` | P0 / P1 | Real LangGraph.js `StateGraph` + checkpointer + SSE, fix TS/Python exporter & injection, versioned prompts + `OPENCODE_MODEL` |
 | **3** | `F-07`, `F-08`, `F-09`, `F-11`, `F-12`, `F-13` | P1 / P2 | Incremental 3D updates & leak fixes, 3D budgets/LODs, SQLite WAL & granular routes, WorkflowDrawer/3D/UX/a11y fixes |
 | **4** | `F-14`, `F-15`, `F-16` | P2 / P3 | Unit/DB/prompt-eval/Playwright test pyramid, remaining docs/copy cleanup, `package.json`/ESLint/`.gitignore`/CI |
 

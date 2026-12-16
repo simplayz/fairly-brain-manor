@@ -1,39 +1,34 @@
-/**
- * Shared Gemini model configuration (F-06 / Charter A8).
- * Layer: Frameworks & drivers — read env at the edge, one default constant,
- * never divergent hardcoded model IDs across files.
- */
+/** Server-side OpenCode Go model configuration shared by the workflow. */
+import { randomUUID } from 'node:crypto';
+import { ChatOpenAI } from '@langchain/openai';
 
-import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
+export const DEFAULT_OPENCODE_MODEL = 'deepseek-v4.1-flash';
+export const DEFAULT_OPENCODE_BASE_URL = 'https://opencode.ai/inference/go/openai/v1';
+export const OPENCODE_REQUEST_TIMEOUT_MS = 30_000;
 
-/** Single shared default — override with `GEMINI_MODEL`. */
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-
-export function resolveGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+export function resolveOpenCodeModel(): string {
+  return process.env.OPENCODE_MODEL?.trim() || DEFAULT_OPENCODE_MODEL;
 }
 
-/** Per-call request timeout for every model invocation (F-06). */
-export const GEMINI_REQUEST_TIMEOUT_MS = 30_000;
+type ChatModelOverrides = Partial<ConstructorParameters<typeof ChatOpenAI>[0]>;
 
-type ChatModelOverrides = Partial<
-  ConstructorParameters<typeof ChatGoogleGenerativeAI>[0]
->;
-
-/**
- * LangChain chat model bound to the shared Gemini configuration (F-01).
- * Every graph node goes through this factory so `GEMINI_MODEL`, the F-06
- * temperature/token caps, and zero-retry behavior stay in one place.
- */
-export function createChatModel(
-  overrides: ChatModelOverrides = {},
-): ChatGoogleGenerativeAI {
-  return new ChatGoogleGenerativeAI({
-    model: resolveGeminiModel(),
-    apiKey: process.env.GEMINI_API_KEY,
+/** A new session identifier correlates the provider requests in one graph run. */
+export function createChatModel(overrides: ChatModelOverrides = {}): ChatOpenAI {
+  return new ChatOpenAI({
+    model: resolveOpenCodeModel(),
+    apiKey: process.env.OPENCODE_API_KEY,
     temperature: 0.2,
-    maxOutputTokens: 1600,
+    maxTokens: 1600,
     maxRetries: 0,
+    timeout: OPENCODE_REQUEST_TIMEOUT_MS,
+    streaming: true,
+    configuration: {
+      baseURL: process.env.OPENCODE_BASE_URL?.trim() || DEFAULT_OPENCODE_BASE_URL,
+      defaultHeaders: {
+        'User-Agent': 'storybook-manor/0.1',
+        'x-opencode-session': randomUUID(),
+      },
+    },
     ...overrides,
   });
 }

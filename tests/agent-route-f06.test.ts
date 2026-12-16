@@ -8,8 +8,8 @@ import { NextRequest } from 'next/server';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'f06-agent-'));
 process.env.DATABASE_URL = `file:${path.join(TMP, 'manor.db')}`;
 process.env.MANOR_CHECKPOINT_DB = `file:${path.join(TMP, 'ckpt.db')}`;
-process.env.GEMINI_API_KEY = 'test-key';
-process.env.GEMINI_MODEL = 'test-model-2026';
+process.env.OPENCODE_API_KEY = 'test-key';
+process.env.OPENCODE_MODEL = 'test-model-2026';
 delete process.env.MANOR_API_TOKEN;
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
@@ -22,8 +22,8 @@ const { chatModelMock } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@langchain/google-genai', () => ({
-  ChatGoogleGenerativeAI: class {
+vi.mock('@langchain/openai', () => ({
+  ChatOpenAI: class {
     constructor(args: Record<string, unknown>) {
       chatModelMock.constructorArgs.push(args);
     }
@@ -312,13 +312,13 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect((done.threadId as string).length).toBeGreaterThanOrEqual(8);
   });
 
-  it('calls the model with GEMINI_MODEL, temperature, token cap, and timeout signal', async () => {
+  it('calls the model with OPENCODE_MODEL, temperature, token cap, and timeout signal', async () => {
     await postSse(basePayload);
     const args = chatModelMock.constructorArgs.at(-1);
     expect(args).toBeDefined();
     expect(args?.model).toBe('test-model-2026');
     expect(args?.temperature).toBeCloseTo(0.2);
-    expect(args?.maxOutputTokens).toBe(1600);
+    expect(args?.maxTokens).toBe(1600);
     expect(args?.maxRetries).toBe(0);
 
     const structuredCall = chatModelMock.structured.mock.calls[0];

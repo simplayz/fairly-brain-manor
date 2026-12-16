@@ -142,12 +142,12 @@ export async function POST(req: NextRequest) {
   const body = parsedPayload.data as unknown as AgentRequestPayload;
   const goal = body.goal.trim();
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.OPENCODE_API_KEY;
   if (!apiKey) {
     return NextResponse.json(
       {
         error:
-          'GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.',
+          'OPENCODE_API_KEY is not configured. Please check your API key in Settings > Secrets.',
       },
       { status: 500 },
     );

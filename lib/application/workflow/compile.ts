@@ -339,6 +339,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       ): Promise<RouterDecision> => {
         const structured = model.withStructuredOutput(routerDecisionSchema, {
           name: 'router_decision',
+          method: 'functionCalling',
         });
         const raw = await structured.invoke(
           buildSupervisorMessages(state.goal, hitlContext),
@@ -594,6 +595,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       try {
         const structured = model.withStructuredOutput(suggestionSchema, {
           name: 'suggestion_extract',
+          method: 'functionCalling',
         });
         const extracted = suggestionSchema.parse(
           await structured.invoke(buildSuggestionExtractPrompt(answer), {

@@ -22,8 +22,8 @@ All model prompts live as **versioned TypeScript modules** in `lib/prompts/`
 
 ## Contracts
 
-- **Model**: `GEMINI_MODEL` env override (default `gemini-2.5-flash`,
-  single constant in `lib/ai/model.ts`); `GEMINI_API_KEY` required at runtime.
+- **Model**: `OPENCODE_MODEL` env override (default `deepseek-v4.1-flash`,
+  single constant in `lib/ai/model.ts`); `OPENCODE_API_KEY` required at runtime.
 - **HITL gating**: when the supervisor emits `needsHumanInput: true`, the
   response must contain **zero `suggestedTasks`** (asserted in
   `tests/prompts.test.ts` / `tests/agent-route-f06.test.ts`).
