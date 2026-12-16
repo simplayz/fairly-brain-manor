@@ -26,6 +26,7 @@ import {
 } from '@/lib/three/fairy-avatar';
 import { buildStorybookManor, ManorSceneHandles } from '@/lib/three/manor-builder';
 import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
+import { shortestArcDelta } from '@/lib/three/math-helpers';
 
 export interface ManorViewportHandle {
   exportCurrentFairyGlb: () => Promise<ArrayBuffer>;
@@ -510,6 +511,32 @@ const ManorViewportInner = React.forwardRef<
     let downY = 0;
     let lastHoverCheck = 0;
 
+    // F-12: visibility must be checked through the whole ancestor chain —
+    // a hidden cutaway floor leaves its children `.visible === true`.
+    const isVisibleInHierarchy = (obj: THREE.Object3D): boolean => {
+      let n: THREE.Object3D | null = obj;
+      while (n) {
+        if (!n.visible) return false;
+        n = n.parent;
+      }
+      return true;
+    };
+    const floorGroupFor = (
+      m: ManorSceneHandles,
+      floor: 1 | 2 | 3,
+    ): THREE.Group =>
+      floor === 1 ? m.floor1Group : floor === 2 ? m.floor2Group : m.floor3Group;
+    // Items are root-level groups (their floor is derived from the room),
+    // so ancestor walking alone can't hide them with the cutaway.
+    const itemIsShown = (m: ManorSceneHandles, g: THREE.Object3D): boolean => {
+      if (!isVisibleInHierarchy(g)) return false;
+      const rid = g.userData?.roomId as string | undefined;
+      if (!rid) return true;
+      const room = stateRef.current.rooms.find((r) => r.id === rid);
+      if (!room) return true;
+      return floorGroupFor(m, room.floor).visible;
+    };
+
     const handlePointerDown = (e: PointerEvent) => {
       downX = e.clientX;
       downY = e.clientY;
@@ -552,7 +579,9 @@ const ManorViewportInner = React.forwardRef<
       if (!m) return;
 
       // 2. Check furniture items next
-      const itemTargets = Array.from(m.itemGroups.values()).filter((g) => g.visible);
+      const itemTargets = Array.from(m.itemGroups.values()).filter((g) =>
+        itemIsShown(m, g),
+      );
       const itemHits = raycaster.intersectObjects(itemTargets, true);
       for (const hit of itemHits) {
         const itemId = hit.object.userData?.itemId as string | undefined;
@@ -563,9 +592,9 @@ const ManorViewportInner = React.forwardRef<
         }
       }
 
-      // 3. Check room floors
+      // 3. Check room floors (ancestor visibility, not a fixed 2-level hop)
       const roomHits = raycaster.intersectObjects(
-        m.roomHitTargets.filter((t) => t.parent?.parent?.visible !== false),
+        m.roomHitTargets.filter((t) => isVisibleInHierarchy(t)),
         false,
       );
       if (roomHits.length > 0) {
@@ -601,8 +630,14 @@ const ManorViewportInner = React.forwardRef<
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current[e.code] = false;
     };
+    // F-12: alt-tabbing mid-flight must not leave keys stuck down — the
+    // keyup event goes to the window that regains focus.
+    const onWindowBlur = () => {
+      keysRef.current = {};
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
@@ -729,7 +764,8 @@ const ManorViewportInner = React.forwardRef<
       if (keys['KeyA'] || keys['ArrowLeft']) _moveDir.x -= 1;
       if (keys['KeyD'] || keys['ArrowRight']) _moveDir.x += 1;
       if (keys['Space'] || keys['KeyE']) _moveDir.y += 1;
-      if (keys['ShiftLeft'] || keys['KeyQ']) _moveDir.y -= 1;
+      if (keys['ShiftLeft'] || keys['ShiftRight'] || keys['KeyQ'])
+        _moveDir.y -= 1;
 
       const fairy = fairyRigRef.current;
       const mode = fairyModeRef.current;
@@ -755,7 +791,10 @@ const ManorViewportInner = React.forwardRef<
             camera.position.x - fairyPosRef.current.x,
             camera.position.z - fairyPosRef.current.z,
           );
-          fairy.root.rotation.y = THREE.MathUtils.lerp(fairy.root.rotation.y, faceYaw, damp);
+          // Shortest-arc yaw: plain lerp spins the long way across the
+          // ±π seam (up to ~360°) (F-12).
+          fairy.root.rotation.y +=
+            shortestArcDelta(fairy.root.rotation.y, faceYaw) * damp;
         }
       } else if (_moveDir.lengthSq() > 0) {
         _moveDir.normalize().multiplyScalar(fairySpeed * dt);
@@ -799,6 +838,7 @@ const ManorViewportInner = React.forwardRef<
           stateRef.current.fairy.sparkleTrail,
           activeExpr,
           fairyHoveredRef.current,
+          dt,
         );
       }
 
@@ -827,27 +867,43 @@ const ManorViewportInner = React.forwardRef<
         m.roofGroup.visible = fv === 'exterior' || fv === 'all';
         m.updateAtmosphere(elapsed);
 
-        // Update selection ring
+        // Update selection ring — hidden with its floor's cutaway (F-12)
         const selId = selectedItemIdRef.current;
         if (selId && m.itemGroups.has(selId)) {
           const ig = m.itemGroups.get(selId)!;
-          m.selectionRing.visible = true;
-          m.selectionRing.position.set(ig.position.x, ig.position.y + 0.04, ig.position.z);
+          const rid = ig.userData?.roomId as string | undefined;
+          const selRoom = rid
+            ? stateRef.current.rooms.find((r) => r.id === rid)
+            : null;
+          const ringShown =
+            isVisibleInHierarchy(ig) &&
+            (!selRoom || floorGroupFor(m, selRoom.floor).visible);
+          m.selectionRing.visible = ringShown;
+          if (ringShown) {
+            m.selectionRing.position.set(
+              ig.position.x,
+              ig.position.y + 0.04,
+              ig.position.z,
+            );
+          }
         } else {
           m.selectionRing.visible = false;
         }
 
-        // Update active room ring
+        // Update active room ring — hidden with its floor's cutaway (F-12)
         const aRoom = activeRoomIdRef.current
           ? stateRef.current.rooms.find((r) => r.id === activeRoomIdRef.current)
           : null;
         if (aRoom) {
-          m.activeRoomRing.visible = true;
-          m.activeRoomRing.position.set(
-            aRoom.bounds.cx,
-            aRoom.bounds.cy + 0.03,
-            aRoom.bounds.cz + 0.25,
-          );
+          const roomRingShown = floorGroupFor(m, aRoom.floor).visible;
+          m.activeRoomRing.visible = roomRingShown;
+          if (roomRingShown) {
+            m.activeRoomRing.position.set(
+              aRoom.bounds.cx,
+              aRoom.bounds.cy + 0.03,
+              aRoom.bounds.cz + 0.25,
+            );
+          }
         } else {
           m.activeRoomRing.visible = false;
         }
@@ -871,6 +927,7 @@ const ManorViewportInner = React.forwardRef<
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);

@@ -280,7 +280,13 @@ function buildBellCastRoofSlope(
       roughness: 0.7,
       metalness: 0.04,
     });
-    const edgeInst = new THREE.InstancedMesh(opts.tileGeo, edgeMat, edgeCount);
+    // F-12: the guard requires edgeScallopGeo — instancing tileGeo here
+    // ignored the dedicated scallop geometry entirely.
+    const edgeInst = new THREE.InstancedMesh(
+      opts.edgeScallopGeo,
+      edgeMat,
+      edgeCount,
+    );
     let ei = 0;
     for (let i = 0; i < rakeRows; i++) {
       const u = THREE.MathUtils.clamp(1 - (i + 0.35) / rakeRows, 0.03, 0.98);

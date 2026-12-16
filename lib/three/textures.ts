@@ -54,6 +54,24 @@ export function createManorTextures(maxAnisotropy: number): ManorTextureSet {
   const rand = seededRand(4217);
   const aniso = Math.max(1, Math.min(8, maxAnisotropy));
 
+  // F-12: toroidal stamping — a shape that crosses a canvas edge is
+  // redrawn on the opposite side so RepeatWrapping tiles without seams.
+  const drawWrapped = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    extent: number,
+    draw: (cx: number, cy: number) => void,
+  ): void => {
+    const xs = [x];
+    const ys = [y];
+    if (x < extent) xs.push(x + 256);
+    else if (x > 256 - extent) xs.push(x - 256);
+    if (y < extent) ys.push(y + 256);
+    else if (y > 256 - extent) ys.push(y - 256);
+    for (const cx of xs) for (const cy of ys) draw(cx, cy);
+  };
+
   // 1. Plaster bump
   const [plasterC, plasterCtx] = makeCanvas(256);
   plasterCtx.fillStyle = '#808080';
@@ -64,9 +82,11 @@ export function createManorTextures(maxAnisotropy: number): ManorTextureSet {
     const r = 1 + rand() * 5;
     const v = Math.floor(110 + rand() * 38);
     plasterCtx.fillStyle = `rgba(${v},${v},${v},0.16)`;
-    plasterCtx.beginPath();
-    plasterCtx.arc(x, y, r, 0, Math.PI * 2);
-    plasterCtx.fill();
+    drawWrapped(plasterCtx, x, y, r, (cx, cy) => {
+      plasterCtx.beginPath();
+      plasterCtx.arc(cx, cy, r, 0, Math.PI * 2);
+      plasterCtx.fill();
+    });
   }
   const plasterBump = configureTex(plasterC, aniso, false, 2, 2);
 
@@ -133,13 +153,16 @@ export function createManorTextures(maxAnisotropy: number): ManorTextureSet {
     const rw = 26 + rand() * 34;
     const rh = 20 + rand() * 26;
     const v = 135 + Math.floor(rand() * 45);
-    stoneCtx.fillStyle = `rgb(${v},${v - 2},${v - 8})`;
-    stoneCtx.beginPath();
-    stoneCtx.roundRect(x - rw / 2, y - rh / 2, rw, rh, 10);
-    stoneCtx.fill();
-    stoneCtx.strokeStyle = 'rgba(72,82,62,0.45)';
-    stoneCtx.lineWidth = 2;
-    stoneCtx.stroke();
+    const extent = Math.max(rw, rh) / 2 + 4;
+    drawWrapped(stoneCtx, x, y, extent, (cx, cy) => {
+      stoneCtx.fillStyle = `rgb(${v},${v - 2},${v - 8})`;
+      stoneCtx.beginPath();
+      stoneCtx.roundRect(cx - rw / 2, cy - rh / 2, rw, rh, 10);
+      stoneCtx.fill();
+      stoneCtx.strokeStyle = 'rgba(72,82,62,0.45)';
+      stoneCtx.lineWidth = 2;
+      stoneCtx.stroke();
+    });
   }
   const mossStone = configureTex(stoneC, aniso, true, 1.5, 1.5);
 
@@ -193,11 +216,14 @@ export function createManorTextures(maxAnisotropy: number): ManorTextureSet {
     const y = rand() * 256;
     const r = 2 + rand() * 8;
     const palette = ['#7b8a4e', '#98a665', '#6e7e46', '#a4b072', '#829055'];
-    mossCtx.fillStyle = palette[Math.floor(rand() * palette.length)];
-    mossCtx.globalAlpha = 0.35;
-    mossCtx.beginPath();
-    mossCtx.arc(x, y, r, 0, Math.PI * 2);
-    mossCtx.fill();
+    const color = palette[Math.floor(rand() * palette.length)];
+    drawWrapped(mossCtx, x, y, r, (cx, cy) => {
+      mossCtx.fillStyle = color;
+      mossCtx.globalAlpha = 0.35;
+      mossCtx.beginPath();
+      mossCtx.arc(cx, cy, r, 0, Math.PI * 2);
+      mossCtx.fill();
+    });
   }
   mossCtx.globalAlpha = 1;
   const mossGround = configureTex(mossC, aniso, true, 3, 3);

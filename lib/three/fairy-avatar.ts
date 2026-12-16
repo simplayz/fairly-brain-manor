@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeStaticByMaterial } from './batching';
+import { dampFactor } from './math-helpers';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FairyCustomization, FairyExpression } from '../types';
@@ -25,9 +26,17 @@ export interface FairyAvatarRig {
     showTrail: boolean,
     expression?: FairyExpression,
     isHovered?: boolean,
+    /** Frame delta (F-12): damping is `1 - exp(-k · dt)` so it no longer depends on frame rate. */
+    dt?: number,
   ) => void;
   dispose: () => void;
 }
+
+/**
+ * F-12: while a .glb export snapshots the rig, `update()` must not write
+ * live bob/tilt/flap transforms over the rest pose being serialized.
+ */
+let glbExportInProgress = false;
 
 /**
  * Builds a cute glowing 3D beveled-voxel '?' badge shown beside the fairy during HITL curiosity.
@@ -355,8 +364,10 @@ export function buildVoxelFairyRig(
 
   // Expressive articulated left & right eyes (blink + widen when curious!)
   const leftEyeGroup = new THREE.Group();
+  leftEyeGroup.name = 'fairy-eye-left';
   leftEyeGroup.position.set(-1.2 * unit, (11.0 - neckY) * unit, 2.0 * unit);
   const rightEyeGroup = new THREE.Group();
+  rightEyeGroup.name = 'fairy-eye-right';
   rightEyeGroup.position.set(1.2 * unit, (11.0 - neckY) * unit, 2.0 * unit);
   headGroup.add(leftEyeGroup, rightEyeGroup);
 
@@ -395,6 +406,11 @@ export function buildVoxelFairyRig(
     new THREE.MeshStandardMaterial({ color: config.hairColor, roughness: 0.65 }),
   );
   rightBrow.position.set(1.2 * unit, (12.2 - neckY) * unit, 2.08 * unit);
+  // Rest pose bookkeeping for GLB export (F-12) — update() lerps these.
+  leftBrow.name = 'fairy-brow-left';
+  rightBrow.name = 'fairy-brow-right';
+  leftBrow.userData.restY = leftBrow.position.y;
+  rightBrow.userData.restY = rightBrow.position.y;
   headGroup.add(leftBrow, rightBrow);
 
   // Rosy pixel cheeks
@@ -840,10 +856,19 @@ export function buildVoxelFairyRig(
       showTrail: boolean,
       expression: FairyExpression = 'normal',
       isHovered = false,
+      dt = 1 / 60,
     ) => {
+      // F-12: a .glb export is snapshotting the rest pose — don't write
+      // live animation over it.
+      if (glbExportInProgress) return;
       const isCurious = expression === 'curious';
       const isThinking = expression === 'thinking';
       const isHappy = expression === 'happy';
+
+      // Frame-rate-independent damping: matches the old per-frame lerps
+      // (0.14 ≈ k9, 0.18 ≈ k12 at 60fps) at any refresh rate (F-12).
+      const dampTilt = dampFactor(9, dt);
+      const dampBrow = dampFactor(12, dt);
 
       const bob = Math.sin(elapsed * 3.1 * hoverSpeed) * (isCurious ? 0.08 : 0.12);
       modelContainer.position.y = bob + 0.35;
@@ -858,8 +883,8 @@ export function buildVoxelFairyRig(
             ? Math.sin(elapsed * 4.5) * 0.06
             : Math.sin(elapsed * 1.1) * 0.025;
       const targetTiltX = isCurious ? -0.08 : isThinking ? -0.16 : 0;
-      headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, targetTiltZ, 0.14);
-      headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, targetTiltX, 0.14);
+      headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, targetTiltZ, dampTilt);
+      headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, targetTiltX, dampTilt);
 
       // Natural blinking
       const blinkCycle = elapsed % 4.3;
@@ -872,22 +897,22 @@ export function buildVoxelFairyRig(
       leftBrow.position.y = THREE.MathUtils.lerp(
         leftBrow.position.y,
         browBaseY + (isCurious ? unit * 0.72 : isHappy ? unit * 0.35 : 0),
-        0.18,
+        dampBrow,
       );
       leftBrow.rotation.z = THREE.MathUtils.lerp(
         leftBrow.rotation.z,
         isCurious ? 0.28 : isThinking ? -0.22 : 0,
-        0.18,
+        dampBrow,
       );
       rightBrow.position.y = THREE.MathUtils.lerp(
         rightBrow.position.y,
         browBaseY + (isCurious ? -unit * 0.12 : isHappy ? unit * 0.35 : 0),
-        0.18,
+        dampBrow,
       );
       rightBrow.rotation.z = THREE.MathUtils.lerp(
         rightBrow.rotation.z,
         isCurious ? 0.18 : isThinking ? 0.22 : 0,
-        0.18,
+        dampBrow,
       );
 
       // Blushing cheeks intensify slightly when hovered or curious
@@ -952,19 +977,76 @@ export function buildVoxelFairyRig(
  * Exports the current pixelized fairy avatar rig to a genuine binary .glb (glTF 2.0) ArrayBuffer!
  */
 export function exportFairyToGlb(rig: FairyAvatarRig): Promise<ArrayBuffer> {
+  // F-12: the live rig is mid-bob / mid-flap — snapshot every transform,
+  // snap to the rest pose for the serialization, then restore so playback
+  // continues without a pop. `glbExportInProgress` stops update() from
+  // writing animation over the rest pose while the exporter runs.
+  type Saved = {
+    obj: THREE.Object3D;
+    p: THREE.Vector3;
+    r: THREE.Euler;
+    s: THREE.Vector3;
+  };
+  const saved: Saved[] = [];
+  rig.modelContainer.traverse((obj) => {
+    saved.push({
+      obj,
+      p: obj.position.clone(),
+      r: obj.rotation.clone(),
+      s: obj.scale.clone(),
+    });
+  });
+
+  // Rest pose for the nodes update() drives.
+  rig.modelContainer.position.y = 0.35;
+  rig.modelContainer.rotation.set(0, 0, 0);
+  rig.leftWing.rotation.set(0, 0.3, 0);
+  rig.rightWing.rotation.set(0, -0.3, 0);
+  if (rig.crownRing) rig.crownRing.rotation.z = 0;
+  if (rig.wandGlow) rig.wandGlow.rotation.y = 0;
+  const head = rig.modelContainer.getObjectByName('fairy-head-group');
+  if (head) head.rotation.set(0, 0, 0);
+  for (const eyeName of ['fairy-eye-left', 'fairy-eye-right']) {
+    const eye = rig.modelContainer.getObjectByName(eyeName);
+    if (eye) eye.scale.set(1, 1, 1);
+  }
+  for (const browName of ['fairy-brow-left', 'fairy-brow-right']) {
+    const brow = rig.modelContainer.getObjectByName(browName);
+    if (brow) {
+      brow.rotation.z = 0;
+      const restY = brow.userData.restY;
+      if (typeof restY === 'number') brow.position.y = restY;
+    }
+  }
+
+  const restore = () => {
+    for (const { obj, p, r, s } of saved) {
+      obj.position.copy(p);
+      obj.rotation.copy(r);
+      obj.scale.copy(s);
+    }
+  };
+
+  glbExportInProgress = true;
   return new Promise((resolve, reject) => {
     const exporter = new GLTFExporter();
+    const settle = (fn: () => void) => {
+      restore();
+      glbExportInProgress = false;
+      fn();
+    };
     exporter.parse(
       rig.modelContainer,
-      (result) => {
-        if (result instanceof ArrayBuffer) {
-          resolve(result);
-        } else {
-          const json = JSON.stringify(result);
-          resolve(new TextEncoder().encode(json).buffer);
-        }
-      },
-      (err) => reject(err),
+      (result) =>
+        settle(() => {
+          if (result instanceof ArrayBuffer) {
+            resolve(result);
+          } else {
+            const json = JSON.stringify(result);
+            resolve(new TextEncoder().encode(json).buffer);
+          }
+        }),
+      (err) => settle(() => reject(err)),
       { binary: true },
     );
   });
@@ -1099,6 +1181,8 @@ export async function loadCustomFairyGlb(
       expression: FairyExpression = 'normal',
       isHovered = false,
     ) => {
+      // F-12: don't overwrite the rest pose while a .glb export snapshots it.
+      if (glbExportInProgress) return;
       const isCurious = expression === 'curious';
       modelContainer.position.y = Math.sin(elapsed * 2.8 * hoverSpeed) * 0.1 + 0.35;
       modelContainer.rotation.x = isCurious ? -0.05 : Math.min(0.24, speed * 0.05);

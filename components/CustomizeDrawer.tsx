@@ -60,6 +60,18 @@ export function CustomizeDrawer({
   const [tab, setTab] = useState<CustomizeTab>(selectedItemId ? 'item' : 'room');
   const [catFilter, setCatFilter] = useState<string>('All');
 
+  // F-12: a selection made in the 3D view while this drawer is open must
+  // switch to the "Selected Item" tab (the mount-time initial value alone
+  // never updated again). Render-time adjustment per the React docs —
+  // avoids an effect that only re-fires setState.
+  const [prevSelectedId, setPrevSelectedId] = useState<string | null>(
+    selectedItemId,
+  );
+  if (selectedItemId !== prevSelectedId) {
+    setPrevSelectedId(selectedItemId);
+    if (selectedItemId) setTab('item');
+  }
+
   const room = state.rooms.find((r) => r.id === activeRoomId) ?? state.rooms[0];
   const selectedItem = state.items.find((i) => i.id === selectedItemId) ?? null;
 
@@ -578,6 +590,33 @@ export function CustomizeDrawer({
                         {r.name} (Floor {r.floor})
                       </option>
                     ))}
+                  </select>
+                </label>
+
+                {/* F-12: the "link it to a note" affordance promised in the
+                    empty-state copy — bind this item to a knowledge note. */}
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[#5a4b3f]">
+                    Linked Note
+                  </span>
+                  <select
+                    value={selectedItem.linkedNoteId ?? ''}
+                    onChange={(e) =>
+                      onUpdateItem(selectedItem.id, (it) => ({
+                        ...it,
+                        linkedNoteId: e.target.value || undefined,
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                  >
+                    <option value="">No linked note</option>
+                    {state.rooms.flatMap((r) =>
+                      r.notes.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.title} — {r.name}
+                        </option>
+                      )),
+                    )}
                   </select>
                 </label>
 
