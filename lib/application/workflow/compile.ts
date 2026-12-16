@@ -44,6 +44,7 @@ import {
   createManorTools,
   selectTools,
   type KnowledgeReader,
+  type AnyTool,
 } from '@/lib/application/workflow/tools';
 import {
   WorkflowState,
@@ -143,6 +144,8 @@ export interface CompileManorWorkflowOptions {
       selectedOption?: string;
     };
   };
+  /** Trusted server factory creates tools scoped to the executing node’s room. */
+  roomTools?: (roomId: string) => Record<string, AnyTool>;
   /** SSE/diagnostic emitter — called around each node execution. */
   onEvent?: (event: WorkflowEvent) => void;
   /** Persisted checkpointer — enables HITL interrupt/resume across restarts. */
@@ -177,7 +180,7 @@ function messageText(content: unknown): string {
 }
 
 export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
-  const { workflow, rooms, model, reader, promptContext, onEvent, checkpointer } =
+  const { workflow, rooms, model, reader, promptContext, roomTools, onEvent, checkpointer } =
     options;
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
   const toolRegistry = createManorTools(reader, rooms);
@@ -400,7 +403,9 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
           output: 'Skipped: unknown room',
         };
       }
-      const { selected, missing } = selectTools(toolRegistry, node.tools);
+      const scopedRegistry = { ...toolRegistry, ...(roomTools?.(room.id) ?? {}) };
+      const { selected, missing } = selectTools(scopedRegistry, node.tools);
+      const selectedByName = new Map(selected.map((entry) => [entry.name, entry]));
       if (missing.length > 0) {
         logEvent('WARN', 'workflow.warning');
       }
@@ -441,8 +446,11 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       for (let round = 0; round < 2 && response.tool_calls?.length; round++) {
         messages.push(response);
         for (const call of response.tool_calls) {
-          const registered = toolRegistry[call.name];
-          if (!registered) continue;
+          const registered = selectedByName.get(call.name);
+          if (!registered) {
+            messages.push(new ToolMessage({ content: 'Tool is not available for this node.', tool_call_id: call.id ?? `${call.name}-0` }));
+            continue;
+          }
           const args = (call.args ?? {}) as Record<string, unknown>;
           const result = String(await withSpan('workflow.tool', () => registered.invoke(args)));
           toolCalls.push({
@@ -481,7 +489,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       const results: string[] = [];
       const toolCalls: ToolCallRecord[] = [];
       for (const name of node.tools) {
-        const registered = toolRegistry[name];
+        const registered = Object.hasOwn(toolRegistry, name) ? toolRegistry[name] : undefined;
         if (!registered) continue;
         const args = defaultToolArgs(name, roomId);
         const result = String(await withSpan('workflow.tool', () => registered.invoke(args)));

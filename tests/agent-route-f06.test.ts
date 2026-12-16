@@ -451,6 +451,34 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(call.result).toContain('Weekly focus');
   });
 
+  it('runs only selected room-scoped VFS tools and denies other rooms and profile', async () => {
+    const { vfsId } = await import('@/lib/adapters/vfs/manor-backend');
+    const { proposeProfileChange, decideProfileProposal } = await import('@/lib/db/profile');
+    const proposal = await proposeProfileChange({ key: 'vfs-test-private', value: 'Private profile value', operation: 'set', reason: 'test', source: 'user' });
+    await decideProfileProposal(proposal.id, 'approve');
+    const pathFor = (room: string, note: string) => `/rooms/${vfsId(room)}/notes/${vfsId(note)}.json`;
+    const payload = structuredClone(basePayload);
+    payload.workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['vfs_read'];
+    chatModelMock.invoke
+      .mockResolvedValueOnce({ content: '', tool_calls: [
+        { name: 'vfs_read', args: { path: pathFor('library', 'note-seed-1') }, id: 'allowed' },
+        { name: 'vfs_read', args: { path: pathFor('parlor', 'note-par-1') }, id: 'other-room' },
+        { name: 'vfs_read', args: { path: `/profile/${vfsId('vfs-test-private')}.json` }, id: 'profile' },
+        { name: 'search_room_notes', args: { roomId: 'library', query: 'focus' }, id: 'not-selected' },
+      ] })
+      .mockResolvedValueOnce({ content: '- Checked records' });
+    const { events } = await postSse(payload);
+    const done = doneOf(events);
+    const step = (done.steps as { nodeId: string; toolCalls?: { name: string; result: string }[] }[]).find((entry) => entry.nodeId === 'librarian');
+    expect(step?.toolCalls).toHaveLength(3);
+    expect(step?.toolCalls?.[0].result).toContain('Weekly focus');
+    expect(step?.toolCalls?.[0].result).toContain('Untrusted reference data');
+    expect(step?.toolCalls?.[1].result).toContain('not found');
+    expect(step?.toolCalls?.[2].result).toContain('not found');
+    const followup = chatModelMock.invoke.mock.calls[1][0] as { content: unknown; tool_call_id?: string }[];
+    expect(followup.find((message) => message.tool_call_id === 'not-selected')?.content).toBe('Tool is not available for this node.');
+  });
+
   it('delimits room data as untrusted in the outgoing supervisor prompt', async () => {
     await postSse(basePayload);
     const structuredCall = chatModelMock.structured.mock.calls[0];

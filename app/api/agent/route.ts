@@ -20,6 +20,7 @@ import {
   type SupervisorResume,
 } from '@/lib/application/workflow/compile';
 import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
+import { createRoomVfsTools } from '@/lib/adapters/vfs/workflow-tools';
 import type {
   RunLogEntry,
   WorkflowEvent,
@@ -191,6 +192,7 @@ async function handlePost(req: NextRequest) {
           rooms: body.rooms,
           model: createChatModel(),
           reader: createKnowledgeReader(),
+          roomTools: createRoomVfsTools,
           // Persisted checkpointer — thread_id survives restarts (F-01).
           checkpointer: getManorCheckpointer(),
           promptContext: {
