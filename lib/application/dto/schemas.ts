@@ -47,6 +47,134 @@ const fairyEntrySchema = z.looseObject({
   name: z.string().max(80),
 });
 
+/**
+ * F-11 — strict validation for WorkflowDrawer JSON imports. The previous
+ * handler parsed without validating, so an unknown `node.type` crashed
+ * `NODE_COLORS[node.type]` and missing `name`/`description`/`stateFields`
+ * broke NOT NULL persistence. Every field the editor and the SQLite write
+ * path rely on is required here; failures surface as an inline drawer error.
+ */
+const graphNodeTypeSchema = z.enum([
+  'start',
+  'router',
+  'subagent',
+  'tool',
+  'review',
+  'synthesizer',
+  'end',
+]);
+
+const workflowImportNodeSchema = z.object({
+  id: z.string().min(1).max(120),
+  label: z.string().max(200),
+  type: graphNodeTypeSchema,
+  roomId: z.string().max(120).optional(),
+  description: z.string().max(4_000),
+  systemPrompt: z.string().max(40_000),
+  tools: z.array(z.string().min(1).max(80)).max(50),
+  x: z.number().finite(),
+  y: z.number().finite(),
+});
+
+const workflowImportEdgeSchema = z.object({
+  id: z.string().min(1).max(240),
+  source: z.string().min(1).max(120),
+  target: z.string().min(1).max(120),
+  label: z.string().max(200).optional(),
+  isConditional: z.boolean().optional(),
+});
+
+export const workflowImportSchema = z
+  .object({
+    id: z.string().min(1).max(120),
+    name: z.string().max(200),
+    description: z.string().max(4_000),
+    stateFields: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(80),
+          type: z.string().min(1).max(200),
+          reducer: z.string().min(1).max(80),
+        }),
+      )
+      .min(1)
+      .max(100),
+    nodes: z.array(workflowImportNodeSchema).min(1).max(MAX_WORKFLOW_NODES),
+    edges: z.array(workflowImportEdgeSchema).max(MAX_WORKFLOW_EDGES),
+    updatedAt: z.string().max(40).optional(),
+  })
+  .superRefine((wf, ctx) => {
+    const ids = new Set<string>();
+    for (const [i, node] of wf.nodes.entries()) {
+      if (ids.has(node.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `duplicate node id "${node.id}"`,
+          path: ['nodes', i, 'id'],
+        });
+      }
+      ids.add(node.id);
+    }
+    if (!wf.nodes.some((n) => n.type !== 'end')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'workflow has no executable nodes (every node is type "end")',
+        path: ['nodes'],
+      });
+    }
+    for (const [i, edge] of wf.edges.entries()) {
+      if (!ids.has(edge.source)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `edge source "${edge.source}" does not exist`,
+          path: ['edges', i, 'source'],
+        });
+      }
+      if (!ids.has(edge.target)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `edge target "${edge.target}" does not exist`,
+          path: ['edges', i, 'target'],
+        });
+      }
+    }
+  });
+
+export type WorkflowImport = z.infer<typeof workflowImportSchema>;
+
+/**
+ * Parse a WorkflowDrawer import file: accepts either the exported wrapper
+ * (`{ workflow: … }`) or a bare workflow object, validates it, and returns
+ * a human-readable inline error instead of throwing (F-11).
+ */
+export function parseWorkflowImport(
+  text: string,
+):
+  | { ok: true; workflow: WorkflowImport }
+  | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'Import failed: file is not valid JSON.' };
+  }
+  const candidate =
+    parsed !== null && typeof parsed === 'object' && 'workflow' in parsed
+      ? (parsed as { workflow: unknown }).workflow
+      : parsed;
+  const result = workflowImportSchema.safeParse(candidate);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const path =
+      issue && issue.path.length > 0 ? issue.path.join('.') : 'workflow';
+    return {
+      ok: false,
+      error: `Import failed: ${path} — ${issue?.message ?? 'invalid workflow'}`,
+    };
+  }
+  return { ok: true, workflow: result.data };
+}
+
 /** PUT /api/manor request body. */
 export const manorStatePayloadSchema = z.looseObject({
   version: z.number().int().min(1).max(100_000).optional(),

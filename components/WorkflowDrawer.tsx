@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -30,6 +30,7 @@ import {
   StateGraphNode,
   StateGraphWorkflow,
 } from '@/lib/types';
+import { parseWorkflowImport } from '@/lib/application/dto/schemas';
 import { MarkdownText } from './MarkdownText';
 
 interface WorkflowDrawerProps {
@@ -41,7 +42,10 @@ interface WorkflowDrawerProps {
   onUpdateWorkflow: (
     updater: (prev: StateGraphWorkflow) => StateGraphWorkflow,
   ) => void;
-  onRunAgent: (goal: string) => Promise<void>;
+  onRunAgent: (
+    goal: string,
+    opts?: { mode?: 'chat' | 'workflow' | 'intake' | 'hitl_reply' },
+  ) => Promise<void>;
   onAcceptTask: (task: {
     title: string;
     priority: 'low' | 'medium' | 'high';
@@ -85,15 +89,33 @@ export function WorkflowDrawer({
   const [goalInput, setGoalInput] = useState('');
   const [exportFormat, setExportFormat] = useState<'ts' | 'py' | 'json'>('ts');
   const [copied, setCopied] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  // F-11: drag offsets live in local state and are committed to the root
+  // workflow state once on pointerup — not on every pointer pixel.
   const [dragState, setDragState] = useState<{
     id: string;
     startX: number;
     startY: number;
     origX: number;
     origY: number;
+    moved: boolean;
   } | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ dx: number; dy: number }>({
+    dx: 0,
+    dy: 0,
+  });
+  /** True when the last pointer interaction was a >4px drag (suppresses click). */
+  const dragMovedRef = useRef(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const importRef = useRef<HTMLInputElement | null>(null);
   const [addedKeys, setAddedKeys] = useState<Set<string>>(new Set());
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
   const selectedNode = workflow.nodes.find((n) => n.id === selectedNodeId) ?? null;
@@ -106,9 +128,17 @@ export function WorkflowDrawer({
         : exportStateGraphToJSON(workflow, rooms);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(exportedCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(exportedCode);
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable (insecure context / denied permission) — keep
+      // the button in its idle state instead of throwing an unhandled
+      // rejection (F-11).
+      setCopied(false);
+    }
   };
 
   const handleDownload = () => {
@@ -121,19 +151,21 @@ export function WorkflowDrawer({
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportError(null);
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      const wf: StateGraphWorkflow = parsed.workflow ?? parsed;
-      if (Array.isArray(wf.nodes) && Array.isArray(wf.edges)) {
-        onUpdateWorkflow(() => ({
-          ...wf,
-          updatedAt: new Date().toISOString(),
-        }));
-        setSelectedNodeId(wf.nodes[0]?.id ?? null);
+      const parsed = parseWorkflowImport(text);
+      if (!parsed.ok) {
+        setImportError(parsed.error);
+        return;
       }
+      onUpdateWorkflow(() => ({
+        ...parsed.workflow,
+        updatedAt: new Date().toISOString(),
+      }));
+      setSelectedNodeId(parsed.workflow.nodes[0]?.id ?? null);
     } catch {
-      // ignore invalid JSON silently
+      setImportError('Import failed: could not read the file.');
     } finally {
       e.target.value = '';
     }
@@ -179,7 +211,9 @@ export function WorkflowDrawer({
       );
       if (!exists) {
         const edge: StateGraphEdge = {
-          id: `edge_${connectSourceId}_${node.id}_${workflow.edges.length + 1}`,
+          // UUIDs stay unique after deletions; length-based counters
+          // collided and could overwrite an existing edge (F-11).
+          id: `edge_${crypto.randomUUID()}`,
           source: connectSourceId,
           target: node.id,
           ...(edgeLabelDraft.trim()
@@ -232,22 +266,38 @@ export function WorkflowDrawer({
     }));
   };
 
+  const clampX = (v: number) => Math.max(12, Math.min(920, v));
+  const clampY = (v: number) => Math.max(12, Math.min(350, v));
+
+  // F-11: transient drag — only local state per pixel; the root workflow
+  // state is written once in endDrag (pointerup / pointerleave).
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragState) return;
     const dx = e.clientX - dragState.startX;
     const dy = e.clientY - dragState.startY;
-    onUpdateWorkflow((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === dragState.id
-          ? {
-              ...n,
-              x: Math.max(12, Math.min(920, dragState.origX + dx)),
-              y: Math.max(12, Math.min(350, dragState.origY + dy)),
-            }
-          : n,
-      ),
-    }));
+    const moved = dragState.moved || Math.hypot(dx, dy) > 4;
+    if (moved !== dragState.moved) {
+      setDragState({ ...dragState, moved });
+    }
+    if (moved) dragMovedRef.current = true;
+    setDragOffset({ dx, dy });
+  };
+
+  const endDrag = () => {
+    if (!dragState) return;
+    const { id, origX, origY, moved } = dragState;
+    if (moved) {
+      const x = clampX(origX + dragOffset.dx);
+      const y = clampY(origY + dragOffset.dy);
+      onUpdateWorkflow((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
+        updatedAt: new Date().toISOString(),
+      }));
+      dragMovedRef.current = true;
+    }
+    setDragState(null);
+    setDragOffset({ dx: 0, dy: 0 });
   };
 
   const handleRunSubmit = async (e: React.FormEvent) => {
@@ -256,7 +306,8 @@ export function WorkflowDrawer({
     if (!text || isRunning) return;
     setGoalInput('');
     setTab('chat');
-    await onRunAgent(text);
+    // Drawer goals run the StateGraph — not the intake flow (F-11).
+    await onRunAgent(text, { mode: 'workflow' });
   };
 
   return (
@@ -384,6 +435,14 @@ export function WorkflowDrawer({
                     className="hidden"
                   />
                 </div>
+                {importError && (
+                  <div
+                    role="alert"
+                    className="w-full mt-1.5 px-2.5 py-1.5 text-[11px] leading-snug rounded-md border border-[#c98d8d] bg-[#f7e4e4] text-[#8a3232]"
+                  >
+                    {importError}
+                  </div>
+                )}
                 {connectSourceId && (
                   <div className="flex items-center gap-2 text-xs text-[#6a5233]">
                     <span>Connecting from <strong>{connectSourceId}</strong></span>
@@ -406,8 +465,8 @@ export function WorkflowDrawer({
               <div
                 className="flex-1 overflow-auto manor-scroll relative bg-[#f3ebdf]"
                 onPointerMove={handlePointerMove}
-                onPointerUp={() => setDragState(null)}
-                onPointerLeave={() => setDragState(null)}
+                onPointerUp={endDrag}
+                onPointerLeave={endDrag}
               >
                 <div
                   className="relative min-w-[1060px] min-h-[430px]"
@@ -469,7 +528,10 @@ export function WorkflowDrawer({
 
                   {/* Draggable Nodes */}
                   {workflow.nodes.map((node) => {
-                    const palette = NODE_COLORS[node.type];
+                    // Runtime guard: state persisted before F-11's import
+                    // validation may hold an unknown type — never crash.
+                    const palette =
+                      NODE_COLORS[node.type] ?? NODE_COLORS.subagent;
                     const isSelected = node.id === selectedNodeId;
                     const isActive = node.id === activeNodeId;
                     const room = node.roomId ? roomMap.get(node.roomId) : undefined;
@@ -478,8 +540,14 @@ export function WorkflowDrawer({
                       <div
                         key={node.id}
                         style={{
-                          left: node.x,
-                          top: node.y,
+                          left:
+                            dragState?.id === node.id
+                              ? clampX(node.x + dragOffset.dx)
+                              : node.x,
+                          top:
+                            dragState?.id === node.id
+                              ? clampY(node.y + dragOffset.dy)
+                              : node.y,
                           width: 152,
                           backgroundColor: palette.bg,
                           borderColor: isActive
@@ -489,15 +557,26 @@ export function WorkflowDrawer({
                               : palette.border,
                         }}
                         onPointerDown={(e) => {
+                          dragMovedRef.current = false;
+                          e.currentTarget.setPointerCapture(e.pointerId);
                           setDragState({
                             id: node.id,
                             startX: e.clientX,
                             startY: e.clientY,
                             origX: node.x,
                             origY: node.y,
+                            moved: false,
                           });
+                          setDragOffset({ dx: 0, dy: 0 });
                         }}
-                        onClick={() => handleNodeClick(node)}
+                        onClick={() => {
+                          // A >4px drag is a move, not a selection (F-11).
+                          if (dragMovedRef.current) {
+                            dragMovedRef.current = false;
+                            return;
+                          }
+                          handleNodeClick(node);
+                        }}
                         className={`absolute rounded-xl border-2 px-3 py-2 cursor-move select-none transition-shadow ${
                           isActive
                             ? 'shadow-lg ring-2 ring-[#6e8a64]/60'
@@ -597,6 +676,10 @@ export function WorkflowDrawer({
                     <span className="text-[11px] text-[#6e5e4f]">Node Type</span>
                     <select
                       value={selectedNode.type}
+                      disabled={
+                        selectedNode.type === 'start' ||
+                        selectedNode.type === 'end'
+                      }
                       onChange={(e) =>
                         onUpdateWorkflow((prev) => ({
                           ...prev,
@@ -607,13 +690,18 @@ export function WorkflowDrawer({
                           ),
                         }))
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                      className="w-full px-2 py-1.5 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                     >
+                      {/* start/end are listed so their real type displays
+                          (previously rendered as "Router") and locked so the
+                          graph bookends cannot be overwritten (F-11). */}
+                      <option value="start">Start (locked)</option>
                       <option value="router">Router</option>
                       <option value="subagent">Sub-Agent</option>
                       <option value="tool">Tool</option>
                       <option value="review">Human Review</option>
                       <option value="synthesizer">Synthesizer</option>
+                      <option value="end">End (locked)</option>
                     </select>
                   </label>
                   <label className="block space-y-1">
