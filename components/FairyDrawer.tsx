@@ -28,7 +28,10 @@ export function FairyDrawer({
   onClose,
 }: FairyDrawerProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const handleExport = async () => {
@@ -36,9 +39,12 @@ export function FairyDrawer({
     setStatus(null);
     try {
       await onExportGlb();
-      setStatus('Exported pixelized fairy as .glb binary.');
+      setStatus({ kind: 'success', text: 'Exported pixelized fairy as .glb binary.' });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Export failed.');
+      setStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Export failed.',
+      });
     } finally {
       setBusy(false);
     }
@@ -50,10 +56,18 @@ export function FairyDrawer({
     setBusy(true);
     setStatus(null);
     try {
+      // Upload resolves only after extension/size/magic-byte validation and
+      // IndexedDB persistence succeed — never before (F-10).
       await onUploadGlb(file);
-      setStatus(`Loaded ${file.name} as your active fairy avatar.`);
+      setStatus({
+        kind: 'success',
+        text: `Loaded ${file.name} as your active fairy avatar.`,
+      });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not parse .glb file.');
+      setStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not parse .glb file.',
+      });
     } finally {
       setBusy(false);
       e.target.value = '';
@@ -61,18 +75,18 @@ export function FairyDrawer({
   };
 
   return (
-    <aside className="fixed top-4 right-4 bottom-24 w-[min(390px,calc(100vw-2rem))] bg-[#faf4ea]/97 border border-[#d9cebe] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30">
-      <div className="px-5 pt-4 pb-3 border-b border-[#e5dbcc] flex items-center justify-between">
+    <aside className="fixed top-4 right-4 bottom-24 w-[min(390px,calc(100vw-2rem))] bg-[var(--m-surface)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30">
+      <div className="px-5 pt-4 pb-3 border-b border-[var(--m-border)] flex items-center justify-between">
         <div>
-          <p className="text-xs text-[#7d6c5d]">3D Pixelized Avatar · GLB</p>
-          <h2 className="font-display text-xl font-semibold text-[#2b221b]">
+          <p className="text-xs text-[var(--m-text-muted)]">3D Pixelized Avatar · GLB</p>
+          <h2 className="font-display text-xl font-semibold text-[var(--m-text)]">
             {fairy.name}
           </h2>
         </div>
         <button
           onClick={onClose}
           aria-label="Close fairy customizer"
-          className="p-2 rounded-lg text-[#6e5d4e] hover:bg-[#ede3d4]"
+          className="p-2 rounded-lg text-[var(--m-text-muted)] hover:bg-[var(--m-surface-muted)]"
         >
           <X className="w-4 h-4" />
         </button>
@@ -80,11 +94,11 @@ export function FairyDrawer({
 
       <div className="flex-1 overflow-y-auto manor-scroll p-4 space-y-5">
         {/* GLB Export / Upload */}
-        <div className="p-3.5 rounded-xl bg-[#f4ede2] border border-[#e2d7c7] space-y-2.5">
-          <div className="text-xs font-semibold text-[#3f3329]">
+        <div className="p-3.5 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] space-y-2.5">
+          <div className="text-xs font-semibold text-[var(--m-text)]">
             GLB Model Format
           </div>
-          <p className="text-[11px] text-[#6d5c4e] leading-relaxed">
+          <p className="text-[11px] text-[var(--m-text-muted)] leading-relaxed">
             {fairy.customGlbName
               ? `Active custom model: ${fairy.customGlbName}`
               : 'Using built-in procedural pixelized voxel fairy. Export it as a real .glb file or import your own custom .glb avatar.'}
@@ -93,7 +107,7 @@ export function FairyDrawer({
             <button
               onClick={handleExport}
               disabled={busy}
-              className="flex-1 py-2 px-2.5 text-xs font-medium bg-[#2f261e] text-[#faf4ea] rounded-lg hover:bg-[#43362b] disabled:opacity-50 flex items-center justify-center gap-1.5"
+              className="flex-1 py-2 px-2.5 text-xs font-medium bg-[var(--m-text)] text-[var(--m-surface)] rounded-lg hover:opacity-85 disabled:opacity-50 flex items-center justify-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
               Export GLB
@@ -101,7 +115,7 @@ export function FairyDrawer({
             <button
               onClick={() => fileRef.current?.click()}
               disabled={busy}
-              className="flex-1 py-2 px-2.5 text-xs font-medium bg-[#e7dccb] text-[#2b221b] rounded-lg hover:bg-[#dad0bd] disabled:opacity-50 flex items-center justify-center gap-1.5"
+              className="flex-1 py-2 px-2.5 text-xs font-medium bg-[var(--m-surface-muted)] text-[var(--m-text)] rounded-lg hover:bg-[var(--m-surface-muted)] disabled:opacity-50 flex items-center justify-center gap-1.5"
             >
               <Upload className="w-3.5 h-3.5" />
               Load GLB
@@ -109,14 +123,14 @@ export function FairyDrawer({
             <input
               ref={fileRef}
               type="file"
-              accept=".glb,.gltf"
+              accept=".glb"
               onChange={handleFile}
               className="hidden"
             />
           </div>
           {fairy.customGlbName && (
             <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 text-[11px] text-[#4f4236] cursor-pointer">
+              <label className="flex items-center gap-2 text-[11px] text-[var(--m-text)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={fairy.pixelizeCustomGlb}
@@ -140,24 +154,31 @@ export function FairyDrawer({
             </div>
           )}
           {status && (
-            <p className="text-[11px] text-[#4f6e49] font-medium">{status}</p>
+            <p
+              className={`text-[11px] font-medium ${
+                status.kind === 'error' ? 'text-[#a84646]' : 'text-[#4f6e49]'
+              }`}
+              role={status.kind === 'error' ? 'alert' : undefined}
+            >
+              {status.text}
+            </p>
           )}
         </div>
 
         {/* Identity / DeepAgent Persona */}
         <div className="space-y-2.5">
           <label className="block space-y-1">
-            <span className="text-xs font-medium text-[#5a4b3f]">Avatar Name</span>
+            <span className="text-xs font-medium text-[var(--m-text-muted)]">Avatar Name</span>
             <input
               value={fairy.name}
               onChange={(e) =>
                 onUpdateFairy((prev) => ({ ...prev, name: e.target.value }))
               }
-              className="w-full px-3 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+              className="w-full px-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-xs font-medium text-[#5a4b3f]">
+            <span className="text-xs font-medium text-[var(--m-text-muted)]">
               DeepAgent Persona
             </span>
             <textarea
@@ -166,7 +187,7 @@ export function FairyDrawer({
               onChange={(e) =>
                 onUpdateFairy((prev) => ({ ...prev, persona: e.target.value }))
               }
-              className="w-full px-3 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+              className="w-full px-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
             />
           </label>
         </div>
@@ -174,7 +195,7 @@ export function FairyDrawer({
         {/* Voxel Styles */}
         <div className="space-y-3">
           <div>
-            <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+            <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
               Hair Style
             </span>
             <div className="grid grid-cols-4 gap-1.5">
@@ -187,7 +208,7 @@ export function FairyDrawer({
                   className={`py-1.5 text-[11px] font-medium rounded-md capitalize transition-colors ${
                     fairy.hairStyle === style
                       ? 'bg-[#6e8a64] text-[#faf7f2]'
-                      : 'bg-[#eee5d7] text-[#4d4034] hover:bg-[#e2d7c6]'
+                      : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] hover:bg-[var(--m-surface-muted)]'
                   }`}
                 >
                   {style}
@@ -197,7 +218,7 @@ export function FairyDrawer({
           </div>
 
           <div>
-            <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+            <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
               Wing Style
             </span>
             <div className="grid grid-cols-4 gap-1.5">
@@ -211,7 +232,7 @@ export function FairyDrawer({
                     className={`py-1.5 text-[11px] font-medium rounded-md capitalize transition-colors ${
                       fairy.wingStyle === style
                         ? 'bg-[#6e8a64] text-[#faf7f2]'
-                        : 'bg-[#eee5d7] text-[#4d4034] hover:bg-[#e2d7c6]'
+                        : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] hover:bg-[var(--m-surface-muted)]'
                     }`}
                   >
                     {style}
@@ -222,7 +243,7 @@ export function FairyDrawer({
           </div>
 
           <div>
-            <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+            <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
               Wand Type
             </span>
             <div className="grid grid-cols-4 gap-1.5">
@@ -236,7 +257,7 @@ export function FairyDrawer({
                     className={`py-1.5 text-[11px] font-medium rounded-md capitalize transition-colors ${
                       fairy.wandStyle === style
                         ? 'bg-[#6e8a64] text-[#faf7f2]'
-                        : 'bg-[#eee5d7] text-[#4d4034] hover:bg-[#e2d7c6]'
+                        : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] hover:bg-[var(--m-surface-muted)]'
                     }`}
                   >
                     {style}
@@ -247,7 +268,7 @@ export function FairyDrawer({
           </div>
 
           <div>
-            <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+            <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
               Pixel Resolution
             </span>
             <div className="grid grid-cols-2 gap-2">
@@ -259,8 +280,8 @@ export function FairyDrawer({
                   }
                   className={`py-1.5 text-xs font-medium rounded-md capitalize transition-colors ${
                     fairy.voxelDetail === det
-                      ? 'bg-[#2f261e] text-[#faf4ea]'
-                      : 'bg-[#eee5d7] text-[#4d4034] hover:bg-[#e2d7c6]'
+                      ? 'bg-[var(--m-text)] text-[var(--m-surface)]'
+                      : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] hover:bg-[var(--m-surface-muted)]'
                   }`}
                 >
                   {det} voxels
@@ -281,7 +302,7 @@ export function FairyDrawer({
             ] as const
           ).map(({ label, key, swatches }) => (
             <div key={key}>
-              <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+              <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
                 {label}
               </span>
               <div className="flex flex-wrap gap-2">
@@ -294,7 +315,7 @@ export function FairyDrawer({
                     aria-label={`${label} ${hex}`}
                     className={`w-7 h-7 rounded-full border-2 transition-transform ${
                       fairy[key] === hex
-                        ? 'border-[#2f261e] scale-110'
+                        ? 'border-[var(--m-text)] scale-110'
                         : 'border-white'
                     }`}
                     style={{ backgroundColor: hex }}
@@ -308,7 +329,7 @@ export function FairyDrawer({
         {/* Motion & Sparkles */}
         <div className="space-y-3">
           <label className="block space-y-1">
-            <div className="flex justify-between text-xs text-[#5a4b3f] tabular-nums">
+            <div className="flex justify-between text-xs text-[var(--m-text-muted)] tabular-nums">
               <span>Avatar Scale</span>
               <span>{fairy.scale.toFixed(2)}x</span>
             </div>
@@ -328,7 +349,7 @@ export function FairyDrawer({
             />
           </label>
           <label className="block space-y-1">
-            <div className="flex justify-between text-xs text-[#5a4b3f] tabular-nums">
+            <div className="flex justify-between text-xs text-[var(--m-text-muted)] tabular-nums">
               <span>Flutter Speed</span>
               <span>{fairy.hoverSpeed.toFixed(1)}x</span>
             </div>
@@ -347,7 +368,7 @@ export function FairyDrawer({
               className="w-full accent-[#6e8a64]"
             />
           </label>
-          <label className="flex items-center justify-between text-xs text-[#4a3e33] cursor-pointer">
+          <label className="flex items-center justify-between text-xs text-[var(--m-text)] cursor-pointer">
             <span>Orbiting Pixel Sparkles</span>
             <input
               type="checkbox"
@@ -363,8 +384,8 @@ export function FairyDrawer({
           </label>
         </div>
 
-        <p className="text-[11px] text-[#7a695b] leading-relaxed">
-          Move your fairy manually using <strong className="text-[#3e3329]">WASD / Arrow keys</strong> and <strong className="text-[#3e3329]">Space / Shift</strong> for altitude, or click any 3D room to fly there.
+        <p className="text-[11px] text-[var(--m-text-muted)] leading-relaxed">
+          Move your fairy manually using <strong className="text-[var(--m-text)]">WASD / Arrow keys</strong> and <strong className="text-[var(--m-text)]">Space / Shift</strong> for altitude, or click any 3D room to fly there.
         </p>
       </div>
     </aside>

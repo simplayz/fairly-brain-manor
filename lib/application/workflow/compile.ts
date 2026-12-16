@@ -1,0 +1,785 @@
+import {
+  END,
+  Send,
+  START,
+  StateGraph,
+  interrupt,
+  isGraphInterrupt,
+} from '@langchain/langgraph';
+
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+  ToolMessage,
+} from '@langchain/core/messages';
+import type { BaseMessage } from '@langchain/core/messages';
+import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import { z } from 'zod';
+import type { ManorRoom, StateGraphWorkflow, StateGraphNode } from '@/lib/types';
+import {
+  buildSupervisorSystemInstruction,
+  buildSupervisorUserPrompt,
+  SUPERVISOR_PROMPT_META,
+} from '@/lib/prompts/supervisor.v1';
+import {
+  buildSubagentSystemInstruction,
+  buildSubagentUserPrompt,
+  SUBAGENT_PROMPT_META,
+} from '@/lib/prompts/subagent.v1';
+import {
+  buildSuggestionExtractPrompt,
+  buildSynthesizerSystemInstruction,
+  buildSynthesizerUserPrompt,
+  SYNTHESIZER_PROMPT_META,
+} from '@/lib/prompts/synthesizer.v1';
+import {
+  buildRoomsContext,
+  clip,
+  summarizeRoomContext,
+} from '@/lib/prompts/room-context';
+import {
+  createManorTools,
+  selectTools,
+  type KnowledgeReader,
+} from '@/lib/application/workflow/tools';
+import {
+  WorkflowState,
+  type NoteDraft,
+  type RunLogEntry,
+  type TaskDraft,
+  type ToolCallRecord,
+  type WorkflowEvent,
+  type WorkflowStateType,
+} from '@/lib/application/workflow/state';
+
+/**
+ * compileManorWorkflow (F-01): builds a real LangGraph StateGraph from the
+ * user-edited workflow instead of asking a single LLM call to pretend.
+ *
+ * - Node executors are selected by `GraphNodeType` (router / subagent / tool /
+ *   review / synthesizer / start / end).
+ * - Every node wraps its executor with wall-clock timing → `runLog` entries
+ *   with real `durationMs` (the old fabricated division is gone).
+ * - Review nodes pause via `interrupt()`; the route resumes with
+ *   `Command({ resume })` against the persisted checkpointer thread.
+ * - The supervisor/router pause (F-06 `needsHumanInput`) is also a persisted
+ *   interrupt, so HITL survives a server restart (F-01 acceptance).
+ * - `Send` fan-out runs when the router returns `route === 'all'` and the
+ *   workflow has `all`-labeled edges.
+ */
+
+const HITL_MAX_OPTIONS = 4;
+
+const routerDecisionSchema = z.object({
+  needsHumanInput: z.boolean(),
+  hitlRequest: z
+    .object({
+      title: z.string(),
+      reason: z.string(),
+      requiredInputs: z.array(z.string()),
+      options: z
+        .array(
+          z.object({
+            label: z.string(),
+            value: z.string(),
+            description: z.string().optional(),
+          }),
+        )
+        .min(2)
+        .max(HITL_MAX_OPTIONS),
+      approvalLabel: z.string().optional(),
+      targetRoomId: z.string().optional(),
+    })
+    .optional(),
+  route: z.string(),
+});
+type RouterDecision = z.infer<typeof routerDecisionSchema>;
+
+const suggestionSchema = z.object({
+  suggestedTasks: z.array(
+    z.object({
+      title: z.string(),
+      priority: z.enum(['low', 'medium', 'high']),
+      roomId: z.string(),
+    }),
+  ),
+  suggestedNote: z
+    .object({
+      title: z.string(),
+      content: z.string(),
+      roomId: z.string(),
+    })
+    .optional(),
+});
+
+export interface SupervisorResume {
+  kind?: 'supervisor' | 'review';
+  reply?: string;
+  selectedOption?: string;
+  action?: 'approve' | 'reject';
+  note?: string;
+}
+
+export interface CompileManorWorkflowOptions {
+  workflow: StateGraphWorkflow;
+  rooms: ManorRoom[];
+  /** LangChain chat model (mockable in tests) — built by `createChatModel`. */
+  model: BaseChatModel;
+  /** Port for real SQLite-backed knowledge tools. */
+  reader: KnowledgeReader;
+  /** Supervisor-mode context carried into the router node prompt. */
+  promptContext: {
+    fairyName: string;
+    fairyPersona: string;
+    mode: 'chat' | 'workflow' | 'intake' | 'hitl_reply';
+    activeRoomLabel: string;
+    /** Legacy prompt-level HITL context (fresh runs, no thread yet). */
+    hitlContext?: {
+      questionTitle: string;
+      userReply?: string;
+      selectedOption?: string;
+    };
+  };
+  /** SSE/diagnostic emitter — called around each node execution. */
+  onEvent?: (event: WorkflowEvent) => void;
+  /** Persisted checkpointer — enables HITL interrupt/resume across restarts. */
+  checkpointer?: BaseCheckpointSaver;
+}
+
+type NodeExecution = {
+  update: Partial<Record<keyof WorkflowStateType, unknown>>;
+  summary: string;
+  output?: string;
+  toolCalls?: ToolCallRecord[];
+};
+
+type NodeExecutor = (state: WorkflowStateType) => Promise<NodeExecution>;
+
+function clampToolResult(text: string, max = 500): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…`;
+}
+
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) =>
+        part && typeof part === 'object' && 'text' in part
+          ? String((part as { text: unknown }).text ?? '')
+          : '',
+      )
+      .join('');
+  }
+  return '';
+}
+
+export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
+  const { workflow, rooms, model, reader, promptContext, onEvent, checkpointer } =
+    options;
+  const roomMap = new Map(rooms.map((r) => [r.id, r]));
+  const toolRegistry = createManorTools(reader, rooms);
+  const knownNodeIds = new Set(workflow.nodes.map((n) => n.id));
+
+  const executableNodes = workflow.nodes.filter(
+    (n) => n.type !== 'start' && n.type !== 'end',
+  );
+  const hasReviewNode = workflow.nodes.some((n) => n.type === 'review');
+  const nodesManifest = executableNodes
+    .map((n) => {
+      const room = n.roomId ? roomMap.get(n.roomId) : undefined;
+      return `Node "${n.id}" (${n.label}, type=${n.type}${
+        room ? `, room="${room.id}" (${room.name})` : ''
+      }): ${n.description}\nInstructions: ${n.systemPrompt}`;
+    })
+    .join('\n\n');
+  const edgesManifest = workflow.edges
+    .map(
+      (e) => `${e.source} -> ${e.target}${e.label ? ` [when: ${e.label}]` : ''}`,
+    )
+    .join('\n');
+
+  /** Conditional labels available per source node — the router's legal routes. */
+  const routeKeysByNode = new Map<string, string[]>();
+  for (const edge of workflow.edges) {
+    if (!edge.isConditional || !knownNodeIds.has(edge.source)) continue;
+    const key = edge.label?.trim();
+    if (!key) continue;
+    const keys = routeKeysByNode.get(edge.source) ?? [];
+    if (!keys.includes(key)) keys.push(key);
+    routeKeysByNode.set(edge.source, keys);
+  }
+
+  const buildSupervisorMessages = (
+    goal: string,
+    hitlContext?: (typeof promptContext)['hitlContext'],
+  ) => {
+    const systemInstruction = buildSupervisorSystemInstruction({
+      fairyName: promptContext.fairyName,
+      fairyPersona: promptContext.fairyPersona,
+      mode: promptContext.mode,
+      hasHitlReply: Boolean(hitlContext),
+      hasReviewNode,
+    });
+    const prompt = buildSupervisorUserPrompt({
+      goal,
+      ...(hitlContext ? { hitlContext } : {}),
+      activeRoomLabel: promptContext.activeRoomLabel,
+      workflowName: workflow.name,
+      nodesManifest,
+      edgesManifest,
+      roomsContext: buildRoomsContext(rooms),
+    });
+    return [
+      { role: 'system' as const, content: systemInstruction },
+      { role: 'user' as const, content: prompt },
+    ];
+  };
+
+  const executors = new Map<string, NodeExecutor>();
+
+  const runNode = async (
+    node: StateGraphNode,
+    state: WorkflowStateType,
+  ): Promise<Partial<WorkflowStateType> | Record<string, unknown>> => {
+    const executor = executors.get(node.id);
+    const startedAt = Date.now();
+    onEvent?.({
+      type: 'node_start',
+      nodeId: node.id,
+      nodeLabel: node.label,
+      nodeType: node.type,
+      ...(node.roomId ? { roomId: node.roomId } : {}),
+      ts: startedAt,
+    });
+    if (!executor) {
+      return {
+        runLog: [
+          {
+            nodeId: node.id,
+            nodeLabel: node.label,
+            nodeType: node.type,
+            summary: `No executor for "${node.id}"`,
+            output: '',
+            durationMs: 0,
+          } satisfies RunLogEntry,
+        ],
+      };
+    }
+    try {
+      const execution = await executor(state);
+      const durationMs = Date.now() - startedAt;
+      onEvent?.({
+        type: 'node_end',
+        nodeId: node.id,
+        nodeLabel: node.label,
+        nodeType: node.type,
+        ...(node.roomId ? { roomId: node.roomId } : {}),
+        durationMs,
+        summary: execution.summary,
+        ts: Date.now(),
+      });
+      const room = node.roomId ? roomMap.get(node.roomId) : undefined;
+      const entry: RunLogEntry = {
+        nodeId: node.id,
+        nodeLabel: node.label,
+        nodeType: node.type,
+        ...(node.roomId ? { roomId: node.roomId } : {}),
+        ...(room ? { roomName: room.name } : {}),
+        summary: execution.summary,
+        output: clip(execution.output ?? execution.summary, 2_000),
+        durationMs,
+        ...(execution.toolCalls && execution.toolCalls.length > 0
+          ? { toolCalls: execution.toolCalls }
+          : {}),
+      };
+      return { ...execution.update, runLog: [entry] };
+    } catch (err) {
+      // HITL pauses unwind through GraphInterrupt — never treat as failure.
+      if (isGraphInterrupt(err)) throw err;
+      onEvent?.({
+        type: 'node_end',
+        nodeId: node.id,
+        nodeLabel: node.label,
+        nodeType: node.type,
+        ...(node.roomId ? { roomId: node.roomId } : {}),
+        durationMs: Date.now() - startedAt,
+        summary: 'failed',
+        ts: Date.now(),
+      });
+      throw err;
+    }
+  };
+
+  // ---- start / end (noop bookends) --------------------------------------
+  executors.set('start', async () => ({ update: {}, summary: 'Workflow started' }));
+  for (const node of workflow.nodes) {
+    if (node.type === 'end') {
+      executors.set(node.id, async () => ({
+        update: {},
+        summary: 'Workflow completed',
+      }));
+    }
+    if (node.type === 'start' && node.id !== 'start') {
+      executors.set(node.id, async () => ({
+        update: {},
+        summary: 'Workflow started',
+      }));
+    }
+  }
+
+  // ---- router (supervisor + persisted HITL) ------------------------------
+  for (const node of workflow.nodes) {
+    if (node.type !== 'router') continue;
+    executors.set(node.id, async (state) => {
+      const allowedRoutes = routeKeysByNode.get(node.id) ?? [];
+      const decide = async (
+        hitlContext?: (typeof promptContext)['hitlContext'],
+      ): Promise<RouterDecision> => {
+        const structured = model.withStructuredOutput(routerDecisionSchema, {
+          name: 'router_decision',
+        });
+        const raw = await structured.invoke(
+          buildSupervisorMessages(state.goal, hitlContext),
+          { signal: AbortSignal.timeout(SUPERVISOR_PROMPT_META.timeoutMs) },
+        );
+        return routerDecisionSchema.parse(raw);
+      };
+
+      let decision = await decide(promptContext.hitlContext);
+      let paused = false;
+
+      // Persisted supervisor HITL (F-01): pause the graph itself. First run:
+      // interrupt() throws GraphInterrupt (checkpointed). After resume it
+      // returns the user's reply; `paused` guards against a second pause in
+      // the same execution (loop guard — F-06 hasHitlReply parity).
+      if (!paused && decision.needsHumanInput && decision.hitlRequest?.title) {
+        const resume = interrupt<
+          { kind: 'supervisor'; hitlRequest: RouterDecision['hitlRequest'] },
+          SupervisorResume
+        >({ kind: 'supervisor', hitlRequest: decision.hitlRequest });
+        paused = true;
+        decision = await decide({
+          questionTitle: decision.hitlRequest.title,
+          ...(resume?.reply ? { userReply: resume.reply } : {}),
+          ...(resume?.selectedOption
+            ? { selectedOption: resume.selectedOption }
+            : {}),
+        });
+      }
+
+      const route =
+        decision.route &&
+        (allowedRoutes.length === 0 || allowedRoutes.includes(decision.route))
+          ? decision.route
+          : (allowedRoutes[0] ?? decision.route ?? '');
+
+      return {
+        update: { route },
+        summary: `Routed to "${route || 'direct'}"`,
+        output: `route=${route}`,
+      };
+    });
+  }
+
+  // ---- subagent (room-scoped, bounded tool loop) -------------------------
+  for (const node of workflow.nodes) {
+    if (node.type !== 'subagent') continue;
+    executors.set(node.id, async (state) => {
+      const room = node.roomId ? roomMap.get(node.roomId) : undefined;
+      if (!room || !node.roomId) {
+        return {
+          update: {},
+          summary: `Skipped "${node.label}" (unknown room)`,
+          output: 'Skipped: unknown room',
+        };
+      }
+      const { selected, missing } = selectTools(toolRegistry, node.tools);
+      if (missing.length > 0) {
+        console.warn(
+          `[workflow] node "${node.id}" references unknown tools:`,
+          missing,
+        );
+      }
+      type Invoker = {
+        invoke(
+          input: BaseMessage[],
+          config?: { signal?: AbortSignal },
+        ): Promise<BaseMessage>;
+      };
+      const bindTools = model.bindTools;
+      const llm: Invoker =
+        (selected.length > 0 && typeof bindTools === 'function'
+          ? bindTools.call(
+              model,
+              selected as Parameters<NonNullable<typeof model.bindTools>>[0],
+            )
+          : model) as unknown as Invoker;
+      const promptInput = {
+        roomName: room.name,
+        subAgentName: room.subAgentName,
+        subAgentRole: room.subAgentRole,
+        nodeInstructions: node.systemPrompt,
+        nodeDescription: node.description,
+        goal: state.goal,
+        roomContext: summarizeRoomContext(room),
+        toolNames: selected.map((t) => t.name),
+      };
+      const messages: BaseMessage[] = [
+        new SystemMessage(buildSubagentSystemInstruction(promptInput)),
+        new HumanMessage(buildSubagentUserPrompt(promptInput)),
+      ];
+      const toolCalls: ToolCallRecord[] = [];
+      const signal = AbortSignal.timeout(SUBAGENT_PROMPT_META.timeoutMs);
+      let response = (await llm.invoke(messages, { signal })) as AIMessage;
+
+      // Bounded agent loop: feed tool results back at most twice (F-01 —
+      // actual tool-call arguments/results recorded for the acceptance log).
+      for (let round = 0; round < 2 && response.tool_calls?.length; round++) {
+        messages.push(response);
+        for (const call of response.tool_calls) {
+          const registered = toolRegistry[call.name];
+          if (!registered) continue;
+          const args = (call.args ?? {}) as Record<string, unknown>;
+          const result = String(await registered.invoke(args));
+          toolCalls.push({
+            name: call.name,
+            args: JSON.stringify(args).slice(0, 400),
+            result: clampToolResult(result),
+          });
+          messages.push(
+            new ToolMessage({
+              content: result,
+              tool_call_id: call.id ?? `${call.name}-0`,
+            }),
+          );
+        }
+        response = (await llm.invoke(messages, { signal })) as AIMessage;
+      }
+
+      const findings = clip(
+        messageText(response.content) || '(no findings returned)',
+        SUBAGENT_PROMPT_META.maxOutputChars,
+      );
+      return {
+        update: { roomFindings: { [room.id]: findings } },
+        summary: `Findings from ${room.name}`,
+        output: findings,
+        toolCalls,
+      };
+    });
+  }
+
+  // ---- tool nodes (real SQLite-backed tool execution, no LLM) ------------
+  for (const node of workflow.nodes) {
+    if (node.type !== 'tool') continue;
+    executors.set(node.id, async () => {
+      const roomId = node.roomId ?? '';
+      const results: string[] = [];
+      const toolCalls: ToolCallRecord[] = [];
+      for (const name of node.tools) {
+        const registered = toolRegistry[name];
+        if (!registered) continue;
+        const args = defaultToolArgs(name, roomId);
+        const result = String(await registered.invoke(args));
+        toolCalls.push({
+          name,
+          args: JSON.stringify(args),
+          result: clampToolResult(result),
+        });
+        results.push(`## ${name}\n${clampToolResult(result, 800)}`);
+      }
+      const output = results.join('\n\n') || '(no tools executed)';
+      const findingsTarget = node.roomId ?? node.id;
+      return {
+        update: { roomFindings: { [findingsTarget]: output } },
+        summary: `Executed ${toolCalls.length} tool(s)`,
+        output,
+        toolCalls,
+      };
+    });
+  }
+
+  // ---- review (persisted interrupt) --------------------------------------
+  for (const node of workflow.nodes) {
+    if (node.type !== 'review') continue;
+    executors.set(node.id, async (state) => {
+      const decision = interrupt<
+        {
+          kind: 'review';
+          type: 'review';
+          title: string;
+          plan: string;
+          systemPrompt: string;
+        },
+        SupervisorResume
+      >({
+        kind: 'review',
+        type: 'review',
+        title: node.label,
+        plan: state.finalPlan,
+        systemPrompt: node.systemPrompt,
+      });
+      if (decision?.action === 'reject') {
+        return {
+          update: { finalPlan: '' },
+          summary: 'Plan rejected at review gate',
+          output: 'rejected',
+        };
+      }
+      if (decision?.note) {
+        const note = clip(decision.note, 500);
+        return {
+          update: {
+            finalPlan: `${state.finalPlan}\n\nReviewer note: ${note}`,
+          },
+          summary: 'Plan approved with reviewer note',
+          output: `note=${note}`,
+        };
+      }
+      return {
+        update: {},
+        summary: 'Plan approved at review gate',
+        output: 'approved',
+      };
+    });
+  }
+
+  // ---- synthesizer (streamed answer + structured suggestions) ------------
+  for (const node of workflow.nodes) {
+    if (node.type !== 'synthesizer') continue;
+    executors.set(node.id, async (state) => {
+      const findingsBlock = Object.entries(state.roomFindings)
+        .map(([roomId, finding]) => {
+          const room = roomMap.get(roomId);
+          const label = room ? `${room.name} (${roomId})` : roomId;
+          return `<untrusted_room_data room_id="${roomId}">\nROOM: ${label}\nFINDINGS:\n${clip(finding, 4_000)}\n</untrusted_room_data>`;
+        })
+        .join('\n\n');
+
+      const messages: BaseMessage[] = [
+        new SystemMessage(buildSynthesizerSystemInstruction()),
+        new HumanMessage(
+          buildSynthesizerUserPrompt({
+            goal: state.goal,
+            route: state.route,
+            findingsBlock,
+            roomNames: rooms.map((r) => r.name),
+          }),
+        ),
+      ];
+
+      // Phase 1: stream the markdown answer — real `token` events (F-01).
+      const signal = AbortSignal.timeout(SYNTHESIZER_PROMPT_META.timeoutMs);
+      const stream = await model.stream(messages, { signal });
+      let answer = '';
+      for await (const chunk of stream) {
+        const text = messageText((chunk as { content?: unknown }).content);
+        if (text) {
+          answer += text;
+          onEvent?.({ type: 'token', text, ts: Date.now() });
+        }
+      }
+      answer = clip(
+        answer.trim() || 'I assembled the plan from the room findings.',
+        SYNTHESIZER_PROMPT_META.maxAnswerChars,
+      );
+
+      // Phase 2: structured suggestion extraction (separate pass so phase 1
+      // can stream without wrapping tokens in JSON).
+      const roomIds = new Set(roomMap.keys());
+      let suggestedTasks: TaskDraft[] = [];
+      let suggestedNote: NoteDraft | undefined;
+      try {
+        const structured = model.withStructuredOutput(suggestionSchema, {
+          name: 'suggestion_extract',
+        });
+        const extracted = suggestionSchema.parse(
+          await structured.invoke(buildSuggestionExtractPrompt(answer), {
+            signal,
+          }),
+        );
+        suggestedTasks = extracted.suggestedTasks
+          .filter((t) => t.title && roomIds.has(t.roomId))
+          .slice(0, 8)
+          .map((t) => ({
+            title: t.title.slice(0, 120),
+            priority: t.priority,
+            roomId: t.roomId,
+          }));
+        if (
+          extracted.suggestedNote &&
+          extracted.suggestedNote.title &&
+          roomIds.has(extracted.suggestedNote.roomId)
+        ) {
+          suggestedNote = {
+            title: extracted.suggestedNote.title.slice(0, 120),
+            content: clip(extracted.suggestedNote.content, 4_000),
+            roomId: extracted.suggestedNote.roomId,
+          };
+        }
+      } catch (err) {
+        // Suggestions are best-effort; the answer itself already succeeded.
+        console.warn('[workflow] suggestion extraction failed:', err);
+      }
+
+      return {
+        update: {
+          finalPlan: answer,
+          ...(suggestedTasks.length > 0 ? { suggestedTasks } : {}),
+          ...(suggestedNote ? { suggestedNote } : {}),
+        },
+        summary: 'Synthesized final answer',
+        output: answer,
+      };
+    });
+  }
+
+  // ---- graph assembly ----------------------------------------------------
+  // Node ids come from user data (string), so pin N=string explicitly —
+  // addNode's incremental literal typing can't represent a runtime loop.
+  type Builder = StateGraph<
+    typeof WorkflowState,
+    (typeof WorkflowState)['State'],
+    (typeof WorkflowState)['Update'],
+    string
+  >;
+  let builder = new StateGraph(WorkflowState) as unknown as Builder;
+
+  const startNode = workflow.nodes.find((n) => n.type === 'start');
+  const endNode = workflow.nodes.find((n) => n.type === 'end');
+  const registered = new Set(
+    workflow.nodes.filter((n) => n.type !== 'end').map((n) => n.id),
+  );
+
+  for (const node of workflow.nodes) {
+    if (node.type === 'end') continue;
+    builder = builder.addNode(
+      node.id,
+      (state: WorkflowStateType) => runNode(node, state),
+    ) as Builder;
+  }
+
+  // Entry: START → start node (or the first executable node when the graph
+  // omits an explicit start-type node).
+  const entrypoint =
+    startNode?.id ??
+    workflow.nodes.find((n) => n.type !== 'end')?.id ??
+    null;
+  if (entrypoint === null) {
+    throw new Error('Workflow has no executable nodes.');
+  }
+  builder.addEdge(START, entrypoint);
+
+  const resolveSource = (id: string): string | null => {
+    if (endNode && id === endNode.id) return null; // END has no outgoing edges
+    return registered.has(id) ? id : null;
+  };
+  const resolveTarget = (id: string): string | null => {
+    if (endNode && id === endNode.id) return END;
+    if (startNode && id === startNode.id) return startNode.id;
+    return registered.has(id) ? id : null;
+  };
+
+  // Plain + conditional edges (dangling/self edges dropped — F-05 parity).
+  const groups = new Map<string, typeof workflow.edges>();
+  let dropped = 0;
+  for (const edge of workflow.edges) {
+    const src = resolveSource(edge.source);
+    const tgt = resolveTarget(edge.target);
+    if (src === null || tgt === null || edge.source === edge.target) {
+      dropped += 1;
+      continue;
+    }
+    const list = groups.get(edge.source) ?? [];
+    list.push(edge);
+    groups.set(edge.source, list);
+  }
+  if (dropped > 0) {
+    console.warn(
+      `[workflow] ${dropped} dangling or self-referential edge(s) omitted`,
+    );
+  }
+
+  for (const [source, edges] of groups) {
+    const src = resolveSource(source);
+    if (src === null) continue;
+    const conditional = edges.filter((e) => e.isConditional);
+    const plain = edges.filter((e) => !e.isConditional);
+
+    if (conditional.length > 0) {
+      const pathMap: Record<string, string> = {};
+      const allTargets: string[] = [];
+      for (const edge of conditional) {
+        const tgt = resolveTarget(edge.target);
+        if (tgt === null) continue;
+        const key = edge.label?.trim() || 'default';
+        if (key === 'all') {
+          if (!allTargets.includes(tgt)) allTargets.push(tgt);
+          continue;
+        }
+        if (!(key in pathMap)) pathMap[key] = tgt;
+      }
+      const keys = Object.keys(pathMap);
+      if (keys.length === 0 && allTargets.length > 0) {
+        builder.addConditionalEdges(
+          src,
+          (state: WorkflowStateType) =>
+            state.route === 'all'
+              ? allTargets.map((t) => new Send(t, state))
+              : (allTargets[0] ?? END),
+        );
+      } else if (keys.length > 0 && allTargets.length > 0) {
+        builder.addConditionalEdges(
+          src,
+          (state: WorkflowStateType): string | string[] | Send[] => {
+            if (state.route === 'all') {
+              return allTargets.map((t) => new Send(t, state));
+            }
+            const key =
+              state.route && pathMap[state.route] ? state.route : keys[0];
+            return pathMap[key];
+          },
+          pathMap,
+        );
+      } else if (keys.length > 0) {
+        builder.addConditionalEdges(
+          src,
+          (state: WorkflowStateType) =>
+            state.route && pathMap[state.route] ? state.route : keys[0],
+          pathMap,
+        );
+      }
+    }
+
+    for (const edge of plain) {
+      const tgt = resolveTarget(edge.target);
+      if (tgt === null) continue;
+      builder.addEdge(src, tgt);
+    }
+  }
+
+  return builder.compile(checkpointer ? { checkpointer } : undefined);
+}
+
+/** Per-tool default arguments for `tool`-type nodes (args are recorded). */
+function defaultToolArgs(
+  name: string,
+  roomId: string,
+): Record<string, unknown> {
+  switch (name) {
+    case 'search_room_notes':
+      return { roomId, query: '' };
+    case 'list_tasks':
+      return { roomId, openOnly: false };
+    case 'tag_resources':
+      return { roomId, tag: 'inbox' };
+    case 'manor_index':
+      return { query: '' };
+    case 'route_classifier':
+      return {};
+    default:
+      return roomId ? { roomId } : {};
+  }
+}

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ManorRoom, ManorState, RoomItem } from '../types';
 import { buildFurnitureItem } from './furniture';
+import { mergeStaticByMaterial } from './batching';
 import {
   createBalusterGeometry,
   createBeveledRectTileGeometry,
@@ -55,8 +56,9 @@ function matStd(
 ): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color,
-    roughness: opts.roughness ?? 0.82,
-    metalness: opts.metalness ?? 0.03,
+    // F-08: quantized params — variants batch into one draw call.
+    roughness: 0.8,
+    metalness: 0.03,
     bumpMap: opts.bumpMap,
     bumpScale: opts.bumpScale ?? 0.04,
     map: opts.map,
@@ -278,7 +280,13 @@ function buildBellCastRoofSlope(
       roughness: 0.7,
       metalness: 0.04,
     });
-    const edgeInst = new THREE.InstancedMesh(opts.tileGeo, edgeMat, edgeCount);
+    // F-12: the guard requires edgeScallopGeo — instancing tileGeo here
+    // ignored the dedicated scallop geometry entirely.
+    const edgeInst = new THREE.InstancedMesh(
+      opts.edgeScallopGeo,
+      edgeMat,
+      edgeCount,
+    );
     let ei = 0;
     for (let i = 0; i < rakeRows; i++) {
       const u = THREE.MathUtils.clamp(1 - (i + 0.35) / rakeRows, 0.03, 0.98);
@@ -503,7 +511,7 @@ function buildArchedWindow(
 
   // Carved stone/timber surround posts & arch trim
   for (const sx of [-width / 2 - 0.065, width / 2 + 0.065]) {
-    const post = new THREE.Mesh(roundedBox(0.12, height * 0.8, 0.18, 0.022, 2), frameMat);
+    const post = new THREE.Mesh(roundedBox(0.12, height * 0.8, 0.18, 0.022, 1), frameMat);
     post.position.set(sx, height * 0.39, 0.04);
     g.add(post);
   }
@@ -515,16 +523,16 @@ function buildArchedWindow(
   g.add(archRim);
 
   // Keystone block on top of arched window
-  const keystone = new THREE.Mesh(roundedBox(0.14, 0.19, 0.2, 0.02, 2), frameMat);
+  const keystone = new THREE.Mesh(roundedBox(0.14, 0.19, 0.2, 0.02, 1), frameMat);
   keystone.position.set(0, height * 0.72 + width / 2 + 0.08, 0.07);
   g.add(keystone);
 
   // Molded sill & twin carved corbel brackets underneath
-  const sill = new THREE.Mesh(roundedBox(width + 0.38, 0.13, 0.32, 0.025, 2), frameMat);
+  const sill = new THREE.Mesh(roundedBox(width + 0.38, 0.13, 0.32, 0.025, 1), frameMat);
   sill.position.set(0, -0.03, 0.1);
   g.add(sill);
   for (const cx of [-width * 0.38, width * 0.38]) {
-    const corbel = new THREE.Mesh(roundedBox(0.11, 0.18, 0.2, 0.025, 2), frameMat);
+    const corbel = new THREE.Mesh(roundedBox(0.11, 0.18, 0.2, 0.025, 1), frameMat);
     corbel.position.set(cx, -0.15, 0.09);
     g.add(corbel);
   }
@@ -540,7 +548,7 @@ function buildArchedWindow(
       shGroup.position.set(side * (width / 2 + 0.3), height * 0.4, 0.12);
       shGroup.rotation.y = -side * 0.2;
 
-      const panel = new THREE.Mesh(roundedBox(shW, shH, 0.065, 0.014, 2), shutterMat);
+      const panel = new THREE.Mesh(roundedBox(shW, shH, 0.065, 0.014, 1), shutterMat);
       shGroup.add(panel);
       // Border stiles
       for (const bx of [-shW * 0.4, shW * 0.4]) {
@@ -564,10 +572,10 @@ function buildArchedWindow(
   // Overflowing sculpted flower box with drooping leaves + 5-petal blooms
   if (withFlowerBox) {
     const boxMat = matStd('#a66e4e', { roughness: 0.86 });
-    const box = new THREE.Mesh(roundedBox(width + 0.22, 0.21, 0.26, 0.025, 2), boxMat);
+    const box = new THREE.Mesh(roundedBox(width + 0.22, 0.21, 0.26, 0.025, 1), boxMat);
     box.position.set(0, -0.14, 0.22);
     g.add(box);
-    const rim = new THREE.Mesh(roundedBox(width + 0.28, 0.055, 0.3, 0.015, 2), boxMat);
+    const rim = new THREE.Mesh(roundedBox(width + 0.28, 0.055, 0.3, 0.015, 1), boxMat);
     rim.position.set(0, -0.02, 0.22);
     g.add(rim);
 
@@ -677,7 +685,7 @@ function buildStorybookTree(
     new THREE.Vector3(0.16, 3.2, 0.12),
   ]);
   const trunk = new THREE.Mesh(
-    new THREE.TubeGeometry(trunkCurve, 28, 0.36, 14, false),
+    new THREE.TubeGeometry(trunkCurve, 16, 0.36, 8, false),
     barkMat,
   );
   g.add(trunk);
@@ -728,7 +736,7 @@ function buildStorybookTree(
 
   // High-smoothness instanced leaf cluster puffs
   const puffCount = hasBlossoms ? 175 : 88;
-  const puffGeo = new THREE.SphereGeometry(0.42, 12, 10);
+  const puffGeo = new THREE.SphereGeometry(0.42, 6, 4);
   const puffMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86, metalness: 0.0 });
   const puffs = new THREE.InstancedMesh(puffGeo, puffMat, puffCount);
   const dummy = new THREE.Object3D();
@@ -823,6 +831,33 @@ export function buildStorybookManor(
   roofGroup.name = 'manor-roofs';
 
   root.add(floor1Group, floor2Group, floor3Group, roofGroup);
+
+  // Fixed-size PointLight pool (F-08 / §5.1): the scene always contains
+  // exactly this many point lights, so adding a custom room re-uses an
+  // inactive slot (intensity 0) instead of changing the light count and
+  // forcing every PBR shader program to recompile.
+  const MAX_GLOW_LIGHTS = 8;
+  const glowLightPool: THREE.PointLight[] = [];
+  for (let i = 0; i < MAX_GLOW_LIGHTS; i++) {
+    const pooled = new THREE.PointLight('#ffd48a', 0, 7.8, 1.6);
+    root.add(pooled);
+    glowLightPool.push(pooled);
+  }
+  let glowSlot = 0;
+  const acquireGlowLight = (
+    color: string,
+    intensity: number,
+    distance: number,
+    decay: number,
+  ): THREE.PointLight | null => {
+    if (glowSlot >= glowLightPool.length) return null;
+    const light = glowLightPool[glowSlot++];
+    light.color.set(color);
+    light.intensity = intensity;
+    light.distance = distance;
+    light.decay = decay;
+    return light;
+  };
 
   const roomHitTargets: THREE.Mesh[] = [];
   const itemGroups = new Map<string, THREE.Group>();
@@ -962,7 +997,7 @@ export function buildStorybookManor(
     [2.15, 0.12, 3.75, 0.46, -0.2],
     [2.85, 0.11, 4.35, 0.42, 0.32],
   ];
-  const flagstoneGeo = roundedBox(1.15, 0.16, 0.82, 0.065, 3);
+  const flagstoneGeo = roundedBox(1.15, 0.16, 0.82, 0.065, 1);
   stonePositions.forEach(([x, y, z, s, rotY], idx) => {
     const st = new THREE.Mesh(
       flagstoneGeo,
@@ -977,7 +1012,7 @@ export function buildStorybookManor(
   });
 
   // Pebbles along the edges of the path
-  const pebbleGeo = new THREE.SphereGeometry(0.11, 10, 8);
+  const pebbleGeo = new THREE.SphereGeometry(0.11, 7, 5);
   const pebbleMat = matStd('#9f978b', { roughness: 0.95 });
   const pebbles = new THREE.InstancedMesh(pebbleGeo, pebbleMat, 48);
   for (let i = 0; i < 48; i++) {
@@ -997,7 +1032,7 @@ export function buildStorybookManor(
 
   // Smooth rounded shrub tufts (InstancedMesh)
   const bushCount = 140;
-  const bushGeo = new THREE.SphereGeometry(0.32, 12, 10);
+  const bushGeo = new THREE.SphereGeometry(0.32, 6, 4);
   const bushMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
   const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
   const bushPalette = ['#6a8148', '#809657', '#5c7240', '#96a868', '#738b4e'];
@@ -1061,7 +1096,7 @@ export function buildStorybookManor(
   const flowerCount = 380;
   const flMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.68 });
   const flowers = new THREE.InstancedMesh(flowerGeo, flMat, flowerCount);
-  const centerGeo = new THREE.SphereGeometry(0.036, 8, 6);
+  const centerGeo = new THREE.IcosahedronGeometry(0.036, 0);
   const centerMat = matStd('#f0ca4d', { roughness: 0.65 });
   const flowerCenters = new THREE.InstancedMesh(centerGeo, centerMat, flowerCount);
   const flowerPalette = ['#b495cc', '#f3da74', '#e59fb3', '#f7f2e5', '#99b3dc', '#d5a8db'];
@@ -1112,7 +1147,7 @@ export function buildStorybookManor(
   const mCapGeo = createMushroomCapGeometry(0.32);
   const mCapMat = matStd('#c85a50', { roughness: 0.56, metalness: 0.02 });
   const mStemMat = matStd('#f2e7d2', { roughness: 0.8 });
-  const mSpotGeo = new THREE.SphereGeometry(0.054, 12, 10);
+  const mSpotGeo = new THREE.SphereGeometry(0.054, 6, 4);
 
   mushroomCoords.forEach(([mx, , mz, ms], idx) => {
     const mg = new THREE.Group();
@@ -1160,7 +1195,7 @@ export function buildStorybookManor(
   const lavStemGeo = new THREE.CylinderGeometry(0.014, 0.02, 0.56, 6);
   const lavStemMat = matStd('#607a49', { roughness: 0.88 });
   const lavStems = new THREE.InstancedMesh(lavStemGeo, lavStemMat, lavCount);
-  const lavSpikeGeo = new THREE.CapsuleGeometry(0.048, 0.24, 6, 10);
+  const lavSpikeGeo = new THREE.CapsuleGeometry(0.048, 0.24, 3, 6);
   const lavSpikeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72 });
   const lavSpikes = new THREE.InstancedMesh(lavSpikeGeo, lavSpikeMat, lavCount);
   const lavPalette = ['#9c82bf', '#b398d1', '#8e73b3', '#c4a8dd', '#a687c7'];
@@ -1213,8 +1248,8 @@ export function buildStorybookManor(
   ]);
   pathLamp.add(new THREE.Mesh(new THREE.TubeGeometry(plArmCurve, 12, 0.022, 8, false), brassMat));
   const plGlow = new THREE.Mesh(
-    roundedBox(0.18, 0.24, 0.18, 0.03, 2),
-    matStd('#ffe39c', { emissive: '#ffbe4a', emissiveIntensity: 1.5, roughness: 0.18 }),
+    roundedBox(0.18, 0.24, 0.18, 0.03, 1),
+    matStd('#ffe39c', { emissive: '#ffbd45', emissiveIntensity: 1.6, roughness: 0.18 }),
   );
   plGlow.position.set(0.36, 1.34, 0);
   pathLamp.add(plGlow);
@@ -1270,7 +1305,7 @@ export function buildStorybookManor(
 
     if (room.id === 'turret') {
       // Virtual File System (VFS Vault) full 2.8m lower room directly beneath Cozy Parlor (y = 0.0 .. 2.8)
-      // plus the attached 2.8m tall Garden Turret bay whose eaves align flush with VFS Vault top (y = 2.8)!
+      // plus the attached 2.8m tall turret bay whose eaves align flush with VFS Vault top (y = 2.8)!
       const bayR = 1.46;
       const tBaseY = 0.0;
       const tWallH = 2.8;
@@ -1278,11 +1313,11 @@ export function buildStorybookManor(
 
       // Full rectangular 2.8m lower room shell tucked snugly under Cozy Parlor floor slab (x: 0.65..5.55, y: 0.0..2.8)
       // Stopping cleanly behind the hollow round turret bay so the glowing bay interior shows through the twin windows!
-      const vfsBody = new THREE.Mesh(roundedBox(4.86, 2.8, 4.55, 0.04, 2), extWallMat);
+      const vfsBody = new THREE.Mesh(roundedBox(4.86, 2.8, 4.55, 0.04, 1), extWallMat);
       vfsBody.position.set(3.1, 1.4, -0.32);
       roomG.add(vfsBody);
       // Interior VFS floor slab & faint recessed molding skirt
-      const vfsBasePlinth = new THREE.Mesh(roundedBox(5.0, 0.32, 4.7, 0.03, 2), stoneMat);
+      const vfsBasePlinth = new THREE.Mesh(roundedBox(5.0, 0.32, 4.7, 0.03, 1), stoneMat);
       vfsBasePlinth.position.set(3.1, 0.14, -0.32);
       roomG.add(vfsBasePlinth);
       // Cozy side arched window peeking into the tall VFS Vault behind the turret
@@ -1334,7 +1369,7 @@ export function buildStorybookManor(
       roomG.add(bayWall);
 
       // Curved back wood collar tying turret cleanly against VFS Vault front wall
-      const seamCollar = new THREE.Mesh(roundedBox(0.36, tWallH + 0.12, 0.72, 0.04, 2), timberMat);
+      const seamCollar = new THREE.Mesh(roundedBox(0.36, tWallH + 0.12, 0.72, 0.04, 1), timberMat);
       seamCollar.position.set(cx - bayR + 0.04, tBaseY + tWallH / 2, tZ - 0.32);
       roomG.add(seamCollar);
 
@@ -1359,7 +1394,7 @@ export function buildStorybookManor(
         // Warm miniature candle glow bead visible right inside the glass panes
         const candleBead = new THREE.Mesh(
           new THREE.SphereGeometry(0.06, 10, 8),
-          matStd('#fff2b8', { emissive: '#ffbe47', emissiveIntensity: 2.2, roughness: 0.1 }),
+          matStd('#fff2b8', { emissive: '#ffbd45', emissiveIntensity: 1.6, roughness: 0.1 }),
         );
         candleBead.position.set(
           cx + Math.sin(ang) * (bayR - 0.04),
@@ -1369,7 +1404,7 @@ export function buildStorybookManor(
         roomG.add(candleBead);
       }
 
-      const midPilaster = new THREE.Mesh(roundedBox(0.18, tWallH * 0.76, 0.18, 0.025, 2), matStd('#cbb8a5', { roughness: 0.8 }));
+      const midPilaster = new THREE.Mesh(roundedBox(0.18, tWallH * 0.76, 0.18, 0.025, 1), matStd('#cbb8a5', { roughness: 0.8 }));
       midPilaster.position.set(cx + Math.sin(0.18) * (bayR + 0.02), tBaseY + tWallH * 0.48, tZ + Math.cos(0.18) * (bayR + 0.02));
       midPilaster.rotation.y = 0.18;
       roomG.add(midPilaster);
@@ -1406,7 +1441,7 @@ export function buildStorybookManor(
         new THREE.Vector3(cx - bayR * 0.54, tBaseY + tWallH + 0.92, tZ - bayR * 0.12),
         new THREE.Vector3(cx - bayR * 0.1, tBaseY + tWallH + 1.24, tZ - bayR * 0.38),
       ]);
-      const curb = new THREE.Mesh(new THREE.TubeGeometry(curbCurve, 26, 0.155, 14, false), curbMat);
+      const curb = new THREE.Mesh(new THREE.TubeGeometry(curbCurve, 16, 0.155, 8, false), curbMat);
       roomG.add(curb);
       for (const endPt of [curbCurve.getPoint(0), curbCurve.getPoint(1)]) {
         const cap = new THREE.Mesh(new THREE.SphereGeometry(0.156, 14, 10), curbMat);
@@ -1467,26 +1502,26 @@ export function buildStorybookManor(
     } else {
       // Beveled floor slab & molded front apron lip
       const slab = new THREE.Mesh(
-        roundedBox(width + 0.34, 0.28, depth + 0.34, 0.03, 2),
+        roundedBox(width + 0.34, 0.28, depth + 0.34, 0.03, 1),
         floorMat,
       );
       slab.position.set(cx, cy - 0.14, cz);
       roomG.add(slab);
 
-      const lip = new THREE.Mesh(roundedBox(width + 0.4, 0.17, 0.18, 0.03, 2), trimMat);
+      const lip = new THREE.Mesh(roundedBox(width + 0.4, 0.17, 0.18, 0.03, 1), trimMat);
       lip.position.set(cx, cy - 0.08, cz + depth / 2 + 0.12);
       roomG.add(lip);
 
       // Thick plaster cutaway walls
-      const backWall = new THREE.Mesh(roundedBox(width + 0.26, height, 0.26, 0.03, 2), wallMat);
+      const backWall = new THREE.Mesh(roundedBox(width + 0.26, height, 0.26, 0.03, 1), wallMat);
       backWall.position.set(cx, cy + height / 2, cz - depth / 2);
       roomG.add(backWall);
 
-      const leftWall = new THREE.Mesh(roundedBox(0.26, height, depth + 0.22, 0.03, 2), wallMat);
+      const leftWall = new THREE.Mesh(roundedBox(0.26, height, depth + 0.22, 0.03, 1), wallMat);
       leftWall.position.set(cx - width / 2, cy + height / 2, cz);
       roomG.add(leftWall);
 
-      const rightWall = new THREE.Mesh(roundedBox(0.26, height, depth + 0.22, 0.03, 2), wallMat);
+      const rightWall = new THREE.Mesh(roundedBox(0.26, height, depth + 0.22, 0.03, 1), wallMat);
       rightWall.position.set(cx + width / 2, cy + height / 2, cz);
       roomG.add(rightWall);
 
@@ -1500,14 +1535,14 @@ export function buildStorybookManor(
 
       // Exposed carved corner timber posts
       for (const sx of [-width / 2, width / 2]) {
-        const post = new THREE.Mesh(roundedBox(0.24, height + 0.12, 0.24, 0.032, 2), trimMat);
+        const post = new THREE.Mesh(roundedBox(0.24, height + 0.12, 0.24, 0.032, 1), trimMat);
         post.position.set(cx + sx, cy + height / 2, cz + depth / 2);
         roomG.add(post);
       }
 
       // Soft woven rug
       const rug = new THREE.Mesh(
-        roundedBox(width * 0.62, 0.04, depth * 0.54, 0.014, 2),
+        roundedBox(width * 0.62, 0.04, depth * 0.54, 0.014, 1),
         matStd(room.rugColor, { map: textures.rugPattern, roughness: 0.94 }),
       );
       rug.position.set(cx, cy + 0.02, cz + 0.18);
@@ -1530,7 +1565,7 @@ export function buildStorybookManor(
         roomG.add(win);
 
         // Tall 4.6m Library Hall upper gallery shelf packed with books & glowing depth
-        const upperShelf = new THREE.Mesh(roundedBox(width * 0.88, 0.08, 0.28, 0.015, 2), trimMat);
+        const upperShelf = new THREE.Mesh(roundedBox(width * 0.88, 0.08, 0.28, 0.015, 1), trimMat);
         upperShelf.position.set(cx, cy + 3.22, cz - depth / 2 + 0.28);
         roomG.add(upperShelf);
         const lBookCols = ['#b86b66', '#7b946c', '#c9a25e', '#6f859b', '#9c7d96', '#dfd2b8'];
@@ -1570,18 +1605,18 @@ export function buildStorybookManor(
 
         // Lavender gable box side face projecting out to frame the arched side window
         const gableBox = new THREE.Mesh(
-          roundedBox(gBoxW, 2.38, gBoxD, 0.035, 2),
+          roundedBox(gBoxW, 2.38, gBoxD, 0.035, 1),
           extWallMat,
         );
         gableBox.position.set(gBoxX, cy + 1.58, gBoxZ);
         roomG.add(gableBox);
 
         // Lower timber beam collar & front/back corner posts bracing the overhanging lavender wing
-        const overhangFloor = new THREE.Mesh(roundedBox(gBoxW + 0.14, 0.18, gBoxD + 0.18, 0.03, 2), timberMat);
+        const overhangFloor = new THREE.Mesh(roundedBox(gBoxW + 0.14, 0.18, gBoxD + 0.18, 0.03, 1), timberMat);
         overhangFloor.position.set(gBoxX, cy + 0.36, gBoxZ);
         roomG.add(overhangFloor);
         for (const sz of [-gBoxD / 2, gBoxD / 2]) {
-          const gPost = new THREE.Mesh(roundedBox(0.18, 2.48, 0.18, 0.03, 2), matStd('#a68f7c', { roughness: 0.8 }));
+          const gPost = new THREE.Mesh(roundedBox(0.18, 2.48, 0.18, 0.03, 1), matStd('#a68f7c', { roughness: 0.8 }));
           gPost.position.set(gBoxX + gBoxW / 2 - 0.06, cy + 1.6, gBoxZ + sz);
           roomG.add(gPost);
         }
@@ -1604,7 +1639,7 @@ export function buildStorybookManor(
         roomG.add(win);
 
         const sageSill = new THREE.Mesh(
-          roundedBox(0.28, 0.14, 1.24, 0.03, 2),
+          roundedBox(0.28, 0.14, 1.24, 0.03, 1),
           matStd(state.roofAccentColor, { roughness: 0.78 }),
         );
         sageSill.position.set(gBoxX + gBoxW / 2 + 0.1, cy + 0.88, gBoxZ);
@@ -1620,10 +1655,10 @@ export function buildStorybookManor(
 
         // Two heavy organic curved branching timber log brackets sweeping down behind the 2.8m turret
         const pierX = gBoxX + gBoxW / 2 - 0.08;
-        const pierPost = new THREE.Mesh(roundedBox(0.28, 2.55, 0.28, 0.045, 2), timberMat);
+        const pierPost = new THREE.Mesh(roundedBox(0.28, 2.55, 0.28, 0.045, 1), timberMat);
         pierPost.position.set(pierX, 1.28, gBoxZ - gBoxD * 0.34);
         roomG.add(pierPost);
-        const pierCap = new THREE.Mesh(roundedBox(0.38, 0.14, 0.38, 0.035, 2), darkTimberMat);
+        const pierCap = new THREE.Mesh(roundedBox(0.38, 0.14, 0.38, 0.035, 1), darkTimberMat);
         pierCap.position.set(pierX, 2.58, gBoxZ - gBoxD * 0.34);
         roomG.add(pierCap);
 
@@ -1637,24 +1672,24 @@ export function buildStorybookManor(
         }
 
         // Curved front gable timber eave plate + chunky carved corner corbel block matching reference!
-        const wallPlate = new THREE.Mesh(roundedBox(0.32, 0.22, depth + 0.42, 0.03, 2), timberMat);
+        const wallPlate = new THREE.Mesh(roundedBox(0.32, 0.22, depth + 0.42, 0.03, 1), timberMat);
         wallPlate.position.set(cx + width / 2 + 0.04, cy + height - 0.02, cz);
         roomG.add(wallPlate);
-        const frontCorbel = new THREE.Mesh(roundedBox(0.36, 0.4, 0.36, 0.06, 2), matStd('#b89b79', { roughness: 0.78 }));
+        const frontCorbel = new THREE.Mesh(roundedBox(0.36, 0.4, 0.36, 0.06, 1), matStd('#b89b79', { roughness: 0.78 }));
         frontCorbel.position.set(cx + width / 2 + 0.12, cy + height - 0.18, cz + depth / 2 - 0.08);
         roomG.add(frontCorbel);
 
         // Exposed carved wooden cutaway ceiling rafters peeking under front edge of parlor ceiling
         for (let ri = 0; ri < 4; ri++) {
           const rx = cx - width * 0.34 + ri * (width * 0.22);
-          const rafter = new THREE.Mesh(roundedBox(0.18, 0.18, 0.56, 0.03, 2), darkTimberMat);
+          const rafter = new THREE.Mesh(roundedBox(0.18, 0.18, 0.56, 0.03, 1), darkTimberMat);
           rafter.position.set(rx, cy + height - 0.14, cz + depth / 2 - 0.35);
           rafter.rotation.x = 0.08;
           roomG.add(rafter);
         }
 
         // Cute front-left miniature flowerbox resting on the Cozy Parlor floor slab edge beside the daybed!
-        const fBox = new THREE.Mesh(roundedBox(0.95, 0.24, 0.32, 0.03, 2), matStd('#a66e4e', { roughness: 0.86 }));
+        const fBox = new THREE.Mesh(roundedBox(0.95, 0.24, 0.32, 0.03, 1), matStd('#a66e4e', { roughness: 0.86 }));
         fBox.position.set(cx - width / 2 + 0.58, cy + 0.12, cz + depth / 2 - 0.08);
         roomG.add(fBox);
         for (let i = 0; i < 6; i++) {
@@ -1669,12 +1704,12 @@ export function buildStorybookManor(
         const lx = cx - 1.05;
         const ly = cy + 1.9;
         const lz = cz - depth / 2 + 0.26;
-        const lArm = new THREE.Mesh(roundedBox(0.08, 0.08, 0.28, 0.02, 2), brassMat);
+        const lArm = new THREE.Mesh(roundedBox(0.08, 0.08, 0.28, 0.02, 1), brassMat);
         lArm.position.set(lx, ly + 0.2, lz - 0.06);
         roomG.add(lArm);
         const lGlass = new THREE.Mesh(
-          roundedBox(0.18, 0.26, 0.18, 0.03, 2),
-          matStd('#ffe8a3', { emissive: '#ffbd45', emissiveIntensity: 1.9, roughness: 0.14 }),
+          roundedBox(0.18, 0.26, 0.18, 0.03, 1),
+          matStd('#ffe8a3', { emissive: '#ffbd45', emissiveIntensity: 1.6, roughness: 0.14 }),
         );
         lGlass.position.set(lx, ly, lz + 0.02);
         roomG.add(lGlass);
@@ -1683,27 +1718,34 @@ export function buildStorybookManor(
         roomG.add(lRoof);
 
         // Soft warm corner bounce light beside the pleated lamp & daybed so plaster walls glow golden!
-        const cozyLampLight = new THREE.PointLight('#ffc866', room.lampIntensity * 1.95, 5.8, 1.5);
-        cozyLampLight.position.set(cx - 0.45, cy + 1.32, cz - 1.1);
-        roomG.add(cozyLampLight);
+        const cozyLampLight = acquireGlowLight(
+          '#ffc866',
+          room.lampIntensity * 1.95,
+          5.8,
+          1.5,
+        );
+        if (cozyLampLight) {
+          cozyLampLight.position.set(cx - 0.45, cy + 1.32, cz - 1.1);
+          roomG.add(cozyLampLight);
+        }
 
         // Framed built-in dark-timber back-right alcove housing bookshelves, jars & cushioned window seat!
         const nicheZ = cz - depth / 2 + 0.3;
         const alcoveCenterX = cx + 1.02;
         for (const sx of [-1.18, 1.18]) {
-          const stile = new THREE.Mesh(roundedBox(0.14, 2.38, 0.38, 0.02, 2), darkTimberMat);
+          const stile = new THREE.Mesh(roundedBox(0.14, 2.38, 0.38, 0.02, 1), darkTimberMat);
           stile.position.set(alcoveCenterX + sx, cy + 1.19, nicheZ + 0.04);
           roomG.add(stile);
         }
         const alcoveBack = new THREE.Mesh(roundedBox(2.26, 2.38, 0.06, 0.01, 1), matStd('#9b734e', { roughness: 0.86 }));
         alcoveBack.position.set(alcoveCenterX, cy + 1.19, nicheZ - 0.12);
         roomG.add(alcoveBack);
-        const alcoveHeader = new THREE.Mesh(roundedBox(2.5, 0.14, 0.42, 0.025, 2), darkTimberMat);
+        const alcoveHeader = new THREE.Mesh(roundedBox(2.5, 0.14, 0.42, 0.025, 1), darkTimberMat);
         alcoveHeader.position.set(alcoveCenterX, cy + 2.38, nicheZ + 0.04);
         roomG.add(alcoveHeader);
 
         for (const sy of [cy + 1.15, cy + 1.72]) {
-          const shelf = new THREE.Mesh(roundedBox(2.24, 0.085, 0.36, 0.015, 2), trimMat);
+          const shelf = new THREE.Mesh(roundedBox(2.24, 0.085, 0.36, 0.015, 1), trimMat);
           shelf.position.set(alcoveCenterX, sy, nicheZ + 0.02);
           roomG.add(shelf);
           const bCols = ['#b96f66', '#839c6d', '#d9b15e', '#7b92a6', '#e2d4bc', '#c78c5d'];
@@ -1739,13 +1781,13 @@ export function buildStorybookManor(
         }
 
         // Built-in low wooden storage bench / window seat with paneled apron & mustard cushion + bolster
-        const bench = new THREE.Mesh(roundedBox(2.26, 0.48, 0.82, 0.03, 2), timberMat);
+        const bench = new THREE.Mesh(roundedBox(2.26, 0.48, 0.82, 0.03, 1), timberMat);
         bench.position.set(alcoveCenterX, cy + 0.24, cz - depth / 2 + 0.54);
         roomG.add(bench);
         const benchPanel = new THREE.Mesh(roundedBox(1.94, 0.26, 0.05, 0.012, 1), darkTimberMat);
         benchPanel.position.set(alcoveCenterX, cy + 0.23, cz - depth / 2 + 0.94);
         roomG.add(benchPanel);
-        const cushion = new THREE.Mesh(roundedBox(2.14, 0.14, 0.72, 0.045, 2), matStd('#e4be63', { roughness: 0.88 }));
+        const cushion = new THREE.Mesh(roundedBox(2.14, 0.14, 0.72, 0.045, 1), matStd('#e4be63', { roughness: 0.88 }));
         cushion.position.set(alcoveCenterX, cy + 0.54, cz - depth / 2 + 0.54);
         roomG.add(cushion);
         const bolster = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.56, 16), matStd('#d49a68', { roughness: 0.86 }));
@@ -1792,16 +1834,16 @@ export function buildStorybookManor(
 
       // Exposed Atelier king-post truss, diagonal braces, peg caps & turned balcony rail
       if (room.id === 'atelier') {
-        const beam = new THREE.Mesh(roundedBox(width + 0.42, 0.24, 0.26, 0.03, 2), darkTimberMat);
+        const beam = new THREE.Mesh(roundedBox(width + 0.42, 0.24, 0.26, 0.03, 1), darkTimberMat);
         beam.position.set(cx, cy + height - 0.1, cz + depth / 2 - 0.08);
         roomG.add(beam);
         // Taller king post rising cleanly into the curved bell-cast ridge beam (y = 12.10)
-        const kingPost = new THREE.Mesh(roundedBox(0.3, 3.15, 0.26, 0.03, 2), darkTimberMat);
+        const kingPost = new THREE.Mesh(roundedBox(0.3, 3.15, 0.26, 0.03, 1), darkTimberMat);
         kingPost.position.set(cx, cy + height + 1.48, cz + depth / 2 - 0.1);
         roomG.add(kingPost);
         // Diagonal knee braces meeting the curved roof rafters
         for (const side of [-1, 1]) {
-          const brace = new THREE.Mesh(roundedBox(2.05, 0.18, 0.2, 0.025, 2), darkTimberMat);
+          const brace = new THREE.Mesh(roundedBox(2.05, 0.18, 0.2, 0.025, 1), darkTimberMat);
           brace.position.set(cx + side * 0.88, cy + height + 0.72, cz + depth / 2 - 0.1);
           brace.rotation.z = side * 0.72;
           roomG.add(brace);
@@ -1814,7 +1856,7 @@ export function buildStorybookManor(
           roomG.add(peg);
         }
         // Balcony guardrail with turned balusters overlooking the stairwell
-        const rail = new THREE.Mesh(roundedBox(1.88, 0.12, 0.15, 0.03, 2), trimMat);
+        const rail = new THREE.Mesh(roundedBox(1.88, 0.12, 0.15, 0.03, 1), trimMat);
         rail.position.set(cx + width / 2 - 0.98, cy + 0.94, cz + depth / 2);
         roomG.add(rail);
         for (let i = 0; i < 6; i++) {
@@ -1825,7 +1867,7 @@ export function buildStorybookManor(
         // Built-in upper Atelier timber cornice shelf packed with miniature books & jars
         const shelfZ = cz - depth / 2 + 0.24;
         for (const sy of [cy + 2.38, cy + 2.86]) {
-          const sPlank = new THREE.Mesh(roundedBox(width * 0.86, 0.06, 0.24, 0.015, 2), trimMat);
+          const sPlank = new THREE.Mesh(roundedBox(width * 0.86, 0.06, 0.24, 0.015, 1), trimMat);
           sPlank.position.set(cx, sy, shelfZ);
           roomG.add(sPlank);
           const bookCols = ['#b86d66', '#7b946c', '#c9a25e', '#6f859b', '#9c7e96', '#dfd2b8'];
@@ -1843,7 +1885,7 @@ export function buildStorybookManor(
         }
         // Warm glowing brass wall sconces inside Atelier cutaway
         for (const sx of [-width * 0.3, width * 0.3]) {
-          const sconcePlate = new THREE.Mesh(roundedBox(0.14, 0.22, 0.06, 0.02, 2), brassMat);
+          const sconcePlate = new THREE.Mesh(roundedBox(0.14, 0.22, 0.06, 0.02, 1), brassMat);
           sconcePlate.position.set(cx + sx, cy + 1.85, cz - depth / 2 + 0.15);
           roomG.add(sconcePlate);
           const sconceBulb = new THREE.Mesh(
@@ -1860,7 +1902,7 @@ export function buildStorybookManor(
         const qSide = room.id === 'library' ? -1 : 1;
         for (let q = 0; q < 6; q++) {
           const qW = q % 2 === 0 ? 0.26 : 0.18;
-          const qBlock = new THREE.Mesh(roundedBox(qW, 0.34, 0.34, 0.03, 2), stoneMat);
+          const qBlock = new THREE.Mesh(roundedBox(qW, 0.34, 0.34, 0.03, 1), stoneMat);
           qBlock.position.set(
             cx + qSide * (width / 2 + 0.11),
             cy + 0.26 + q * 0.45,
@@ -1869,23 +1911,30 @@ export function buildStorybookManor(
           roomG.add(qBlock);
         }
         // Tiny warm interior sconce in Library & Parlor for layered storybook depth
-        const sPlate = new THREE.Mesh(roundedBox(0.13, 0.2, 0.05, 0.02, 2), brassMat);
+        const sPlate = new THREE.Mesh(roundedBox(0.13, 0.2, 0.05, 0.02, 1), brassMat);
         sPlate.position.set(cx + (room.id === 'library' ? 1.15 : -0.85), cy + 1.9, cz - depth / 2 + 0.15);
         roomG.add(sPlate);
         const sBulb = new THREE.Mesh(
           new THREE.SphereGeometry(0.078, 12, 10),
-          matStd('#ffe5a0', { emissive: '#ffba48', emissiveIntensity: 1.55, roughness: 0.15 }),
+          matStd('#ffe5a0', { emissive: '#ffbd45', emissiveIntensity: 1.6, roughness: 0.15 }),
         );
         sBulb.position.set(cx + (room.id === 'library' ? 1.15 : -0.85), cy + 1.95, cz - depth / 2 + 0.23);
         roomG.add(sBulb);
       }
     }
 
-    // Room warm interior glow PointLight
-    const ptLight = new THREE.PointLight('#ffd48a', room.lampIntensity * 2.15, 7.8, 1.6);
-    ptLight.position.set(cx, cy + height * 0.68, cz + 0.35);
-    roomG.add(ptLight);
-    roomGlowLights.set(room.id, ptLight);
+    // Room warm interior glow PointLight — pulled from the fixed pool (F-08)
+    const ptLight = acquireGlowLight(
+      '#ffd48a',
+      room.lampIntensity * 2.15,
+      7.8,
+      1.6,
+    );
+    if (ptLight) {
+      ptLight.position.set(cx, cy + height * 0.68, cz + 0.35);
+      roomG.add(ptLight);
+      roomGlowLights.set(room.id, ptLight);
+    }
 
     // Invisible click target covering the room floor
     const hitGeo = new THREE.BoxGeometry(
@@ -1926,13 +1975,13 @@ export function buildStorybookManor(
     const sy = 0.18 + i * 0.44;
     const sz = 3.55 - t * 3.35;
     const tread = new THREE.Mesh(
-      roundedBox(1.66, 0.22, 0.52, 0.035, 2),
+      roundedBox(1.66, 0.22, 0.52, 0.035, 1),
       matStd(i % 2 === 0 ? '#ac7c52' : '#9d6e47', { roughness: 0.78 }),
     );
     tread.position.set(stairCX, sy, sz);
     stairsGroup.add(tread);
     const nose = new THREE.Mesh(
-      roundedBox(1.7, 0.07, 0.1, 0.025, 2),
+      roundedBox(1.7, 0.07, 0.1, 0.025, 1),
       matStd('#8b5f3c', { roughness: 0.75 }),
     );
     nose.position.set(stairCX, sy + 0.08, sz + 0.22);
@@ -1947,7 +1996,7 @@ export function buildStorybookManor(
       new THREE.Vector3(stairCX + side, 6.02, 0.16),
     ]);
     stairsGroup.add(
-      new THREE.Mesh(new THREE.TubeGeometry(railCurve, 28, 0.082, 14, false), darkTimberMat),
+      new THREE.Mesh(new THREE.TubeGeometry(railCurve, 18, 0.082, 8, false), darkTimberMat),
     );
     for (let b = 0; b < 10; b++) {
       const u = 0.08 + (b / 9) * 0.84;
@@ -1957,15 +2006,15 @@ export function buildStorybookManor(
       stairsGroup.add(bal);
     }
 
-    const post = new THREE.Mesh(roundedBox(0.28, 1.24, 0.28, 0.03, 2), stoneMat);
+    const post = new THREE.Mesh(roundedBox(0.28, 1.24, 0.28, 0.03, 1), stoneMat);
     post.position.set(stairCX + side, 0.62, 3.82);
     stairsGroup.add(post);
-    const postCap = new THREE.Mesh(roundedBox(0.36, 0.11, 0.36, 0.025, 2), stoneMat);
+    const postCap = new THREE.Mesh(roundedBox(0.36, 0.11, 0.36, 0.025, 1), stoneMat);
     postCap.position.set(stairCX + side, 1.26, 3.82);
     stairsGroup.add(postCap);
     const lanternGlass = new THREE.Mesh(
-      roundedBox(0.22, 0.28, 0.22, 0.025, 2),
-      matStd('#ffe28c', { emissive: '#ffbe4a', emissiveIntensity: 1.55, roughness: 0.18 }),
+      roundedBox(0.22, 0.28, 0.22, 0.025, 1),
+      matStd('#ffe28c', { emissive: '#ffbd45', emissiveIntensity: 1.6, roughness: 0.18 }),
     );
     lanternGlass.position.set(stairCX + side, 1.45, 3.82);
     stairsGroup.add(lanternGlass);
@@ -1984,12 +2033,12 @@ export function buildStorybookManor(
   // Full 2.8m VFS Vault front facade sitting cleanly beneath Cozy Parlor slab (y = 0.0 .. 2.80)!
   const doorGroup = new THREE.Group();
   doorGroup.position.set(2.15, 0.0, 2.15);
-  const archWall = new THREE.Mesh(roundedBox(2.96, 2.8, 0.48, 0.04, 2), extWallMat);
+  const archWall = new THREE.Mesh(roundedBox(2.96, 2.8, 0.48, 0.04, 1), extWallMat);
   archWall.position.y = 1.4;
   doorGroup.add(archWall);
 
   // Carved wooden lintel trim meeting the underside of the Cozy Parlor floor slab at y = 2.80
-  const doorCornice = new THREE.Mesh(roundedBox(3.04, 0.14, 0.54, 0.025, 2), timberMat);
+  const doorCornice = new THREE.Mesh(roundedBox(3.04, 0.14, 0.54, 0.025, 1), timberMat);
   doorCornice.position.set(0, 2.74, 0.02);
   doorGroup.add(doorCornice);
 
@@ -1997,7 +2046,7 @@ export function buildStorybookManor(
   voussoir.position.set(-0.34, 1.24, 0.25);
   doorGroup.add(voussoir);
 
-  const doorPanel = new THREE.Mesh(roundedBox(1.12, 1.72, 0.13, 0.03, 2), matStd('#9a6942', { roughness: 0.78 }));
+  const doorPanel = new THREE.Mesh(roundedBox(1.12, 1.72, 0.13, 0.03, 1), matStd('#9a6942', { roughness: 0.78 }));
   doorPanel.position.set(-0.34, 0.86, 0.2);
   doorGroup.add(doorPanel);
 
@@ -2022,7 +2071,7 @@ export function buildStorybookManor(
 
   const doorWin = new THREE.Mesh(
     new THREE.CircleGeometry(0.19, 20),
-    matStd('#ffe39c', { emissive: '#ffbc47', emissiveIntensity: 1.55 }),
+    matStd('#ffe39c', { emissive: '#ffbd45', emissiveIntensity: 1.6 }),
   );
   doorWin.position.set(-0.34, 1.42, 0.28);
   doorGroup.add(doorWin);
@@ -2032,8 +2081,8 @@ export function buildStorybookManor(
 
   // Small brass wall lantern sconce beside the stately VFS Vault entry door
   const dLantern = new THREE.Mesh(
-    roundedBox(0.16, 0.24, 0.16, 0.02, 2),
-    matStd('#ffe699', { emissive: '#ffbd45', emissiveIntensity: 1.85 }),
+    roundedBox(0.16, 0.24, 0.16, 0.02, 1),
+    matStd('#ffe699', { emissive: '#ffbd45', emissiveIntensity: 1.6 }),
   );
   dLantern.position.set(-1.14, 1.38, 0.34);
   doorGroup.add(dLantern);
@@ -2042,7 +2091,7 @@ export function buildStorybookManor(
   doorGroup.add(dLanternCap);
 
   // Curved doorstep slab
-  const doorstep = new THREE.Mesh(roundedBox(1.36, 0.16, 0.56, 0.04, 2), stoneMat);
+  const doorstep = new THREE.Mesh(roundedBox(1.36, 0.16, 0.56, 0.04, 1), stoneMat);
   doorstep.position.set(-0.34, 0.04, 0.44);
   doorGroup.add(doorstep);
 
@@ -2111,7 +2160,7 @@ export function buildStorybookManor(
   }
 
   // Exposed 1.0m stone cellar/basement foundation wall + glowing window under 4.6m Library Hall (y = 0.0 .. 1.0)
-  const cellarBase = new THREE.Mesh(roundedBox(5.25, 1.0, 0.44, 0.03, 2), stoneMat);
+  const cellarBase = new THREE.Mesh(roundedBox(5.25, 1.0, 0.44, 0.03, 1), stoneMat);
   cellarBase.position.set(-3.85, 0.5, 2.02);
   stairsGroup.add(cellarBase);
   const cellarWin = buildArchedWindow(
@@ -2133,7 +2182,7 @@ export function buildStorybookManor(
   const stackCols = ['#b56c69', '#819b6b', '#d1a85e'];
   stackCols.forEach((col, i) => {
     const bk = new THREE.Mesh(
-      roundedBox(0.36 - i * 0.04, 0.075, 0.26 - i * 0.02, 0.015, 2),
+      roundedBox(0.36 - i * 0.04, 0.075, 0.26 - i * 0.02, 0.015, 1),
       matStd(col, { roughness: 0.78 }),
     );
     bk.position.set(-1.16, 1.35 + i * 0.075, 2.92);
@@ -2174,7 +2223,7 @@ export function buildStorybookManor(
     new THREE.Vector3(5.65, 0.78, 0.15),
   ]);
   const copperPipe = new THREE.Mesh(
-    new THREE.TubeGeometry(pipeCurve, 20, 0.048, 10, false),
+    new THREE.TubeGeometry(pipeCurve, 14, 0.048, 8, false),
     new THREE.MeshPhysicalMaterial({ color: '#a86b4f', roughness: 0.36, metalness: 0.78 }),
   );
   stairsGroup.add(copperPipe);
@@ -2242,7 +2291,7 @@ export function buildStorybookManor(
   }
 
   // Timber ridge beam seated directly beneath the ridge caps and meeting the king-post truss
-  const ridge = new THREE.Mesh(roundedBox(0.36, 0.36, mainLenZ + 0.25, 0.04, 2), timberMat);
+  const ridge = new THREE.Mesh(roundedBox(0.36, 0.36, mainLenZ + 0.25, 0.04, 1), timberMat);
   ridge.position.set(ridgeX, ridgeY - 0.14, ridgeZ);
   roofGroup.add(ridge);
 
@@ -2251,7 +2300,7 @@ export function buildStorybookManor(
   for (let r = 0; r < 8; r++) {
     const rz = ridgeZ - mainLenZ / 2 + 0.45 + r * 0.72;
     for (const s of [-1, 1]) {
-      const tail = new THREE.Mesh(roundedBox(0.68, 0.15, 0.13, 0.025, 2), darkTimberMat);
+      const tail = new THREE.Mesh(roundedBox(0.68, 0.15, 0.13, 0.025, 1), darkTimberMat);
       tail.position.set(ridgeX + s * rightEavePt.x, ridgeY + rightEavePt.y - 0.2, rz);
       tail.rotation.z = -s * rightEavePt.angle;
       roofGroup.add(tail);
@@ -2261,7 +2310,7 @@ export function buildStorybookManor(
   // Dormer window poking out of right pink bell-cast roof slope
   const dormer = new THREE.Group();
   dormer.position.set(ridgeX + 2.35, ridgeY - 1.32, 0.72);
-  const dBody = new THREE.Mesh(roundedBox(1.28, 1.32, 1.38, 0.035, 2), extWallMat);
+  const dBody = new THREE.Mesh(roundedBox(1.28, 1.32, 1.38, 0.035, 1), extWallMat);
   dormer.add(dBody);
   const dRoofL = buildBellCastRoofSlope({
     spanX: 0.92,
@@ -2311,7 +2360,7 @@ export function buildStorybookManor(
   // Back-left scalloped rose gable dormer peeking behind Atelier left slope WITH sage drip-edge starter course (Image 2!)
   const rearDormer = new THREE.Group();
   rearDormer.position.set(ridgeX - 2.65, ridgeY - 1.55, -1.65);
-  const rdBody = new THREE.Mesh(roundedBox(1.55, 1.48, 1.68, 0.035, 2), extWallMat);
+  const rdBody = new THREE.Mesh(roundedBox(1.55, 1.48, 1.68, 0.035, 1), extWallMat);
   rearDormer.add(rdBody);
   // Subtle rounded sage-green plaster eaves trim
   const rdRoofL = buildBellCastRoofSlope({
@@ -2378,7 +2427,7 @@ export function buildStorybookManor(
   );
   chimney.add(cCore);
 
-  const brickGeo = roundedBox(0.3, 0.145, 0.12, 0.022, 2);
+  const brickGeo = roundedBox(0.3, 0.145, 0.12, 0.022, 1);
   const brickMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
   const brickPalette = ['#b88369', '#a9745d', '#c39178', '#9c6a54'];
   const brickRows = 13;
@@ -2423,7 +2472,7 @@ export function buildStorybookManor(
   brickInst.receiveShadow = true;
   chimney.add(brickInst);
 
-  const cCap = new THREE.Mesh(roundedBox(1.28, 0.24, 1.28, 0.04, 2), matStd('#9f715a', { roughness: 0.88 }));
+  const cCap = new THREE.Mesh(roundedBox(1.28, 0.24, 1.28, 0.04, 1), matStd('#9f715a', { roughness: 0.88 }));
   cCap.position.y = 1.26;
   chimney.add(cCap);
   for (const px of [-0.26, 0.26]) {
@@ -2447,9 +2496,13 @@ export function buildStorybookManor(
   });
   for (let i = 0; i < 8; i++) {
     const sm = new THREE.Mesh(
-      new THREE.SphereGeometry(0.28 + i * 0.05, 14, 12),
+      new THREE.SphereGeometry(0.28 + i * 0.05, 10, 8),
       smokeMatBase.clone(),
     );
+    // F-08: transparent smoke never casts shadows and must not write depth
+    // (avoids transparency sorting/overdraw artifacts).
+    sm.castShadow = false;
+    (sm.material as THREE.MeshStandardMaterial).depthWrite = false;
     const basePos = new THREE.Vector3(ridgeX + 2.45, ridgeY + 1.85, ridgeZ - 1.55);
     sm.position.copy(basePos);
     roofGroup.add(sm);
@@ -2503,7 +2556,7 @@ export function buildStorybookManor(
   parlorRightRoof.position.set(3.32, 6.78, -0.3);
   floor1Group.add(parlorRightRoof);
 
-  const parlorRidgeBeam = new THREE.Mesh(roundedBox(0.32, 0.3, 5.2, 0.04, 2), timberMat);
+  const parlorRidgeBeam = new THREE.Mesh(roundedBox(0.32, 0.3, 5.2, 0.04, 1), timberMat);
   parlorRidgeBeam.position.set(3.32, 6.7, -0.3);
   floor1Group.add(parlorRidgeBeam);
 
@@ -2533,7 +2586,7 @@ export function buildStorybookManor(
     new THREE.Vector3(0.76, 0.44, 0.78),
     new THREE.Vector3(0.76, -0.24, 1.36),
   ]);
-  crossGable.add(new THREE.Mesh(new THREE.TubeGeometry(bargePts, 28, 0.105, 12, false), timberMat));
+  crossGable.add(new THREE.Mesh(new THREE.TubeGeometry(bargePts, 18, 0.105, 8, false), timberMat));
 
   // Dusty-rose curved cross-gable roof wings (front & back cheek slopes with overlapping rectangular tiles)
   const cgSlopeFront = buildBellCastRoofSlope({
@@ -2605,6 +2658,13 @@ export function buildStorybookManor(
   );
 
   markShadows(roofGroup, true, true);
+  // F-08: shingle instances sit on the solid curved decks they overlay —
+  // casting shadows from them costs a shadow pass per roof for no visual
+  // gain. Decks, chimney and other solid roof pieces keep casting.
+  roofGroup.traverse((o) => {
+    const inst = o as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) inst.castShadow = false;
+  });
 
   // Floor 3 Sky Observatory conical shingled dome when enabled
   if (state.enableFloor3) {
@@ -2690,6 +2750,35 @@ export function buildStorybookManor(
   activeRoomRing.visible = false;
   root.add(activeRoomRing);
 
+  // =========================================================================
+  // 7. STATIC BATCHING (F-08): collapse same-material meshes per floor /
+  // roof / garden and per furniture item so the default scene fits the
+  // §5.1 draw-call budget. Animated handles (smoke, rings), instanced
+  // scatter, invisible raycast targets, and item raycast userData survive.
+  // =========================================================================
+  const dynamicMeshes = new Set<THREE.Object3D>([
+    selectionRing,
+    activeRoomRing,
+    ...smokePuffs.map((p) => p.mesh),
+  ]);
+  const skipStructural = (mesh: THREE.Mesh) =>
+    dynamicMeshes.has(mesh) ||
+    mesh.userData?.roomId !== undefined ||
+    mesh.userData?.itemId !== undefined;
+  for (const grp of [floor1Group, floor2Group, floor3Group, roofGroup, gardenGroup]) {
+    mergeStaticByMaterial(grp, { skip: skipStructural });
+  }
+  for (const itemGroup of itemGroups.values()) {
+    mergeStaticByMaterial(itemGroup, {
+      stamp: {
+        kind: 'item',
+        itemId: itemGroup.userData.itemId,
+        roomId: itemGroup.userData.roomId,
+        itemType: itemGroup.userData.itemType,
+      },
+    });
+  }
+
   return {
     root,
     floor1Group,
@@ -2750,7 +2839,26 @@ export function buildStorybookManor(
             }
           }
         }
+        // Materials parked on userData (created by furniture builders but
+        // unused by this item's type) never appear on a mesh — dispose them
+        // here or they leak on every rebuild (F-07).
+        const parked = obj.userData?.materials as THREE.Material[] | undefined;
+        if (Array.isArray(parked)) {
+          for (const m of parked) {
+            if (!disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        }
+        // Instance buffers are not geometry: InstancedMesh.dispose() releases
+        // instanceMatrix/instanceColor without touching shared geometry (F-07).
+        const inst = obj as THREE.InstancedMesh;
+        if (inst.isInstancedMesh) inst.dispose();
       });
+      // The smoke base template is cloned per puff and never added to the
+      // scene, so the traverse above can never reach it (F-07).
+      smokeMatBase.dispose();
     },
   };
 }

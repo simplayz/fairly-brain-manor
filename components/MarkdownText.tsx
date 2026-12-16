@@ -2,34 +2,54 @@
 
 import React from 'react';
 
-function renderInline(text: string, isDark: boolean): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong
-          key={idx}
-          className={`font-semibold ${isDark ? 'text-[#f8f2e8]' : 'text-[#2a221b]'}`}
-        >
-          {part.slice(2, -2)}
-        </strong>
-      );
+import { parseMarkdown, type InlineSpan } from '../lib/markdown';
+
+function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
+  return spans.map((span, idx) => {
+    switch (span.kind) {
+      case 'strong':
+        return (
+          <strong
+            key={idx}
+            className={`font-semibold ${isDark ? 'text-[#f8f2e8]' : 'text-[#2a221b]'}`}
+          >
+            {span.text}
+          </strong>
+        );
+      case 'em':
+        return (
+          <em key={idx} className="italic">
+            {span.text}
+          </em>
+        );
+      case 'code':
+        return (
+          <code
+            key={idx}
+            className={`font-mono text-[12px] px-1 py-0.5 rounded ${
+              isDark
+                ? 'bg-[#3d4459] text-[#eadcf6]'
+                : 'bg-[#ebe2d3] text-[#4d3c2e]'
+            }`}
+          >
+            {span.text}
+          </code>
+        );
+      case 'link':
+        return (
+          <a
+            key={idx}
+            href={span.href}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="underline underline-offset-2 break-all"
+          >
+            {span.text}
+          </a>
+        );
+      default:
+        return <React.Fragment key={idx}>{span.text}</React.Fragment>;
     }
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <code
-          key={idx}
-          className={`font-mono text-[12px] px-1 py-0.5 rounded ${
-            isDark
-              ? 'bg-[#3d4459] text-[#eadcf6]'
-              : 'bg-[#ebe2d3] text-[#4d3c2e]'
-          }`}
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
 }
 
@@ -40,71 +60,60 @@ export function MarkdownText({
   content: string;
   isDark?: boolean;
 }) {
-  const lines = content.split('\n');
-  const blocks: React.ReactNode[] = [];
-  let listItems: string[] = [];
   const bodyColor = isDark ? 'text-[#e5dfda]' : 'text-[#3f342a]';
   const headingColor = isDark ? 'text-[#f7f1e7]' : 'text-[#2c231c]';
 
-  const flushList = (key: string) => {
-    if (listItems.length === 0) return;
-    blocks.push(
-      <ul
-        key={key}
-        className={`list-disc pl-5 space-y-1 text-[13px] leading-relaxed ${bodyColor}`}
-      >
-        {listItems.map((li, i) => (
-          <li key={i}>{renderInline(li, isDark)}</li>
-        ))}
-      </ul>,
+  const blocks = parseMarkdown(content).map((block, idx) => {
+    if (block.kind === 'heading') {
+      const cls = `font-semibold pt-1 ${headingColor} ${
+        block.level === 1
+          ? 'font-display text-[16px]'
+          : block.level === 2
+            ? 'font-display text-[15px]'
+            : 'text-[13px]'
+      }`;
+      const Tag = (`h${Math.min(block.level + 2, 6)}`) as keyof React.JSX.IntrinsicElements;
+      return (
+        <Tag key={idx} className={cls}>
+          {renderSpans(block.spans, isDark)}
+        </Tag>
+      );
+    }
+    if (block.kind === 'list') {
+      const listCls = `${
+        block.ordered ? 'list-decimal' : 'list-disc'
+      } pl-5 space-y-1 text-[13px] leading-relaxed ${bodyColor}`;
+      const items = block.items.map((item, i) => (
+        <li key={i}>{renderSpans(item, isDark)}</li>
+      ));
+      return block.ordered ? (
+        <ol key={idx} className={listCls}>
+          {items}
+        </ol>
+      ) : (
+        <ul key={idx} className={listCls}>
+          {items}
+        </ul>
+      );
+    }
+    if (block.kind === 'code') {
+      return (
+        <pre
+          key={idx}
+          className={`overflow-auto rounded-lg p-2.5 font-mono text-[12px] leading-relaxed ${
+            isDark ? 'bg-[#3d4459] text-[#eadcf6]' : 'bg-[#ebe2d3] text-[#4d3c2e]'
+          }`}
+        >
+          <code>{block.text}</code>
+        </pre>
+      );
+    }
+    return (
+      <p key={idx} className={`text-[13px] leading-relaxed ${bodyColor}`}>
+        {renderSpans(block.spans, isDark)}
+      </p>
     );
-    listItems = [];
-  };
-
-  lines.forEach((rawLine, idx) => {
-    const line = rawLine.trim();
-    if (!line) {
-      flushList(`list-${idx}`);
-      return;
-    }
-    if (line.startsWith('- ') || line.startsWith('* ') || /^\d+\.\s/.test(line)) {
-      listItems.push(line.replace(/^(-|\*|\d+\.)\s+/, ''));
-      return;
-    }
-    flushList(`list-before-${idx}`);
-    if (line.startsWith('### ')) {
-      blocks.push(
-        <h4 key={idx} className={`font-semibold text-[13px] pt-1 ${headingColor}`}>
-          {renderInline(line.slice(4), isDark)}
-        </h4>,
-      );
-    } else if (line.startsWith('## ')) {
-      blocks.push(
-        <h3
-          key={idx}
-          className={`font-display text-[15px] font-semibold pt-1 ${headingColor}`}
-        >
-          {renderInline(line.slice(3), isDark)}
-        </h3>,
-      );
-    } else if (line.startsWith('# ')) {
-      blocks.push(
-        <h3
-          key={idx}
-          className={`font-display text-[16px] font-semibold pt-1 ${headingColor}`}
-        >
-          {renderInline(line.slice(2), isDark)}
-        </h3>,
-      );
-    } else {
-      blocks.push(
-        <p key={idx} className={`text-[13px] leading-relaxed ${bodyColor}`}>
-          {renderInline(line, isDark)}
-        </p>,
-      );
-    }
   });
-  flushList('list-end');
 
   return <div className="space-y-1.5">{blocks}</div>;
 }

@@ -2,8 +2,8 @@
 title: "AGENTS.md — Multi-Provider AI Coding Assistant Guide"
 repository: "simplayz/fairly-brain-manor"
 spec: "AGENTS.md (vendor-neutral, single source of truth)"
-version: "0.1.0"
-last_verified_commit: "9744e14ba01ec2678506bfe16f80255af73b031b"
+version: "0.1.1"
+last_verified_commit: "dd93f6ade7eea5fcf6252c771890ff49a25481a1"
 updated_utc: "2026-12-15"
 ---
 
@@ -33,8 +33,8 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 Do not assume a capability is wired end-to-end just because it appears in the UI or types:
 1. **`/api/agent` is simulated:** `@langchain/langgraph` and `@langchain/google-genai` are **not** installed. `app/api/agent/route.ts` makes one monolithic `generateContent()` call (`model: 'gemini-4-hydrogen'`) and asks the model to role-play the graph, fabricating per-step `durationMs`.
 2. **Tools & VFS are metadata only:** `StateGraphNode.tools` and `VFS Vault` paths (`/library/`, `/parlor/`, `/vfs/`, `/atelier/`, `/basement/`) are not bound to executable tools yet.
-3. **HITL is stateless:** Pending HITL cards live only in client React state; they are not backed by a server checkpointer and are currently lost on reload.
-4. **APIs are unauthenticated:** `GET/PUT/POST /api/manor` and `POST /api/agent` have no auth, CSRF check, rate limiting, or `zod` validation.
+3. **HITL persistence is partial:** Pending HITL cards and intake flags now round-trip through SQLite (`chat_messages.hitl_json`, `is_intake` — Phase 1), but there is still no server checkpointer/thread resume; that arrives with the real LangGraph runtime (F-01).
+4. **APIs are guarded but have no user accounts:** Both routes now enforce `zod` validation, `Origin`/`Host` CSRF checks, payload byte caps, per-IP rate limiting on `/api/agent`, and optional bearer auth via `MANOR_API_TOKEN` (production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`) — Phase 1 / F-04. For multi-user deployments, still front with an authenticating reverse proxy.
 5. **Custom `.glb` bytes are RAM-only:** `fairy.customGlbName` persists to SQLite, while `customGlbBuffer` stays in `ManorApp` memory.
 6. **Whole-state saves:** `ManorApp` pushes the entire `ManorState` via a 650ms debounced `PUT /api/manor`, which replaces all rows across 7 tables in one transaction and keeps only the last 80 chat messages.
 
@@ -80,11 +80,14 @@ bun install                 # or: npm install
 # Development server
 bun run dev                 # or: npm run dev
 
-# Static typecheck (not yet a package.json script; run directly)
-npx tsc --noEmit            # or: bunx tsc --noEmit
+# Static typecheck
+npm run typecheck           # or: npx tsc --noEmit
 
 # Lint
 bun run lint                # or: npm run lint
+
+# Tests (vitest: schemas, HTTP guards, DB round-trip, API contracts)
+npm test                    # or: npx vitest run
 
 # Production build (also runs Next.js type validation)
 bun run build               # or: npm run build
@@ -109,7 +112,7 @@ Every agent must execute all applicable checks before finishing. If a check cann
 | `app/api/agent/*` / Prompts | Required | Required | Required | Verify `400` on invalid payload, schema compliance, HITL gating |
 | `lib/langgraph-export.ts` | Required | Required | Required | Verify emitted TS parses and emitted Python passes `python3 -m py_compile` (including edge cases: leading digits, collisions, newlines, `"""`) |
 | `lib/three/*` / `ManorViewport.tsx` | Required | Required | Required | Verify WebGL renders with zero errors, `dispose()` cleans new GPU objects, and `renderer.info.render` stays within Section 3.4 budgets |
-| Tests (once added) | Required | Required | Optional | Run relevant test suite (`vitest` / `playwright`) and report exact counts |
+| Tests | Required | Required | Optional | `npm test` — report exact pass/fail counts (Playwright lands with F-14) |
 
 ---
 
@@ -249,12 +252,12 @@ Use the matching playbook to ensure every required touchpoint is updated.
 
 ## 5. Known Repo Traps (Avoid Regressing or Repeating)
 
-Active issues at commit `9744e14` (full details in the review doc):
-- `app/api/manor/route.ts:30-43` — `sanitized` omits `themeId`, resetting it to `'rosewater'` on every save (`F-03`).
-- `components/ManorApp.tsx:124` — `setDbLoaded(true)` in `finally` arms auto-save even after a failed `GET /api/manor` (`F-02`).
-- `components/ManorApp.tsx:282` — `setSelectedItemId` is called inside a `setState` updater (`F-10`).
-- `components/ManorApp.tsx:295-308` — `handleToggleFloor3` removes `observatory` instead of toggling `hidden` (`F-10`).
-- `components/ManorApp.tsx:491-536` — `handleResolveHitl` omits `skipUserBubble: true` (`F-10`).
+Active issues at commit `9744e14` (full details in the review doc). Line numbers are historical — re-verify before editing. Items marked **FIXED** closed in Phase 1 (`dd93f6a`) and must not regress:
+- **FIXED (F-03)** `app/api/manor/route.ts:30-43` — `sanitized` omitted `themeId`, resetting it to `'rosewater'` on every save.
+- **FIXED (F-02)** `components/ManorApp.tsx:124` — `setDbLoaded(true)` in `finally` armed auto-save even after a failed `GET /api/manor`.
+- **FIXED (F-10)** `components/ManorApp.tsx:282` — `setSelectedItemId` was called inside a `setState` updater.
+- **FIXED (F-10)** `components/ManorApp.tsx:295-308` — `handleToggleFloor3` removed `observatory` instead of toggling `hidden`.
+- **FIXED (F-10)** `components/ManorApp.tsx:491-536` — `handleResolveHitl` omitted `skipUserBubble: true`.
 - `components/ManorApp.tsx:624` — root `select-none` blocks text selection inside drawers (`F-13`).
 - `app/api/agent/route.ts:353` — returns `suggestedTasks`/`suggestedNote` even when `needsHumanInput === true` (`F-06`).
 - `lib/langgraph-export.ts:96, 104` — TS fallback returns `'next'` while the branch map key is `'branch_1'` when unlabeled; Python `room_findings` lacks a merge reducer (`F-05`).
@@ -264,7 +267,7 @@ Active issues at commit `9744e14` (full details in the review doc):
 - `components/WorkflowDrawer.tsx:597-628` — `START`/`END` nodes can have their type overwritten via `<select>` (`F-11`).
 - `components/FairyChatBox.tsx:206` — `chatHistory.length <= 1` hides `STARTER_PROMPTS` once the intake message is appended (`F-13`).
 - `components/FairyChatBox.tsx:474-475` — `#ffffff` text on `#e6c27a` in `Twilight` fails WCAG AA contrast (`F-13`).
-- `lib/default-data.ts` & `components/FairyChatBox.tsx` — stale `"Garden Turret"` references remain after renaming `turret` to `"VFS Vault"` (`F-15`).
+- **FIXED (F-15)** `lib/default-data.ts` & `components/FairyChatBox.tsx` — stale `"Garden Turret"` references replaced with `"VFS Vault"` (the `lib/db/index.ts` migration still matches the old name on purpose; architectural "turret" geometry labels are not room copy).
 - `.eslintrc.json` & `eslint.config.mjs` — both legacy and flat ESLint configs exist; `eslint-config-next` (`16.0.8`) mismatches `next` (`^15.4.9`) (`F-16`).
 - `.gitignore` — `tsconfig.tsbuildinfo` is tracked and `data/` is not ignored (`F-16`).
 
@@ -346,7 +349,7 @@ If asked to pick up the next highest-value task without a specific brief, select
 
 | Phase | IDs | Priority | Focus |
 | :---: | --- | :---: | --- |
-| **1** | `F-02`, `F-03`, `F-04`, `F-10` | P0 / P1 | Stop offline DB wipe, persist `themeId`/`hitl`/`isIntake`, lock & validate APIs, preserve Floor 3 & fix GLB/ID/HITL bugs |
+| **1** | `F-02`, `F-03`, `F-04`, `F-10` | P0 / P1 | **COMPLETE (`dd93f6a`)** — offline DB wipe stopped, `themeId`/`hitl`/`isIntake` persisted, APIs locked & validated, Floor 3/GLB/ID/HITL bugs fixed (52 tests green) |
 | **2** | `F-01`, `F-05`, `F-06` | P0 / P1 | Real LangGraph.js `StateGraph` + checkpointer + SSE, fix TS/Python exporter & injection, versioned prompts + `GEMINI_MODEL` |
 | **3** | `F-07`, `F-08`, `F-09`, `F-11`, `F-12`, `F-13` | P1 / P2 | Incremental 3D updates & leak fixes, 3D budgets/LODs, SQLite WAL & granular routes, WorkflowDrawer/3D/UX/a11y fixes |
 | **4** | `F-14`, `F-15`, `F-16` | P2 / P3 | Unit/DB/prompt-eval/Playwright test pyramid, remaining docs/copy cleanup, `package.json`/ESLint/`.gitignore`/CI |
@@ -357,4 +360,5 @@ If asked to pick up the next highest-value task without a specific brief, select
 
 | Version | Date (UTC) | Summary |
 | --- | --- | --- |
+| `0.1.1` | `2026-12-15` | Post-Phase-1 refresh: `typecheck`/`test` scripts documented, test row activated in verification matrix, prototype caveats 3–4 updated (partial HITL persistence, guarded APIs), five Phase 1 traps marked FIXED (`dd93f6a`), backlog Phase 1 marked complete. |
 | `0.1.0` | `2026-12-15` | Initial vendor-neutral `AGENTS.md` covering repository orientation, prototype caveats, verification matrix, domain invariants, 3D/prompt budgets, 8 change playbooks, known traps, multi-provider handoff contract, task brief template, and backlog index. |

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeStaticByMaterial } from './batching';
+import { dampFactor } from './math-helpers';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FairyCustomization, FairyExpression } from '../types';
@@ -24,9 +26,17 @@ export interface FairyAvatarRig {
     showTrail: boolean,
     expression?: FairyExpression,
     isHovered?: boolean,
+    /** Frame delta (F-12): damping is `1 - exp(-k · dt)` so it no longer depends on frame rate. */
+    dt?: number,
   ) => void;
   dispose: () => void;
 }
+
+/**
+ * F-12: while a .glb export snapshots the rig, `update()` must not write
+ * live bob/tilt/flap transforms over the rest pose being serialized.
+ */
+let glbExportInProgress = false;
 
 /**
  * Builds a cute glowing 3D beveled-voxel '?' badge shown beside the fairy during HITL curiosity.
@@ -72,29 +82,58 @@ function addBeveledVoxelRun(
   } = {},
 ) {
   if (coords.length === 0) return;
+  // F-08: cull interior voxels — any cube whose six neighbours exist in
+  // this run is fully enclosed and never visible (the solid head alone was
+  // 116+ voxels ≈ 35k tris). Coordinates share an exact ±1 lattice, so the
+  // string keys match reliably; non-lattice runs simply don't cull.
+  const coordKeys = new Set(coords.map(([x, y, z]) => `${x}|${y}|${z}`));
+  const shell = coords.filter(
+    ([x, y, z]) =>
+      !coordKeys.has(`${x + 1}|${y}|${z}`) ||
+      !coordKeys.has(`${x - 1}|${y}|${z}`) ||
+      !coordKeys.has(`${x}|${y + 1}|${z}`) ||
+      !coordKeys.has(`${x}|${y - 1}|${z}`) ||
+      !coordKeys.has(`${x}|${y}|${z + 1}`) ||
+      !coordKeys.has(`${x}|${y}|${z - 1}`),
+  );
+  const list = shell.length > 0 ? shell : coords;
   const s = unit * (opts.sizeScale ?? 0.985);
-  const bevel = s * (opts.bevelScale ?? 0.22);
-  // RoundedBoxGeometry gives 300+ smooth beveled triangles per voxel block instead of 12!
-  const geo = new RoundedBoxGeometry(s, s, s, 2, bevel);
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: opts.jitterTint ? '#ffffff' : color,
-    roughness: opts.roughness ?? 0.56,
-    metalness: opts.metalness ?? 0.08,
-    clearcoat: opts.clearcoat ?? 0.12,
-    clearcoatRoughness: 0.35,
-    ...(opts.emissive
-      ? { emissive: new THREE.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 0.6 }
-      : {}),
-  });
+  // Plain unit cubes (12 tris) instead of ~150-300-tri beveled boxes: the
+  // shell-only voxel run plus this cut takes the fairy from 143k to well
+  // under the §5.1 hero-avatar budget while keeping the pixel-bot look (F-08).
+  const geo = new THREE.BoxGeometry(s, s, s);
+  // Matte runs use plain MeshStandardMaterial — clearcoat is a per-run
+  // opt-in (F-08): the old clearcoat:0.12 default forced the expensive
+  // physical shader onto every voxel run.
+  const mat: THREE.Material =
+    opts.clearcoat !== undefined && opts.clearcoat > 0
+      ? new THREE.MeshPhysicalMaterial({
+          color: opts.jitterTint ? '#ffffff' : color,
+          roughness: opts.roughness ?? 0.56,
+          metalness: opts.metalness ?? 0.08,
+          clearcoat: opts.clearcoat,
+          clearcoatRoughness: 0.35,
+          ...(opts.emissive
+            ? { emissive: new THREE.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 0.6 }
+            : {}),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: opts.jitterTint ? '#ffffff' : color,
+          roughness: opts.roughness ?? 0.56,
+          metalness: opts.metalness ?? 0.08,
+          ...(opts.emissive
+            ? { emissive: new THREE.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 0.6 }
+            : {}),
+        });
 
-  const inst = new THREE.InstancedMesh(geo, mat, coords.length);
+  const inst = new THREE.InstancedMesh(geo, mat, list.length);
   inst.castShadow = true;
   inst.receiveShadow = true;
   const dummy = new THREE.Object3D();
   const baseCol = new THREE.Color(color);
   const c = new THREE.Color();
 
-  coords.forEach(([x, y, z], idx) => {
+  list.forEach(([x, y, z], idx) => {
     dummy.position.set(x * unit, y * unit, z * unit);
     dummy.updateMatrix();
     inst.setMatrixAt(idx, dummy.matrix);
@@ -109,6 +148,53 @@ function addBeveledVoxelRun(
   if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
   inst.computeBoundingSphere();
   target.add(inst);
+}
+
+/** Texture slots a material may hold — released on rig teardown (F-07). */
+const MATERIAL_TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'alphaMap',
+  'bumpMap',
+  'displacementMap',
+  'specularMap',
+  'lightMap',
+  'envMap',
+] as const;
+
+/**
+ * Shared teardown for every fairy rig (F-07): geometry, materials,
+ * `InstancedMesh` instance buffers (a plain material/geometry dispose never
+ * releases those), and — for custom GLBs — every texture their materials
+ * reference, which `material.dispose()` alone leaves allocated on the GPU.
+ */
+function disposeRigResources(root: THREE.Object3D, disposeTextures = false): void {
+  const disposedTex = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    const inst = obj as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) inst.dispose();
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (disposeTextures) {
+          for (const slot of MATERIAL_TEXTURE_SLOTS) {
+            const tex = (m as unknown as Record<string, THREE.Texture | null>)[slot];
+            if (tex && tex.isTexture && !disposedTex.has(tex)) {
+              disposedTex.add(tex);
+              tex.dispose();
+            }
+          }
+        }
+        m.dispose();
+      }
+    }
+  });
 }
 
 /**
@@ -228,7 +314,7 @@ export function buildVoxelFairyRig(
   ];
   addBeveledVoxelRun(body, armCoords, unit, config.skinColor, { roughness: 0.68 });
   // Small glowing messenger satchel slung at left hip (bot archive pack)
-  const satchelGeo = new RoundedBoxGeometry(unit * 1.9, unit * 2.1, unit * 1.4, 2, unit * 0.3);
+  const satchelGeo = new RoundedBoxGeometry(unit * 1.9, unit * 2.1, unit * 1.4, 1, unit * 0.3);
   const satchel = new THREE.Mesh(
     satchelGeo,
     new THREE.MeshStandardMaterial({ color: '#8d5b3a', roughness: 0.62, metalness: 0.12 }),
@@ -237,7 +323,7 @@ export function buildVoxelFairyRig(
   satchel.rotation.z = 0.22;
   body.add(satchel);
   const clasp = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 0.7, unit * 0.7, unit * 0.4, 2, unit * 0.1),
+    new RoundedBoxGeometry(unit * 0.7, unit * 0.7, unit * 0.4, 1, unit * 0.1),
     new THREE.MeshStandardMaterial({
       color: config.accentColor,
       emissive: new THREE.Color('#ffda75'),
@@ -278,8 +364,10 @@ export function buildVoxelFairyRig(
 
   // Expressive articulated left & right eyes (blink + widen when curious!)
   const leftEyeGroup = new THREE.Group();
+  leftEyeGroup.name = 'fairy-eye-left';
   leftEyeGroup.position.set(-1.2 * unit, (11.0 - neckY) * unit, 2.0 * unit);
   const rightEyeGroup = new THREE.Group();
+  rightEyeGroup.name = 'fairy-eye-right';
   rightEyeGroup.position.set(1.2 * unit, (11.0 - neckY) * unit, 2.0 * unit);
   headGroup.add(leftEyeGroup, rightEyeGroup);
 
@@ -309,15 +397,20 @@ export function buildVoxelFairyRig(
 
   // Articulated pixel eyebrows (asymmetric curious raise!)
   const leftBrow = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 2, unit * 0.1),
+    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 1, unit * 0.1),
     new THREE.MeshStandardMaterial({ color: config.hairColor, roughness: 0.65 }),
   );
   leftBrow.position.set(-1.2 * unit, (12.2 - neckY) * unit, 2.08 * unit);
   const rightBrow = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 2, unit * 0.1),
+    new RoundedBoxGeometry(unit * 1.45, unit * 0.36, unit * 0.32, 1, unit * 0.1),
     new THREE.MeshStandardMaterial({ color: config.hairColor, roughness: 0.65 }),
   );
   rightBrow.position.set(1.2 * unit, (12.2 - neckY) * unit, 2.08 * unit);
+  // Rest pose bookkeeping for GLB export (F-12) — update() lerps these.
+  leftBrow.name = 'fairy-brow-left';
+  rightBrow.name = 'fairy-brow-right';
+  leftBrow.userData.restY = leftBrow.position.y;
+  rightBrow.userData.restY = rightBrow.position.y;
   headGroup.add(leftBrow, rightBrow);
 
   // Rosy pixel cheeks
@@ -328,7 +421,7 @@ export function buildVoxelFairyRig(
     emissiveIntensity: 0.15,
   });
   const leftCheek = new THREE.Mesh(
-    new RoundedBoxGeometry(unit * 0.78, unit * 0.52, unit * 0.32, 2, unit * 0.12),
+    new RoundedBoxGeometry(unit * 0.78, unit * 0.52, unit * 0.32, 1, unit * 0.12),
     cheekMat,
   );
   leftCheek.position.set(-2.1 * unit, (10.15 - neckY) * unit, 1.98 * unit);
@@ -444,7 +537,7 @@ export function buildVoxelFairyRig(
     );
     headGroup.add(ant);
     const tip = new THREE.Mesh(
-      new THREE.SphereGeometry(unit * 0.42, 14, 12),
+      new THREE.SphereGeometry(unit * 0.42, 10, 8),
       new THREE.MeshStandardMaterial({
         color: config.wingColor,
         emissive: new THREE.Color(config.wingColor),
@@ -490,7 +583,7 @@ export function buildVoxelFairyRig(
   const wCoordsL: Array<[number, number, number]> = wingPatterns[config.wingStyle].map(([x, y]) => [-x, y, 0]);
   const wCoordsR: Array<[number, number, number]> = wingPatterns[config.wingStyle].map(([x, y]) => [x, y, 0]);
 
-  const wingGeo = new RoundedBoxGeometry(unit * 0.94, unit * 0.94, unit * 0.34, 2, unit * 0.14);
+  const wingGeo = new RoundedBoxGeometry(unit * 0.94, unit * 0.94, unit * 0.34, 1, unit * 0.14);
   const wingMat = new THREE.MeshPhysicalMaterial({
     color: config.wingColor,
     roughness: 0.14,
@@ -592,7 +685,7 @@ export function buildVoxelFairyRig(
     );
   } else if (config.wandStyle === 'acorn') {
     wandTipMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(unit * 1.15, 18, 14),
+      new THREE.SphereGeometry(unit * 1.15, 12, 10),
       new THREE.MeshStandardMaterial({
         color: '#cf9246',
         emissive: new THREE.Color('#ffc45e'),
@@ -602,7 +695,7 @@ export function buildVoxelFairyRig(
     );
   } else if (config.wandStyle === 'quill') {
     wandTipMesh = new THREE.Mesh(
-      new RoundedBoxGeometry(unit * 0.95, unit * 2.6, unit * 0.4, 2, unit * 0.16),
+      new RoundedBoxGeometry(unit * 0.95, unit * 2.6, unit * 0.4, 1, unit * 0.16),
       new THREE.MeshStandardMaterial({
         color: '#f5ece0',
         emissive: new THREE.Color('#ffecc2'),
@@ -702,6 +795,47 @@ export function buildVoxelFairyRig(
 
   modelContainer.scale.setScalar((config.scale || 1) * 1.18);
 
+  // F-08: collapse same-material static fairy parts (satchel, gem, wand,
+  // skirt details…) into single draw calls. Everything the per-frame
+  // update() animates — head group (tilt, eyes, brows, crown) and the
+  // flapping wings — keeps its own meshes.
+  const animatedFairyNodes = new Set<THREE.Object3D>([
+    headGroup,
+    leftWing,
+    rightWing,
+  ]);
+  mergeStaticByMaterial(modelContainer, {
+    skip: (mesh) => {
+      let n: THREE.Object3D | null = mesh;
+      while (n && n !== modelContainer) {
+        if (animatedFairyNodes.has(n)) return true;
+        n = n.parent;
+      }
+      return false;
+    },
+  });
+  // Head tilts as a unit — merge its static interior, but the eyes (blink
+  // scale), brows (position) and crown (orbit) stay independent.
+  const headAnimated = new Set<THREE.Object3D>([
+    leftEyeGroup,
+    rightEyeGroup,
+    leftBrow,
+    rightBrow,
+    crownRing,
+  ]);
+  mergeStaticByMaterial(headGroup, {
+    skip: (mesh) => {
+      let n: THREE.Object3D | null = mesh;
+      while (n && n !== headGroup) {
+        if (headAnimated.has(n)) return true;
+        n = n.parent;
+      }
+      return false;
+    },
+  });
+  mergeStaticByMaterial(leftEyeGroup, {});
+  mergeStaticByMaterial(rightEyeGroup, {});
+
   return {
     root,
     modelContainer,
@@ -722,10 +856,19 @@ export function buildVoxelFairyRig(
       showTrail: boolean,
       expression: FairyExpression = 'normal',
       isHovered = false,
+      dt = 1 / 60,
     ) => {
+      // F-12: a .glb export is snapshotting the rest pose — don't write
+      // live animation over it.
+      if (glbExportInProgress) return;
       const isCurious = expression === 'curious';
       const isThinking = expression === 'thinking';
       const isHappy = expression === 'happy';
+
+      // Frame-rate-independent damping: matches the old per-frame lerps
+      // (0.14 ≈ k9, 0.18 ≈ k12 at 60fps) at any refresh rate (F-12).
+      const dampTilt = dampFactor(9, dt);
+      const dampBrow = dampFactor(12, dt);
 
       const bob = Math.sin(elapsed * 3.1 * hoverSpeed) * (isCurious ? 0.08 : 0.12);
       modelContainer.position.y = bob + 0.35;
@@ -740,8 +883,8 @@ export function buildVoxelFairyRig(
             ? Math.sin(elapsed * 4.5) * 0.06
             : Math.sin(elapsed * 1.1) * 0.025;
       const targetTiltX = isCurious ? -0.08 : isThinking ? -0.16 : 0;
-      headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, targetTiltZ, 0.14);
-      headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, targetTiltX, 0.14);
+      headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, targetTiltZ, dampTilt);
+      headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, targetTiltX, dampTilt);
 
       // Natural blinking
       const blinkCycle = elapsed % 4.3;
@@ -754,22 +897,22 @@ export function buildVoxelFairyRig(
       leftBrow.position.y = THREE.MathUtils.lerp(
         leftBrow.position.y,
         browBaseY + (isCurious ? unit * 0.72 : isHappy ? unit * 0.35 : 0),
-        0.18,
+        dampBrow,
       );
       leftBrow.rotation.z = THREE.MathUtils.lerp(
         leftBrow.rotation.z,
         isCurious ? 0.28 : isThinking ? -0.22 : 0,
-        0.18,
+        dampBrow,
       );
       rightBrow.position.y = THREE.MathUtils.lerp(
         rightBrow.position.y,
         browBaseY + (isCurious ? -unit * 0.12 : isHappy ? unit * 0.35 : 0),
-        0.18,
+        dampBrow,
       );
       rightBrow.rotation.z = THREE.MathUtils.lerp(
         rightBrow.rotation.z,
         isCurious ? 0.18 : isThinking ? 0.22 : 0,
-        0.18,
+        dampBrow,
       );
 
       // Blushing cheeks intensify slightly when hovered or curious
@@ -825,14 +968,7 @@ export function buildVoxelFairyRig(
       haloRing.rotation.z = elapsed * 0.4;
     },
     dispose: () => {
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material.dispose();
-        }
-      });
+      disposeRigResources(root);
     },
   };
 }
@@ -841,19 +977,76 @@ export function buildVoxelFairyRig(
  * Exports the current pixelized fairy avatar rig to a genuine binary .glb (glTF 2.0) ArrayBuffer!
  */
 export function exportFairyToGlb(rig: FairyAvatarRig): Promise<ArrayBuffer> {
+  // F-12: the live rig is mid-bob / mid-flap — snapshot every transform,
+  // snap to the rest pose for the serialization, then restore so playback
+  // continues without a pop. `glbExportInProgress` stops update() from
+  // writing animation over the rest pose while the exporter runs.
+  type Saved = {
+    obj: THREE.Object3D;
+    p: THREE.Vector3;
+    r: THREE.Euler;
+    s: THREE.Vector3;
+  };
+  const saved: Saved[] = [];
+  rig.modelContainer.traverse((obj) => {
+    saved.push({
+      obj,
+      p: obj.position.clone(),
+      r: obj.rotation.clone(),
+      s: obj.scale.clone(),
+    });
+  });
+
+  // Rest pose for the nodes update() drives.
+  rig.modelContainer.position.y = 0.35;
+  rig.modelContainer.rotation.set(0, 0, 0);
+  rig.leftWing.rotation.set(0, 0.3, 0);
+  rig.rightWing.rotation.set(0, -0.3, 0);
+  if (rig.crownRing) rig.crownRing.rotation.z = 0;
+  if (rig.wandGlow) rig.wandGlow.rotation.y = 0;
+  const head = rig.modelContainer.getObjectByName('fairy-head-group');
+  if (head) head.rotation.set(0, 0, 0);
+  for (const eyeName of ['fairy-eye-left', 'fairy-eye-right']) {
+    const eye = rig.modelContainer.getObjectByName(eyeName);
+    if (eye) eye.scale.set(1, 1, 1);
+  }
+  for (const browName of ['fairy-brow-left', 'fairy-brow-right']) {
+    const brow = rig.modelContainer.getObjectByName(browName);
+    if (brow) {
+      brow.rotation.z = 0;
+      const restY = brow.userData.restY;
+      if (typeof restY === 'number') brow.position.y = restY;
+    }
+  }
+
+  const restore = () => {
+    for (const { obj, p, r, s } of saved) {
+      obj.position.copy(p);
+      obj.rotation.copy(r);
+      obj.scale.copy(s);
+    }
+  };
+
+  glbExportInProgress = true;
   return new Promise((resolve, reject) => {
     const exporter = new GLTFExporter();
+    const settle = (fn: () => void) => {
+      restore();
+      glbExportInProgress = false;
+      fn();
+    };
     exporter.parse(
       rig.modelContainer,
-      (result) => {
-        if (result instanceof ArrayBuffer) {
-          resolve(result);
-        } else {
-          const json = JSON.stringify(result);
-          resolve(new TextEncoder().encode(json).buffer);
-        }
-      },
-      (err) => reject(err),
+      (result) =>
+        settle(() => {
+          if (result instanceof ArrayBuffer) {
+            resolve(result);
+          } else {
+            const json = JSON.stringify(result);
+            resolve(new TextEncoder().encode(json).buffer);
+          }
+        }),
+      (err) => settle(() => reject(err)),
       { binary: true },
     );
   });
@@ -878,6 +1071,11 @@ export async function loadCustomFairyGlb(
 
   const loaded = gltf.scene;
   const box = new THREE.Box3().setFromObject(loaded);
+  // An empty bounds box (no mesh geometry) would produce NaN transforms —
+  // reject it so the caller can fall back to the built-in rig (F-10).
+  if (box.isEmpty()) {
+    throw new Error('the model contains no renderable geometry');
+  }
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
   box.getSize(size);
@@ -983,6 +1181,8 @@ export async function loadCustomFairyGlb(
       expression: FairyExpression = 'normal',
       isHovered = false,
     ) => {
+      // F-12: don't overwrite the rest pose while a .glb export snapshots it.
+      if (glbExportInProgress) return;
       const isCurious = expression === 'curious';
       modelContainer.position.y = Math.sin(elapsed * 2.8 * hoverSpeed) * 0.1 + 0.35;
       modelContainer.rotation.x = isCurious ? -0.05 : Math.min(0.24, speed * 0.05);
@@ -1010,14 +1210,9 @@ export async function loadCustomFairyGlb(
       haloRing.rotation.z = elapsed * 0.4;
     },
     dispose: () => {
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material.dispose();
-        }
-      });
+      // Custom GLB rigs own loaded textures too (F-07 — map/normalMap/
+      // roughnessMap/emissiveMap/aoMap survive a plain material dispose).
+      disposeRigResources(root, true);
     },
   };
 }

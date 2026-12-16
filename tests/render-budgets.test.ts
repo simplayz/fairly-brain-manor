@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { buildStorybookManor } from '@/lib/three/manor-builder';
+import { buildVoxelFairyRig } from '@/lib/three/fairy-avatar';
+import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
+import type { ManorTextureSet } from '@/lib/three/textures';
+
+/**
+ * F-08 — §5.1 render budgets, verified node-side (WebGL cannot run in the
+ * headless test environment, so the built scene graph is traversed and its
+ * triangles / draw calls are counted with the same rules the renderer uses):
+ *   - desktop: ≤ 250,000 triangles and ≤ 180 draw calls for the default
+ *     scene (manor + fairy),
+ *   - a draw call = one visible mesh rendered with a non-array material
+ *     (multi-material meshes would issue one call per group), plus one for
+ *     each visible THREE.Points (sparkles).
+ *
+ * Textures are DOM/canvas-backed and unavailable in node — plain THREE.Texture
+ * stand-ins satisfy the builder without touching the DOM.
+ */
+function stubTextures(): ManorTextureSet {
+  const t = () => new THREE.Texture() as unknown as THREE.CanvasTexture;
+  return {
+    plasterBump: t(),
+    woodOak: t(),
+    woodBirch: t(),
+    terracottaTile: t(),
+    mossStone: t(),
+    slateTile: t(),
+    shingleBump: t(),
+    mossGround: t(),
+    windowGlow: t(),
+    contactShadow: t(),
+    rugPattern: t(),
+    dispose: () => {},
+  };
+}
+
+interface BudgetCounts {
+  tris: number;
+  calls: number;
+}
+
+function measureVisible(root: THREE.Object3D): BudgetCounts {
+  root.updateMatrixWorld(true);
+  let tris = 0;
+  let calls = 0;
+  root.traverse((obj) => {
+    // Hidden anywhere up the chain → not rendered.
+    let n: THREE.Object3D | null = obj;
+    while (n) {
+      if (!n.visible) return;
+      n = n.parent;
+    }
+    const points = obj as THREE.Points;
+    if (points.isPoints) {
+      calls += 1;
+      return;
+    }
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (materials.every((m) => !m || m.visible === false)) return;
+    const geo = mesh.geometry;
+    if (!geo || !geo.getAttribute('position')) return;
+    const pos = geo.getAttribute('position');
+    const idxCount = geo.index ? geo.index.count : pos.count;
+    const inst = mesh as THREE.InstancedMesh;
+    const instances = inst.isInstancedMesh ? inst.count : 1;
+    tris += (idxCount / 3) * instances;
+    calls += Array.isArray(mesh.material)
+      ? Math.max(1, geo.groups.length)
+      : 1;
+  });
+  return { tris: Math.round(tris), calls };
+}
+
+describe('F-08 render budgets (node-side scene traverse)', () => {
+  it('default scene stays within the §5.1 desktop budget (≤250k tris / ≤180 calls)', () => {
+    const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures());
+    const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy);
+    const m = measureVisible(manor.root);
+    const f = measureVisible(fairy.root);
+    const total: BudgetCounts = {
+      tris: m.tris + f.tris,
+      calls: m.calls + f.calls,
+    };
+
+    // Guarded messages carry the measured numbers for the PR evidence.
+    expect(
+      total.tris,
+      `desktop triangle budget: ${total.tris} > 250000 (manor ${m.tris} + fairy ${f.tris})`,
+    ).toBeLessThanOrEqual(250_000);
+    expect(
+      total.calls,
+      `desktop draw-call budget: ${total.calls} > 180 (manor ${m.calls} + fairy ${f.calls})`,
+    ).toBeLessThanOrEqual(180);
+
+    manor.dispose();
+    fairy.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) mesh.geometry.dispose();
+    });
+  });
+
+  it('keeps the fairy hero avatar lean (visible rig ≤ 40k tris)', () => {
+    // §5.1's per-LOD tiers need the runtime LOD system; as a static guard
+    // the default rig must stay far below the old 143k-triangle worst case.
+    const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy);
+    const f = measureVisible(fairy.root);
+    expect(f.tris, `fairy rig: ${f.tris} tris`).toBeLessThanOrEqual(40_000);
+    expect(f.calls, `fairy rig: ${f.calls} calls`).toBeLessThanOrEqual(40);
+  });
+});

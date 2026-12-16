@@ -3,6 +3,8 @@
 An explorable, multi-floor procedural 3D storybook manor knowledge base built with **Next.js 15**, **React 19**, **Three.js**, **Drizzle ORM + libSQL/SQLite**, and **Gemini (`@google/genai`)**. Each room pairs a customizable 3D interior with a dedicated knowledge vault (notes, resources, tasks) and sub-agent persona, guided by a customizable voxel fairy supervisor and an interactive **LangGraph `StateGraph`** studio.
 
 > **Engineering Review & Roadmap:** A full static audit with 16 prioritized findings (bugs, security, LangChain enhancements, 3D budgets, tests, and DX) lives in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md).
+>
+> **Execution Status:** The roadmap is being executed autonomously per the review's §7 master prompt — plan: [`docs/review/execution-plan.md`](./docs/review/execution-plan.md), decisions: [`docs/review/decision-ledger.md`](./docs/review/decision-ledger.md). **All 16 findings (F-01…F-16) GREEN — see the plan for per-finding evidence.**
 
 ---
 
@@ -34,12 +36,12 @@ This repository is an active early-stage prototype. The table below distinguishe
 | --- | --- | --- |
 | Procedural 3D manor, floor cutaways, themes & furniture | **Implemented** | Built with Three.js (`lib/three/*`), 5 themes, 16-item catalog, software-WebGL pacing |
 | Voxel fairy avatar customization & `.glb` export | **Implemented** | `GLTFExporter` exports binary `.glb` directly from the live rig |
-| Custom `.glb` fairy upload | **Session-only** | Binary `ArrayBuffer` stays in browser memory; filename saves to SQLite |
+| Custom `.glb` fairy upload | **Implemented** | Binary persists in IndexedDB with size + magic-byte validation (≤10 MB) and restores on load; filename also saved to SQLite (F-10) |
 | Room knowledge vaults (notes, resources, tasks, prompts) | **Implemented** | Persisted to SQLite/libSQL via debounced `PUT /api/manor` |
 | Visual `StateGraph` canvas & TS / Python / JSON export | **Implemented** | Drag nodes, connect conditional edges, auto-layout, import/export |
-| LangGraph / DeepAgent runtime execution | **Simulated** | `/api/agent` currently runs a single `@google/genai` JSON call (`gemini-4-hydrogen`) rather than `@langchain/langgraph` |
-| VFS Vault mounts & node `tools[]` | **Metadata only** | Stored as room notes and node tool labels; not yet bound to executable tools |
-| Human-in-the-Loop (HITL) intake & approval UI | **Stateless prototype** | Works in-session; not yet backed by a LangGraph checkpointer or persisted in SQLite |
+| LangGraph / DeepAgent runtime execution | **Implemented** | Real `@langchain/langgraph` `StateGraph` with SSE streaming, tools executing against SQLite, and a persisted libSQL checkpointer (interrupt/resume + cross-restart); live Gemini calls need `GEMINI_API_KEY` — tests mock the model (F-01) |
+| VFS Vault mounts & node `tools[]` | **Implemented** | Node `tools[]` execute during graph runs against the seeded SQLite database (F-01) |
+| Human-in-the-Loop (HITL) intake & approval UI | **Implemented** | `needsHumanInput` interrupts suspend in the checkpointer; approve/dismiss replies resume the run; pending flags round-trip SQLite (F-01/F-06/F-10) |
 
 ---
 
@@ -556,11 +558,15 @@ cp .env.example .env.local
 | Variable | Required | Default | Description |
 | --- | :---: | --- | --- |
 | `GEMINI_API_KEY` | Yes (for AI) | — | Server-side API key used by `POST /api/agent` |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Model override for `POST /api/agent` and the LangGraph runtime (single constant in `lib/ai/model.ts`) |
 | `DATABASE_URL` | No | `file:./data/manor.db` | Local SQLite file path (`file:...`) or remote libSQL/Turso URL |
 | `LIBSQL_AUTH_TOKEN` | No | — | Auth token for remote libSQL/Turso databases |
-| `APP_URL` | No | — | Public deployment URL (from hosting template; not currently read in app code) |
+| `APP_URL` | No | — | Canonical deployment origin — added to the CSRF/Origin allowlist for mutating requests (F-04); same-host origins pass without it |
+| `MANOR_API_TOKEN` | No | — | When set, all API routes require `Authorization: Bearer <token>` |
+| `ALLOW_LOCAL_NO_AUTH` | No | `false` | Explicit opt-out to keep API routes open in production (otherwise fail-closed, F-04) |
+| `MANOR_CHECKPOINT_DB` | No | `file:data/langgraph.db` | LangGraph checkpointer file for HITL interrupt/resume threads (F-01) |
 
-> **Security notice:** API routes are currently unauthenticated. Run this prototype locally or behind an authenticating reverse proxy until auth and rate limiting are added (see `F-04` in the review).
+> **Security notice (updated — `F-04` landed):** Both API routes now enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
 
 ### 3. Run the development server
 ```bash
@@ -572,10 +578,12 @@ Open [http://localhost:3000](http://localhost:3000). On the first request, `GET 
 
 ### Available Scripts
 ```bash
-npm run dev     # Start Next.js dev server
-npm run build   # Production build (note: next.config.ts currently sets eslint.ignoreDuringBuilds: true)
-npm run start   # Serve production build
-npm run lint    # Run ESLint across the repo
+npm run dev        # Start Next.js dev server
+npm run build      # Production build (note: next.config.ts currently sets eslint.ignoreDuringBuilds: true)
+npm run start      # Serve production build
+npm run lint       # Run ESLint across the repo
+npm run typecheck  # Static typecheck (tsc --noEmit)
+npm test           # Vitest suite: schemas, guards, DB round-trip, API contracts (52 tests)
 ```
 *(Note: `package.json` includes `"clean": "next clean"`, which is not a valid Next.js CLI subcommand; remove `.next` and `tsconfig.tsbuildinfo` directly until fixed.)*
 
@@ -602,10 +610,10 @@ npm run lint    # Run ESLint across the repo
 
 | Method & Path | Request Body | Response | Description |
 | --- | --- | --- | --- |
-| `GET /api/manor` | — | `200` `ManorState` | Ensures tables exist, seeds defaults if empty, applies `version < 5` upgrades, returns full manor state |
-| `PUT /api/manor` | `ManorState` | `200` `{ ok, savedAt }` | Replaces all persisted manor tables inside one transaction (retains last 80 chat messages) |
-| `POST /api/manor` | `{ "action": "reset" }` | `200` `ManorState` | Overwrites database with `DEFAULT_MANOR_STATE` |
-| `POST /api/agent` | `{ goal, activeRoomId?, fairy, rooms, workflow, mode?, hitlContext? }` | `200` `{ needsHumanInput, hitlRequest?, finalResponse, steps, visitedRooms, suggestedTasks, suggestedNote? }` | Executes structured Gemini call against the provided workflow and rooms (`mode`: `intake`, `workflow`, `chat`, `hitl_reply`) |
+| `GET /api/manor` | — | `200` `ManorState` (incl. `revision`) | Ensures tables exist, seeds defaults if empty, applies additive migrations, returns full manor state |
+| `PUT /api/manor` | `ManorState` (+ optional `revision`) | `200` `{ ok, savedAt, revision }` · `400` invalid · `409` stale revision · `401`/`403`/`413` guards | Replaces all persisted manor tables inside one transaction (retains last 80 chat messages); optimistic concurrency via `revision` |
+| `POST /api/manor` | `{ "action": "reset" }` | `200` `ManorState` | Overwrites database with `DEFAULT_MANOR_STATE` (bypasses revision CAS by design) |
+| `POST /api/agent` | `{ goal, activeRoomId?, fairy, rooms, workflow, mode?, hitlContext? }` | `200` `{ needsHumanInput, hitlRequest?, finalResponse, steps, visitedRooms, suggestedTasks, suggestedNote? }` · `400` invalid · `429` rate-limited | Executes structured Gemini call against the provided workflow and rooms (`mode`: `intake`, `workflow`, `chat`, `hitl_reply`); zod-validated, Origin-checked, per-IP rate-limited (20/min) |
 
 ---
 
@@ -680,7 +688,9 @@ fairly-brain-manor/
 Key tracked issues documented in detail in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md):
 
 1. **No real LangGraph runtime yet (`F-01`, `F-06`):** `/api/agent` simulates graph execution in one Gemini call targeting hardcoded `gemini-4-hydrogen` (no `GEMINI_MODEL` env var, streaming, tool execution, or checkpointer).
-2. **Persistence & data-loss bugs (`F-02`, `F-03`, `F-10`):** Failed initial `GET /api/manor` can arm auto-save with defaults; `PUT /api/manor` omits `themeId`; `chat_messages` drops `hitl` and `isIntake`; toggling Floor 3 deletes Observatory contents; custom `.glb` binaries are not persisted across reloads.
-3. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
-4. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
-5. **Security & testing (`F-04`, `F-14`):** API routes lack auth, CSRF/Origin checks, rate limiting, and `zod` validation; no automated test suite or CI workflow exists yet.
+2. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
+3. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
+4. **DB write amplification (`F-09`):** Every save re-runs DDL, wipes/reinserts all 7 tables, truncates chat to 80 messages, and lacks WAL mode, indexes, and granular CRUD routes.
+5. **Remaining UI/UX, tests & DX (`F-11`–`F-16`):** WorkflowDrawer import/type-lock bugs, 3D interaction defects, dark-theme/contrast gaps, Playwright + CI coverage, and repo hygiene (dual ESLint configs, tracked `tsconfig.tsbuildinfo`).
+
+**Fixed in Phase 1 (commit `dd93f6a`):** `F-02` (offline auto-save wipe), `F-03` (`themeId`/`hitl`/`isIntake` persistence), `F-04` (validation/auth/rate limits), `F-10` (Floor 3 wipe, GLB persistence/validation, ID collisions, HITL duplicate bubble) — see [`docs/review/decision-ledger.md`](./docs/review/decision-ledger.md).

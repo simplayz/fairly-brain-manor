@@ -9,7 +9,7 @@ export type LightingMood = 'daylight' | 'sunset' | 'twilight';
 
 export type FairyExpression = 'normal' | 'curious' | 'happy' | 'thinking';
 
-export type FloorViewMode = 'all' | 'floor1' | 'floor2' | 'floor3' | 'exterior';
+export type FloorViewMode = 'all' | 'floor1' | 'floor2' | 'floor3';
 
 export type CameraPreset =
   | 'diorama'
@@ -186,7 +186,10 @@ export interface AgentRunStep {
   output: string;
   suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string }[];
   suggestedNote?: { title: string; content: string; roomId: string };
+  /** Real wall-clock duration measured around the node executor (F-01). */
   durationMs: number;
+  /** Actual tool invocations performed by the node (F-01). */
+  toolCalls?: { name: string; args: string; result: string }[];
 }
 
 export interface HitlOption {
@@ -205,6 +208,10 @@ export interface HitlRequirement {
   targetRoomId?: string;
   status: 'pending' | 'resolved' | 'dismissed';
   resolution?: string;
+  /** Which server-side interrupt produced this card (F-01). */
+  kind?: 'supervisor' | 'review';
+  /** Checkpointer thread to resume when the user answers (F-01). */
+  threadId?: string;
 }
 
 export interface ChatMessage {
@@ -218,10 +225,17 @@ export interface ChatMessage {
   suggestedNote?: { title: string; content: string; roomId: string };
   hitl?: HitlRequirement;
   isIntake?: boolean;
+  /** Server checkpointer / SSE session linkage (added with LangGraph runtime). */
+  threadId?: string;
 }
 
 export interface ManorState {
   version: number;
+  /**
+   * Monotonic persistence revision (optimistic concurrency). Not stored as a
+   * user field — read from `manor_settings.revision` and echoed on PUT.
+   */
+  revision?: number;
   manorName: string;
   themeId?: string;
   roofColor: string;

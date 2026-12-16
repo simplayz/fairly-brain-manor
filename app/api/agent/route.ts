@@ -1,22 +1,63 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
-import {
+import { Command } from '@langchain/langgraph';
+import type {
   AgentRunStep,
-  FairyCustomization,
+  GraphNodeType,
   ManorRoom,
   StateGraphWorkflow,
 } from '@/lib/types';
+import {
+  agentRequestPayloadSchema,
+  MAX_AGENT_POST_BYTES,
+} from '@/lib/application/dto/schemas';
+import { agentOutputSchema } from '@/lib/application/dto/agent-output';
+import { createChatModel } from '@/lib/ai/model';
+import { getManorCheckpointer } from '@/lib/ai/checkpointer';
+import {
+  compileManorWorkflow,
+  type SupervisorResume,
+} from '@/lib/application/workflow/compile';
+import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
+import type {
+  RunLogEntry,
+  WorkflowEvent,
+} from '@/lib/application/workflow/state';
+import {
+  checkAuth,
+  checkOrigin,
+  checkPayloadSize,
+  clientKey,
+  rateLimit,
+  serverError,
+  tooManyRequests,
+} from '@/lib/adapters/http-guard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+/** Per-IP budget for LLM-backed calls (F-04). */
+const AGENT_RATE_LIMIT = 20;
+const AGENT_RATE_WINDOW_MS = 60_000;
+
+const NODE_TYPES: GraphNodeType[] = [
+  'start',
+  'router',
+  'subagent',
+  'tool',
+  'review',
+  'synthesizer',
+  'end',
+];
+
 interface AgentRequestPayload {
   goal: string;
   activeRoomId?: string;
-  fairy: FairyCustomization;
+  fairy: { name: string; persona: string };
   rooms: ManorRoom[];
   workflow: StateGraphWorkflow;
   mode?: 'chat' | 'workflow' | 'intake' | 'hitl_reply';
+  threadId?: string;
+  resume?: SupervisorResume;
   hitlContext?: {
     questionTitle: string;
     userReply?: string;
@@ -24,338 +65,250 @@ interface AgentRequestPayload {
   };
 }
 
-function summarizeRoomContext(room: ManorRoom): string {
-  const notesText = room.notes
-    .map((n) => `- [${n.pinned ? 'PINNED ' : ''}Note] ${n.title}: ${n.content}`)
-    .join('\n');
-  const resText = room.resources
-    .map((r) => `- [Resource/${r.kind}] ${r.title} (${r.urlOrRef}): ${r.summary}`)
-    .join('\n');
-  const taskText = room.tasks
-    .map(
-      (t) =>
-        `- [${t.completed ? 'DONE' : 'OPEN'} · ${t.priority}] ${t.title}${
-          t.dueDate ? ` (due ${t.dueDate})` : ''
-        }`,
-    )
-    .join('\n');
-  return `ROOM: ${room.name} (Floor ${room.floor})
-Sub-Agent: ${room.subAgentName} — ${room.subAgentRole}
-System Prompt: ${room.systemPrompt}
-Notes:\n${notesText || '(none)'}
-Resources:\n${resText || '(none)'}
-Tasks:\n${taskText || '(none)'}`;
+function toAgentRunStep(entry: RunLogEntry): AgentRunStep {
+  const nodeType: GraphNodeType = NODE_TYPES.includes(
+    entry.nodeType as GraphNodeType,
+  )
+    ? (entry.nodeType as GraphNodeType)
+    : 'subagent';
+  return {
+    nodeId: entry.nodeId,
+    nodeLabel: entry.nodeLabel,
+    nodeType,
+    ...(entry.roomId ? { roomId: entry.roomId } : {}),
+    ...(entry.roomName ? { roomName: entry.roomName } : {}),
+    summary: entry.summary.slice(0, 1_000),
+    output: entry.output.slice(0, 4_000),
+    durationMs: entry.durationMs,
+    ...(entry.toolCalls && entry.toolCalls.length > 0
+      ? { toolCalls: entry.toolCalls }
+      : {}),
+  };
 }
 
+/**
+ * POST /api/agent — executes the workflow as a real LangGraph StateGraph and
+ * streams Server-Sent Events (F-01):
+ *
+ *   event: node_start  — {nodeId, nodeLabel, roomId?, ts}
+ *   event: node_end    — {nodeId, durationMs, summary, ts}   (real timing)
+ *   event: token       — {text}                              (synthesizer)
+ *   event: interrupt   — {threadId, interruptId, payload}    (persisted HITL)
+ *   event: done        — AgentResponse + threadId            (completed run)
+ *   event: error       — {error}                             (sanitized)
+ *
+ * A run that pauses emits `interrupt` and closes; the client resumes with
+ * `{mode:'hitl_reply', threadId, resume}` and receives a fresh stream that
+ * continues from the persisted checkpoint (survives server restart — F-01).
+ */
 export async function POST(req: NextRequest) {
-  try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          error:
-            'GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.',
-        },
-        { status: 500 },
-      );
-    }
-
-    const body = (await req.json()) as AgentRequestPayload;
-    const goal = (body.goal || '').trim();
-    if (!goal) {
-      return NextResponse.json({ error: 'Goal or message is required.' }, { status: 400 });
-    }
-
-    const mode = body.mode ?? 'workflow';
-    const hasHitlReply = mode === 'hitl_reply' && Boolean(body.hitlContext);
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-
-    const roomMap = new Map(body.rooms.map((r) => [r.id, r]));
-    const executableNodes = body.workflow.nodes.filter(
-      (n) => n.type !== 'start' && n.type !== 'end',
-    );
-    const hasReviewNode = body.workflow.nodes.some((n) => n.type === 'review');
-
-    const nodesManifest = executableNodes
-      .map((n) => {
-        const room = n.roomId ? roomMap.get(n.roomId) : undefined;
-        return `Node "${n.id}" (${n.label}, type=${n.type}${
-          room ? `, room="${room.id}" (${room.name})` : ''
-        }): ${n.description}\nInstructions: ${n.systemPrompt}`;
-      })
-      .join('\n\n');
-
-    const edgesManifest = body.workflow.edges
-      .map(
-        (e) =>
-          `${e.source} -> ${e.target}${e.label ? ` [when: ${e.label}]` : ''}`,
-      )
-      .join('\n');
-
-    const roomsContext = body.rooms.map(summarizeRoomContext).join('\n\n---\n\n');
-    const activeRoom = body.activeRoomId ? roomMap.get(body.activeRoomId) : undefined;
-
-    const systemInstruction = `You are ${body.fairy.name}, the AI Orchestration Supervisor & LangChain DeepAgent living inside Storybook Manor.
-Persona: ${body.fairy.persona}
-Mode: ${mode}
-Workflow has Human-in-the-Loop review node: ${hasReviewNode ? 'yes' : 'no'}
-
-You coordinate the user's LangGraph StateGraph workflow across the manor's 3D knowledge-base rooms.
-
-Rules:
-- Execute the relevant nodes from the StateGraph in logical order (typically router -> relevant room sub-agent(s) -> review/synthesizer).
-- Ground every node's findings strictly in the actual Notes, Resources, and Tasks provided for its linked room.
-- Be practical, warm, crisp, and actionable for personal productivity and task management.
-- Format finalResponse in clean markdown (short headings, bullet points, bold highlights).
-
-Human-in-the-Loop (HITL) Supervisor Intake rules:
-${
-  hasHitlReply
-    ? `- The user just responded to a Human-in-the-Loop prompt! Set needsHumanInput to FALSE, incorporate their exact choice/reply into the orchestration, run the room sub-agents fully, and return concrete suggestedTasks (1-3) and optionally suggestedNote.`
-    : `- When mode is "intake" or "workflow" and NO prior HITL reply was provided, set needsHumanInput to TRUE if ANY of these apply:
-  1. The user asks to check with them, ask first, review, approve, clarify, or confirm before executing.
-  2. The goal is broad, open-ended, or ambiguous (e.g., "plan my week", "help me organize", "get started", "what should I focus on?") where user priorities, timeframe, or room focus should be confirmed.
-  3. The workflow includes a review/approval decision that genuinely benefits from the user's preference before committing changes.
-- When needsHumanInput is TRUE:
-  - Keep finalResponse short and curious (1-2 friendly sentences explaining what you paused to check).
-  - Populate hitlRequest with:
-    - title: concise 3-7 word heading (e.g., "Confirm your weekly focus")
-    - reason: 1 clear sentence explaining why you need input before dispatching room sub-agents
-    - requiredInputs: 2-3 specific short bullets describing what you need from the user
-    - options: 2-4 concise, distinct actionable decision choices (label, value, short description)
-    - approvalLabel: short button label (e.g., "Dispatch Sub-Agents")
-    - targetRoomId: optional valid roomId from the manor rooms
-  - Include only the initial supervisor/router step in steps (do not fabricate completion of unapproved steps).
-  - Omit suggestedTasks until after user approval.
-- When the request is already specific and unambiguous (and does not ask for confirmation/review), set needsHumanInput to FALSE, execute the full workflow, and return 1-3 concrete suggestedTasks (with valid roomId) and optionally 1 suggestedNote.`
-}`;
-
-    const hitlPromptSection = body.hitlContext
-      ? `\nHUMAN-IN-THE-LOOP RESPONSE RECEIVED:
-Previous Prompt: ${body.hitlContext.questionTitle}
-Selected Option: ${body.hitlContext.selectedOption || '(none)'}
-User Reply: ${body.hitlContext.userReply || '(approved as proposed)'}\n`
-      : '';
-
-    const prompt = `USER GOAL / MESSAGE:
-${goal}
-${hitlPromptSection}
-ACTIVE ROOM: ${activeRoom ? `${activeRoom.name} (${activeRoom.id})` : 'Manor overview'}
-
-LANGGRAPH STATEGRAPH: "${body.workflow.name}"
-Nodes:
-${nodesManifest}
-
-Edges:
-${edgesManifest}
-
-MANOR ROOM KNOWLEDGE BASES:
-${roomsContext}`;
-
-    const started = Date.now();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            needsHumanInput: {
-              type: Type.BOOLEAN,
-              description:
-                'True when the supervisor pauses to ask the user for clarification, choices, or approval before completing orchestration.',
-            },
-            hitlRequest: {
-              type: Type.OBJECT,
-              description: 'Required when needsHumanInput is true.',
-              properties: {
-                title: { type: Type.STRING },
-                reason: { type: Type.STRING },
-                requiredInputs: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                options: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      label: { type: Type.STRING },
-                      value: { type: Type.STRING },
-                      description: { type: Type.STRING },
-                    },
-                    required: ['label', 'value'],
-                  },
-                },
-                approvalLabel: { type: Type.STRING },
-                targetRoomId: { type: Type.STRING },
-              },
-              required: ['title', 'reason', 'requiredInputs', 'options'],
-            },
-            finalResponse: {
-              type: Type.STRING,
-              description: 'Helpful markdown answer summarizing the action plan or curious intake pause.',
-            },
-            steps: {
-              type: Type.ARRAY,
-              description: 'Ordered trace of LangGraph StateGraph nodes executed.',
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  nodeId: { type: Type.STRING },
-                  nodeLabel: { type: Type.STRING },
-                  roomId: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  output: { type: Type.STRING },
-                },
-                required: ['nodeId', 'nodeLabel', 'summary', 'output'],
-              },
-            },
-            suggestedTasks: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  priority: { type: Type.STRING },
-                  roomId: { type: Type.STRING },
-                },
-                required: ['title', 'priority', 'roomId'],
-              },
-            },
-            suggestedNote: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                content: { type: Type.STRING },
-                roomId: { type: Type.STRING },
-              },
-              required: ['title', 'content', 'roomId'],
-            },
-          },
-          required: ['needsHumanInput', 'finalResponse', 'steps'],
-        },
-      },
-    });
-
-    const elapsed = Date.now() - started;
-    const rawText = (response.text ?? '{}').trim();
-    const parsed = JSON.parse(rawText) as {
-      needsHumanInput?: boolean;
-      hitlRequest?: {
-        title: string;
-        reason: string;
-        requiredInputs?: string[];
-        options?: Array<{ label: string; value: string; description?: string }>;
-        approvalLabel?: string;
-        targetRoomId?: string;
-      };
-      finalResponse?: string;
-      steps?: Array<{
-        nodeId: string;
-        nodeLabel: string;
-        roomId?: string;
-        summary: string;
-        output: string;
-      }>;
-      suggestedTasks?: Array<{
-        title: string;
-        priority: string;
-        roomId: string;
-      }>;
-      suggestedNote?: {
-        title: string;
-        content: string;
-        roomId: string;
-      };
-    };
-
-    const nodeTypeMap = new Map(body.workflow.nodes.map((n) => [n.id, n.type]));
-    const steps: AgentRunStep[] = (parsed.steps ?? []).map((st) => {
-      const room = st.roomId ? roomMap.get(st.roomId) : undefined;
-      return {
-        nodeId: st.nodeId,
-        nodeLabel: st.nodeLabel,
-        nodeType: nodeTypeMap.get(st.nodeId) ?? 'subagent',
-        ...(room ? { roomId: room.id, roomName: room.name } : {}),
-        summary: st.summary,
-        output: st.output,
-        durationMs: Math.max(80, Math.round(elapsed / Math.max(1, (parsed.steps ?? []).length))),
-      };
-    });
-
-    const visitedRooms = Array.from(
-      new Set(steps.map((s) => s.roomId).filter((id): id is string => Boolean(id))),
-    );
-
-    const safeTasks = (parsed.suggestedTasks ?? [])
-      .filter((t) => t.title && roomMap.has(t.roomId))
-      .map((t) => ({
-        title: t.title,
-        priority: (['low', 'medium', 'high'].includes(t.priority)
-          ? t.priority
-          : 'medium') as 'low' | 'medium' | 'high',
-        roomId: t.roomId,
-      }));
-
-    const safeNote =
-      parsed.suggestedNote &&
-      parsed.suggestedNote.title &&
-      roomMap.has(parsed.suggestedNote.roomId)
-        ? parsed.suggestedNote
-        : undefined;
-
-    const needsHumanInput =
-      !hasHitlReply &&
-      Boolean(parsed.needsHumanInput) &&
-      Boolean(parsed.hitlRequest?.title);
-
-    const hitlRequest =
-      needsHumanInput && parsed.hitlRequest
-        ? {
-            title: parsed.hitlRequest.title,
-            reason:
-              parsed.hitlRequest.reason ||
-              'I need a quick decision before dispatching the room sub-agents.',
-            requiredInputs:
-              parsed.hitlRequest.requiredInputs?.filter(Boolean).slice(0, 4) ?? [
-                'Choose which direction fits your goal best.',
-              ],
-            options: (parsed.hitlRequest.options ?? []).slice(0, 4),
-            approvalLabel: parsed.hitlRequest.approvalLabel || 'Approve & Continue',
-            ...(parsed.hitlRequest.targetRoomId &&
-            roomMap.has(parsed.hitlRequest.targetRoomId)
-              ? { targetRoomId: parsed.hitlRequest.targetRoomId }
-              : {}),
-          }
-        : undefined;
-
-    return NextResponse.json({
-      needsHumanInput,
-      ...(hitlRequest ? { hitlRequest } : {}),
-      finalResponse:
-        parsed.finalResponse ||
-        (needsHumanInput
-          ? 'Before I fly across the manor rooms, could you confirm how you would like me to proceed?'
-          : 'I reviewed your manor rooms and assembled an action plan.'),
-      steps,
-      visitedRooms,
-      suggestedTasks: safeTasks,
-      ...(safeNote ? { suggestedNote: safeNote } : {}),
-    });
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Agent workflow execution failed.';
-    return NextResponse.json({ error: message }, { status: 500 });
+  // ---- guards (unchanged F-04 order: origin → auth → size → parse) ------
+  const origin = checkOrigin(req);
+  if (!origin.ok) return origin.response;
+  const auth = checkAuth(req);
+  if (!auth.ok) return auth.response;
+  const size = checkPayloadSize(req, MAX_AGENT_POST_BYTES);
+  if (!size.ok) return size.response;
+  if (
+    !rateLimit(`agent:${clientKey(req)}`, AGENT_RATE_LIMIT, AGENT_RATE_WINDOW_MS)
+  ) {
+    return tooManyRequests();
   }
+
+  // Validate BEFORE touching configuration: malformed/invalid payloads are
+  // a client error (400) regardless of server key state (F-04 / D-007).
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Malformed JSON body.' }, { status: 400 });
+  }
+
+  const parsedPayload = agentRequestPayloadSchema.safeParse(raw);
+  if (!parsedPayload.success) {
+    return NextResponse.json(
+      {
+        error: 'Invalid agent request payload.',
+        issues: parsedPayload.error.issues.map((i) => ({
+          path: i.path.join('.'),
+          message: i.message,
+        })),
+      },
+      { status: 400 },
+    );
+  }
+  // zod owns structural validation; the interface below is the handler's
+  // internal contract for the (already validated) payload.
+  const body = parsedPayload.data as unknown as AgentRequestPayload;
+  const goal = body.goal.trim();
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json(
+      {
+        error:
+          'GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.',
+      },
+      { status: 500 },
+    );
+  }
+
+  const mode = body.mode ?? 'workflow';
+  const isResume = Boolean(body.threadId && body.resume);
+  const threadId = body.threadId ?? crypto.randomUUID();
+  const roomMap = new Map(body.rooms.map((r) => [r.id, r]));
+  const activeRoom = body.activeRoomId
+    ? roomMap.get(body.activeRoomId)
+    : undefined;
+
+  const encoder = new TextEncoder();
+  let closed = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        if (closed) return;
+        controller.enqueue(
+          encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+        );
+      };
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      };
+
+      try {
+        const graph = compileManorWorkflow({
+          workflow: body.workflow,
+          rooms: body.rooms,
+          model: createChatModel(),
+          reader: createKnowledgeReader(),
+          // Persisted checkpointer — thread_id survives restarts (F-01).
+          checkpointer: getManorCheckpointer(),
+          promptContext: {
+            fairyName: body.fairy.name.slice(0, 80),
+            fairyPersona: body.fairy.persona.slice(0, 600),
+            mode,
+            activeRoomLabel: activeRoom
+              ? `${activeRoom.name} (${activeRoom.id})`
+              : 'Manor overview',
+            ...(body.hitlContext ? { hitlContext: body.hitlContext } : {}),
+          },
+          onEvent: (event: WorkflowEvent) => send(event.type, event),
+        });
+
+        const config = { configurable: { thread_id: threadId } };
+        const input = (
+          isResume
+            ? new Command({ resume: body.resume as SupervisorResume })
+            : { goal }
+        ) as Parameters<typeof graph.stream>[0];
+
+        // v1 stream API: options carry config + streamMode in one argument.
+        const iterator = await graph.stream(input, {
+          ...config,
+          streamMode: 'updates',
+        });
+
+        let interrupted = false;
+        for await (const chunk of iterator) {
+          const interruptItems = (
+            chunk as {
+              __interrupt__?: { id: string; value: unknown }[];
+            }
+          ).__interrupt__;
+          if (interruptItems && interruptItems.length > 0) {
+            interrupted = true;
+            for (const item of interruptItems) {
+              send('interrupt', {
+                threadId,
+                interruptId: item.id,
+                payload: item.value,
+              });
+            }
+          }
+        }
+
+        // Paused run: no `done` — the client waits for a resume POST.
+        if (interrupted) {
+          close();
+          return;
+        }
+
+        const snapshot = await graph.getState(config);
+        const values = snapshot.values as {
+          runLog?: RunLogEntry[];
+          finalPlan?: string;
+          suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string }[];
+          suggestedNote?: { title: string; content: string; roomId: string };
+        };
+
+        const knownNodeIds = new Set(body.workflow.nodes.map((n) => n.id));
+        const steps = (values.runLog ?? [])
+          .filter((entry) => knownNodeIds.has(entry.nodeId))
+          .slice(0, 20)
+          .map(toAgentRunStep);
+        const visitedRooms = Array.from(
+          new Set(
+            steps
+              .map((s) => s.roomId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+
+        const donePayload = {
+          needsHumanInput: false,
+          finalResponse:
+            values.finalPlan?.trim() ||
+            'I reviewed your manor rooms and assembled an action plan.',
+          steps,
+          visitedRooms,
+          suggestedTasks: values.suggestedTasks ?? [],
+          ...(values.suggestedNote
+            ? { suggestedNote: values.suggestedNote }
+            : {}),
+          threadId,
+        };
+
+        // Final contract validation (F-06 DTO) before anything reaches the
+        // client — graph state is already clamped, so this must hold.
+        const validated = agentOutputSchema.safeParse(donePayload);
+        if (!validated.success) {
+          console.error(
+            '[api/agent POST] done payload failed contract validation:',
+            JSON.stringify(validated.error.issues.slice(0, 5)),
+          );
+          send('error', { error: 'Agent workflow execution failed.' });
+          close();
+          return;
+        }
+
+        send('done', donePayload);
+        close();
+      } catch (err) {
+        // Sanitized 500-equivalent over SSE (F-04: no raw err.message).
+        serverError(
+          'api/agent POST stream',
+          err,
+          'Agent workflow execution failed.',
+        );
+        send('error', { error: 'Agent workflow execution failed.' });
+        close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    },
+  });
 }

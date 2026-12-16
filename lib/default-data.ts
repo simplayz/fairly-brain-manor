@@ -167,7 +167,7 @@ export const DEFAULT_ROOMS: ManorRoom[] = [
         id: 'note-lib-1',
         title: 'Second Brain Architecture',
         content:
-          'Organize knowledge by room purpose rather than rigid folders:\n- Library Hall holds timeless references, research summaries, and reading notes.\n- Cozy Parlor handles daily reflections, habits, and focus priorities.\n- Garden Turret captures incoming links, tools, and quick snippets.\n- Atelier Studio runs LangGraph synthesis workflows.',
+          'Organize knowledge by room purpose rather than rigid folders:\n- Library Hall holds timeless references, research summaries, and reading notes.\n- Cozy Parlor handles daily reflections, habits, and focus priorities.\n- VFS Vault captures incoming links, tools, and quick snippets.\n- Atelier Studio runs LangGraph synthesis workflows.',
         tags: ['pkm', 'workflow'],
         pinned: true,
         updatedAt: '2026-12-10T09:30:00Z',
@@ -242,7 +242,7 @@ export const DEFAULT_ROOMS: ManorRoom[] = [
         id: 'note-par-1',
         title: 'Weekly Review Checklist',
         content:
-          '1. Clear Garden Turret inbox links.\n2. Pick three anchor outcomes for the week.\n3. Check Atelier workflow runs for recurring bottlenecks.\n4. Protect two deep-work mornings on calendar.',
+          '1. Clear VFS Vault inbox links.\n2. Pick three anchor outcomes for the week.\n3. Check Atelier workflow runs for recurring bottlenecks.\n4. Protect two deep-work mornings on calendar.',
         tags: ['review', 'planning'],
         pinned: true,
         updatedAt: '2026-12-12T08:00:00Z',
@@ -856,7 +856,7 @@ export const DEFAULT_WORKFLOW: StateGraphWorkflow = {
       roomId: 'atelier',
       description: 'Inspects intent and routes to the right manor sub-agents.',
       systemPrompt:
-        'Classify the user goal and choose which room sub-agents (Library, Parlor, Turret) should execute.',
+        'Classify the user goal and choose which room sub-agents (Library, Parlor, Vault) should execute.',
       tools: ['route_classifier', 'manor_index'],
       x: 220,
       y: 165,
@@ -890,9 +890,9 @@ export const DEFAULT_WORKFLOW: StateGraphWorkflow = {
       label: 'Resource Harvester',
       type: 'subagent',
       roomId: 'turret',
-      description: 'Processes Garden Turret inbox links and quick snippets.',
+      description: 'Processes VFS Vault inbox links and quick snippets.',
       systemPrompt:
-        'Inspect captured links and quick snippets in Garden Turret and suggest clean filing targets.',
+        'Inspect captured links and quick snippets in VFS Vault and suggest clean filing targets.',
       tools: ['scan_inbox', 'tag_resources'],
       x: 455,
       y: 282,
@@ -952,7 +952,7 @@ export const DEFAULT_WORKFLOW: StateGraphWorkflow = {
 };
 
 export const DEFAULT_MANOR_STATE: ManorState = {
-  version: 5,
+  version: 6,
   manorName: 'Storybook Manor',
   themeId: 'rosewater',
   roofColor: '#cf939b',

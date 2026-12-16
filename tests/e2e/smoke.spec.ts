@@ -1,0 +1,182 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * F-14 layer 4 — Playwright smoke for the data-loss scenarios named in the
+ * review: theme persistence across reload, Floor 3 toggle preserving Sky
+ * Observatory notes, malformed workflow JSON import, zero console/WebGL
+ * errors, and renderer.info budgets (§5.1: ≤180 draw calls, ≤250k tris).
+ */
+
+const TWILIGHT_ACCENT = '#9c7eb8';
+
+async function gotoManor(page: Page) {
+  await page.goto('/');
+  await expect(
+    page.getByRole('navigation', { name: 'Manor controls' }),
+  ).toBeVisible({ timeout: 45_000 });
+}
+
+function rootAccent(page: Page) {
+  return page.evaluate(() => {
+    const el = [...document.querySelectorAll('div')].find(
+      (d) => d.style.getPropertyValue('--m-accent') !== '',
+    );
+    return el ? getComputedStyle(el).getPropertyValue('--m-accent').trim() : '';
+  });
+}
+
+async function fetchState(page: Page) {
+  const res = await page.request.get('/api/manor');
+  expect(res.ok(), `GET /api/manor -> ${res.status()}`).toBeTruthy();
+  return res.json() as Promise<{
+    themeId: string;
+    enableFloor3: boolean;
+    rooms: { id: string; hidden?: boolean; notes: { title: string }[] }[];
+  }>;
+}
+
+test('theme selection persists across reload (SQLite round-trip)', async ({
+  page,
+}) => {
+  await gotoManor(page);
+
+  await page.getByTitle('Change manor color theme').click();
+  const menu = page.getByRole('menu', { name: 'Color theme presets' });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('button', { name: /Twilight Enchanted/ }).click();
+
+  // In-memory state applies immediately…
+  await expect.poll(() => rootAccent(page)).toBe(TWILIGHT_ACCENT);
+  // …and the debounced save lands in SQLite.
+  await expect
+    .poll(async () => (await fetchState(page)).themeId, { timeout: 20_000 })
+    .toBe('twilight');
+
+  await page.reload();
+  await expect(
+    page.getByRole('navigation', { name: 'Manor controls' }),
+  ).toBeVisible({ timeout: 45_000 });
+  await expect.poll(() => rootAccent(page)).toBe(TWILIGHT_ACCENT);
+});
+
+test('Floor 3 toggle preserves Sky Observatory notes across saves and reloads', async ({
+  page,
+}) => {
+  await gotoManor(page);
+
+  // Enable Floor 3 — the Observatory room is appended on this toggle.
+  await page.getByRole('button', { name: 'Customize' }).click();
+  const floor3 = page.getByLabel('Floor 3: Sky Observatory');
+  await expect(floor3).toBeVisible();
+  if (!(await floor3.isChecked())) await floor3.check();
+
+  // Create a note inside the Observatory (Knowledge drawer is exclusive
+  // with Customize, so opening it closes the customize panel).
+  await page.getByRole('button', { name: 'Knowledge' }).click();
+  await page.getByRole('button', { name: 'Sky Observatory' }).click();
+  await page.getByRole('button', { name: 'New Note' }).click();
+
+  const hasObsNote = async () => {
+    const state = await fetchState(page);
+    const obs = state.rooms.find((r) => r.id === 'observatory');
+    return obs?.notes.some((n) => n.title === 'Untitled Note') ?? false;
+  };
+  await expect.poll(hasObsNote, { timeout: 20_000 }).toBe(true);
+
+  // Toggle Floor 3 OFF — the historical data-loss path.
+  await page.getByRole('button', { name: 'Customize' }).click();
+  await page.getByLabel('Floor 3: Sky Observatory').uncheck();
+  await expect
+    .poll(
+      async () => {
+        const state = await fetchState(page);
+        const obs = state.rooms.find((r) => r.id === 'observatory');
+        return (
+          state.enableFloor3 === false &&
+          obs !== undefined &&
+          obs.notes.some((n) => n.title === 'Untitled Note')
+        );
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+
+  // Reload: hydrated state still carries the room + note, and the UI
+  // lists it (KnowledgeDrawer renders every room, including hidden ones).
+  await page.reload();
+  await expect(
+    page.getByRole('navigation', { name: 'Manor controls' }),
+  ).toBeVisible({ timeout: 45_000 });
+  await page.getByRole('button', { name: 'Knowledge' }).click();
+  await page.getByRole('button', { name: 'Sky Observatory' }).click();
+  await expect(page.getByText('Untitled Note')).toBeVisible();
+});
+
+test('malformed workflow JSON import surfaces an inline alert, no crash', async ({
+  page,
+}) => {
+  await gotoManor(page);
+
+  await page.getByRole('button', { name: 'LangGraph' }).click();
+  await page.getByRole('button', { name: 'Import JSON' }).click();
+  await page
+    .locator('input[type="file"][accept=".json"]')
+    .setInputFiles('tests/e2e/fixtures/malformed-workflow.json');
+
+  await expect(
+    page.getByText('Import failed: file is not valid JSON.'),
+  ).toBeVisible();
+  // Drawer stays alive and reusable after the failed import.
+  await expect(page.getByRole('button', { name: 'Import JSON' })).toBeVisible();
+});
+
+test('clean load: WebGL2 scene within §5.1 budgets, zero console errors', async ({
+  page,
+}) => {
+  const problems: string[] = [];
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error') {
+      problems.push(`console: ${m.text()} @ ${m.location().url}`);
+    }
+  });
+
+  await gotoManor(page);
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as {
+        __manorRendererInfo?: { render: { calls: number } };
+      };
+      return (w.__manorRendererInfo?.render.calls ?? 0) > 0;
+    },
+    undefined,
+    { timeout: 90_000 },
+  );
+
+  const render = await page.evaluate(() => {
+    const w = window as unknown as {
+      __manorRendererInfo?: { render: { calls: number; triangles: number } };
+    };
+    return w.__manorRendererInfo
+      ? { ...w.__manorRendererInfo.render }
+      : null;
+  });
+  if (!render) throw new Error('renderer.info missing after first frame');
+  // §5.1 desktop budgets (F-08): ≤180 draw calls, ≤250k triangles.
+  expect(render.calls).toBeLessThanOrEqual(180);
+  expect(render.triangles).toBeLessThanOrEqual(250_000);
+
+  const webgl2 = await page.evaluate(() => {
+    const canvas = document.querySelector('canvas');
+    return !!canvas && !!canvas.getContext('webgl2');
+  });
+  expect(webgl2).toBe(true);
+
+  // Allow only known non-app noise: the missing favicon and the Google
+  // Fonts CDN, which this sandbox's network policy blocks (layout still
+  // falls back to system fonts; F-16 migrates this to next/font).
+  const noise = problems.filter(
+    (p) => !/favicon/i.test(p) && !/fonts\.(googleapis|gstatic)\.com/.test(p),
+  );
+  expect(noise).toEqual([]);
+});

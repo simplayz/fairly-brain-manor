@@ -1,6 +1,12 @@
 'use client';
 
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -20,6 +26,7 @@ import {
 } from '@/lib/three/fairy-avatar';
 import { buildStorybookManor, ManorSceneHandles } from '@/lib/three/manor-builder';
 import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
+import { shortestArcDelta } from '@/lib/three/math-helpers';
 
 export interface ManorViewportHandle {
   exportCurrentFairyGlb: () => Promise<ArrayBuffer>;
@@ -43,6 +50,8 @@ interface ManorViewportProps {
   onSelectItem: (itemId: string | null, roomId?: string) => void;
   onClickFairy: () => void;
   onReady?: () => void;
+  /** Surfaced when a custom .glb fails to parse (F-10 — never silent). */
+  onCustomGlbError?: (message: string) => void;
 }
 
 const _camGoal = new THREE.Vector3();
@@ -148,10 +157,10 @@ function getPresetPose(
   };
 }
 
-export const ManorViewport = React.forwardRef<
+const ManorViewportInner = React.forwardRef<
   ManorViewportHandle,
   ManorViewportProps
->(function ManorViewport(
+>(function ManorViewportInner(
   {
     state,
     activeRoomId,
@@ -166,17 +175,20 @@ export const ManorViewport = React.forwardRef<
     onSelectItem,
     onClickFairy,
     onReady,
+    onCustomGlbError,
   },
   ref,
 ) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
 
   // Refs holding mutable scene state so React updates never tear down WebGL
   const stateRef = useRef(state);
   const onSelectRoomRef = useRef(onSelectRoom);
   const onSelectItemRef = useRef(onSelectItem);
   const onClickFairyRef = useRef(onClickFairy);
+  const onCustomGlbErrorRef = useRef(onCustomGlbError);
   const activeRoomIdRef = useRef(activeRoomId);
   const selectedItemIdRef = useRef(selectedItemId);
   const floorViewRef = useRef(floorView);
@@ -189,6 +201,7 @@ export const ManorViewport = React.forwardRef<
   onSelectRoomRef.current = onSelectRoom;
   onSelectItemRef.current = onSelectItem;
   onClickFairyRef.current = onClickFairy;
+  onCustomGlbErrorRef.current = onCustomGlbError;
   activeRoomIdRef.current = activeRoomId;
   selectedItemIdRef.current = selectedItemId;
   floorViewRef.current = floorView;
@@ -213,41 +226,92 @@ export const ManorViewport = React.forwardRef<
     rim: THREE.DirectionalLight;
   } | null>(null);
 
-  const manorGeometryKey = JSON.stringify({
-    themeId: state.themeId,
-    roofColor: state.roofColor,
-    roofAccentColor: state.roofAccentColor,
-    exteriorWallColor: state.exteriorWallColor,
-    shutterColor: state.shutterColor,
-    enableFloor3: state.enableFloor3,
-    rooms: state.rooms.map((r) => ({
-      id: r.id,
-      floor: r.floor,
-      bounds: r.bounds,
-      wallColor: r.wallColor,
-      trimColor: r.trimColor,
-      rugColor: r.rugColor,
-      floorMaterial: r.floorMaterial,
-      lampIntensity: r.lampIntensity,
-      hidden: r.hidden,
-    })),
-    items: state.items,
-  });
+  // Structural key: everything that actually requires rebuilding the manor
+  // mesh. Memoized with granular deps so chat/notes renders never stringify
+  // (F-07), and excludes lampIntensity + item transforms — those are patched
+  // in place by the effect below instead of tearing the scene down.
+  const manorGeometryKey = useMemo(
+    () =>
+      JSON.stringify({
+        themeId: state.themeId,
+        roofColor: state.roofColor,
+        roofAccentColor: state.roofAccentColor,
+        exteriorWallColor: state.exteriorWallColor,
+        shutterColor: state.shutterColor,
+        enableFloor3: state.enableFloor3,
+        rooms: state.rooms.map((r) => ({
+          id: r.id,
+          floor: r.floor,
+          bounds: r.bounds,
+          wallColor: r.wallColor,
+          trimColor: r.trimColor,
+          rugColor: r.rugColor,
+          floorMaterial: r.floorMaterial,
+          hidden: r.hidden,
+        })),
+        items: state.items.map((it) => ({
+          id: it.id,
+          roomId: it.roomId,
+          type: it.type,
+          label: it.label,
+          primaryColor: it.primaryColor,
+          accentColor: it.accentColor,
+          linkedNoteId: it.linkedNoteId ?? null,
+        })),
+      }),
+    [
+      state.themeId,
+      state.roofColor,
+      state.roofAccentColor,
+      state.exteriorWallColor,
+      state.shutterColor,
+      state.enableFloor3,
+      state.rooms,
+      state.items,
+    ],
+  );
 
-  const fairyKey = JSON.stringify({
-    skinColor: state.fairy.skinColor,
-    hairColor: state.fairy.hairColor,
-    hairStyle: state.fairy.hairStyle,
-    dressColor: state.fairy.dressColor,
-    accentColor: state.fairy.accentColor,
-    wingColor: state.fairy.wingColor,
-    wingStyle: state.fairy.wingStyle,
-    wandStyle: state.fairy.wandStyle,
-    scale: state.fairy.scale,
-    voxelDetail: state.fairy.voxelDetail,
-    pixelizeCustomGlb: state.fairy.pixelizeCustomGlb,
-    customGlbName: state.fairy.customGlbName,
-  });
+  // Patchable key: slider-driven fields applied to the live scene handles.
+  const manorPatchKey = useMemo(
+    () =>
+      JSON.stringify({
+        lamps: state.rooms.map((r) => ({ id: r.id, v: r.lampIntensity })),
+        transforms: state.items.map((it) => ({
+          id: it.id,
+          x: it.x,
+          y: it.y,
+          z: it.z,
+          rotationY: it.rotationY,
+          scale: it.scale,
+        })),
+      }),
+    [state.rooms, state.items],
+  );
+
+  const fairyKey = useMemo(
+    () =>
+      JSON.stringify({
+        skinColor: state.fairy.skinColor,
+        hairColor: state.fairy.hairColor,
+        hairStyle: state.fairy.hairStyle,
+        dressColor: state.fairy.dressColor,
+        accentColor: state.fairy.accentColor,
+        wingColor: state.fairy.wingColor,
+        wingStyle: state.fairy.wingStyle,
+        wandStyle: state.fairy.wandStyle,
+        scale: state.fairy.scale,
+        voxelDetail: state.fairy.voxelDetail,
+        pixelizeCustomGlb: state.fairy.pixelizeCustomGlb,
+        customGlbName: state.fairy.customGlbName,
+      }),
+    [state.fairy],
+  );
+
+  // Keys the initial build was made with — effects #2/#3 skip when unchanged
+  // so mount (and React 19 StrictMode's double invoke) never rebuilds.
+  const lastManorKeyRef = useRef<string | null>(null);
+  const lastFairyKeyRef = useRef<string | null>(null);
+  const lastGlbBufferRef = useRef<ArrayBuffer | null>(null);
 
   // Expose imperative actions to parent page
   useImperativeHandle(ref, () => ({
@@ -307,18 +371,52 @@ export const ManorViewport = React.forwardRef<
     camera.position.set(3.8, 13.8, 25.4);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      // F-07: no-WebGL browsers must degrade to a readable fallback,
+      // not crash the app.
+      sceneRef.current = null;
+      cameraRef.current = null;
+      setInitError(
+        err instanceof Error && err.message
+          ? `3D view could not start: ${err.message}`
+          : '3D view could not start — WebGL is unavailable on this device.',
+      );
+      return;
+    }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = initialMood.exposure;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    // F-08 mobile tier (§5.1): coarse-pointer devices cap dpr at 1.5 and
+    // use 1024² shadow maps; desktop keeps dpr ≤ 2 and 2048².
+    const isMobileTier = (() => {
+      try {
+        return window.matchMedia('(pointer: coarse)').matches;
+      } catch {
+        return false;
+      }
+    })();
+    renderer.setPixelRatio(
+      isSoftwareGl
+        ? 1
+        : Math.min(window.devicePixelRatio, isMobileTier ? 1.5 : 2),
+    );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(width, height);
     rendererRef.current = renderer;
+    // E2E observability (F-14): Playwright reads `renderer.info.render` for
+    // the §5.1 budget assertion. Read-only reference, cleared on dispose.
+    (
+      window as unknown as {
+        __manorRendererInfo?: THREE.WebGLRenderer['info'];
+      }
+    ).__manorRendererInfo = renderer.info;
 
     container.appendChild(renderer.domElement);
 
@@ -334,9 +432,11 @@ export const ManorViewport = React.forwardRef<
 
     // Studio PBR environment reflections via RoomEnvironment (zero external HDRs)
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const roomEnv = new RoomEnvironment();
+    const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
     scene.environment = envTex;
     pmrem.dispose();
+    roomEnv.dispose(); // F-07: dispose the env scene's own GPU buffers
 
     // Balanced warm/cool 3-point lighting rig
     const hemi = new THREE.HemisphereLight(
@@ -352,8 +452,8 @@ export const ManorViewport = React.forwardRef<
     );
     key.position.set(12, 18, 14);
     key.castShadow = !isSoftwareGl;
-    key.shadow.mapSize.width = 2048;
-    key.shadow.mapSize.height = 2048;
+    key.shadow.mapSize.width = isMobileTier ? 1024 : 2048;
+    key.shadow.mapSize.height = isMobileTier ? 1024 : 2048;
     const d = 16;
     key.shadow.camera.left = -d;
     key.shadow.camera.right = d;
@@ -401,6 +501,12 @@ export const ManorViewport = React.forwardRef<
     scene.add(fairyRig.root);
     fairyRigRef.current = fairyRig;
 
+    // Record which keys this initial build satisfies so effects #2/#3 skip
+    // their first invocation instead of disposing + rebuilding (F-07).
+    lastManorKeyRef.current = manorGeometryKey;
+    lastFairyKeyRef.current = fairyKey;
+    lastGlbBufferRef.current = customGlbBuffer;
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -411,6 +517,32 @@ export const ManorViewport = React.forwardRef<
     let downX = 0;
     let downY = 0;
     let lastHoverCheck = 0;
+
+    // F-12: visibility must be checked through the whole ancestor chain —
+    // a hidden cutaway floor leaves its children `.visible === true`.
+    const isVisibleInHierarchy = (obj: THREE.Object3D): boolean => {
+      let n: THREE.Object3D | null = obj;
+      while (n) {
+        if (!n.visible) return false;
+        n = n.parent;
+      }
+      return true;
+    };
+    const floorGroupFor = (
+      m: ManorSceneHandles,
+      floor: 1 | 2 | 3,
+    ): THREE.Group =>
+      floor === 1 ? m.floor1Group : floor === 2 ? m.floor2Group : m.floor3Group;
+    // Items are root-level groups (their floor is derived from the room),
+    // so ancestor walking alone can't hide them with the cutaway.
+    const itemIsShown = (m: ManorSceneHandles, g: THREE.Object3D): boolean => {
+      if (!isVisibleInHierarchy(g)) return false;
+      const rid = g.userData?.roomId as string | undefined;
+      if (!rid) return true;
+      const room = stateRef.current.rooms.find((r) => r.id === rid);
+      if (!room) return true;
+      return floorGroupFor(m, room.floor).visible;
+    };
 
     const handlePointerDown = (e: PointerEvent) => {
       downX = e.clientX;
@@ -454,7 +586,9 @@ export const ManorViewport = React.forwardRef<
       if (!m) return;
 
       // 2. Check furniture items next
-      const itemTargets = Array.from(m.itemGroups.values()).filter((g) => g.visible);
+      const itemTargets = Array.from(m.itemGroups.values()).filter((g) =>
+        itemIsShown(m, g),
+      );
       const itemHits = raycaster.intersectObjects(itemTargets, true);
       for (const hit of itemHits) {
         const itemId = hit.object.userData?.itemId as string | undefined;
@@ -465,9 +599,9 @@ export const ManorViewport = React.forwardRef<
         }
       }
 
-      // 3. Check room floors
+      // 3. Check room floors (ancestor visibility, not a fixed 2-level hop)
       const roomHits = raycaster.intersectObjects(
-        m.roomHitTargets.filter((t) => t.parent?.parent?.visible !== false),
+        m.roomHitTargets.filter((t) => isVisibleInHierarchy(t)),
         false,
       );
       if (roomHits.length > 0) {
@@ -503,8 +637,14 @@ export const ManorViewport = React.forwardRef<
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current[e.code] = false;
     };
+    // F-12: alt-tabbing mid-flight must not leave keys stuck down — the
+    // keyup event goes to the window that regains focus.
+    const onWindowBlur = () => {
+      keysRef.current = {};
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
@@ -515,31 +655,111 @@ export const ManorViewport = React.forwardRef<
     };
     window.addEventListener('resize', onResize);
 
-    // Lossless frame loop with software-WebGL pacing via afterDraw
+    // Lossless frame loop with software-WebGL pacing via afterDraw.
+    // F-07: exactly one pending frame handle (`pending`), the loop pauses
+    // while `document.hidden` (no GPU/battery drain in background tabs), and
+    // fence-sync objects are deleted on every path — including teardown
+    // while still unsignaled. Falls back to a plain timer when WebGL2
+    // fences are unavailable instead of assuming them.
     let frameId = 0;
     let disposed = false;
+    let rafPaused = false;
+    let pending = false;
+    let pendingSync: WebGLSync | null = null;
     const clock = new THREE.Clock();
     let elapsed = 0;
 
-    function afterDraw(cb: () => void) {
+    const clearPending = () => {
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      if (pendingSync) {
+        try {
+          const gl = renderer.getContext() as WebGL2RenderingContext;
+          if (typeof gl.deleteSync === 'function') gl.deleteSync(pendingSync);
+        } catch {
+          /* context already lost */
+        }
+        pendingSync = null;
+      }
+      pending = false;
+    };
+
+    function scheduleNext(delayMs = 0) {
+      if (disposed || rafPaused || pending) return;
+      pending = true;
+      if (delayMs > 0) {
+        frameId = window.setTimeout(() => {
+          pending = false;
+          tick();
+        }, delayMs);
+      } else {
+        frameId = requestAnimationFrame(() => {
+          pending = false;
+          tick();
+        });
+      }
+    }
+
+    function afterDraw() {
       const gl = renderer.getContext() as WebGL2RenderingContext;
+      const canFence =
+        typeof gl.fenceSync === 'function' &&
+        typeof gl.SYNC_GPU_COMMANDS_COMPLETE !== 'undefined';
+      if (!canFence) {
+        scheduleNext(90);
+        return;
+      }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      pendingSync = sync;
+      pending = true;
       gl.flush();
       const poll = () => {
-        if (disposed) return;
-        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (disposed || rafPaused || !sync) {
+          if (sync) {
+            try {
+              gl.deleteSync(sync);
+            } catch {
+              /* context already lost */
+            }
+          }
+          if (pendingSync === sync) pendingSync = null;
+          pending = false;
+          return;
+        }
+        const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (status === gl.UNSIGNALED) {
           frameId = window.setTimeout(poll, 5);
         } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          try {
+            gl.deleteSync(sync);
+          } catch {
+            /* context already lost */
+          }
+          if (pendingSync === sync) pendingSync = null;
+          pending = false;
+          scheduleNext(80);
         }
       };
       frameId = window.setTimeout(poll, 5);
     }
 
+    // Pause/resume with tab visibility (F-07): hidden ⇒ cancel the pending
+    // frame and fence; visible ⇒ restart cleanly with a fresh delta so the
+    // camera/fairy don't jump across the hidden interval.
+    const handleVisibility = () => {
+      if (document.hidden) {
+        rafPaused = true;
+        clearPending();
+      } else if (rafPaused && !disposed) {
+        rafPaused = false;
+        clock.getDelta();
+        scheduleNext();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     function tick() {
-      if (disposed) return;
+      if (disposed || rafPaused) return;
       const dt = Math.min(0.05, clock.getDelta());
       elapsed += dt;
 
@@ -551,7 +771,8 @@ export const ManorViewport = React.forwardRef<
       if (keys['KeyA'] || keys['ArrowLeft']) _moveDir.x -= 1;
       if (keys['KeyD'] || keys['ArrowRight']) _moveDir.x += 1;
       if (keys['Space'] || keys['KeyE']) _moveDir.y += 1;
-      if (keys['ShiftLeft'] || keys['KeyQ']) _moveDir.y -= 1;
+      if (keys['ShiftLeft'] || keys['ShiftRight'] || keys['KeyQ'])
+        _moveDir.y -= 1;
 
       const fairy = fairyRigRef.current;
       const mode = fairyModeRef.current;
@@ -577,7 +798,10 @@ export const ManorViewport = React.forwardRef<
             camera.position.x - fairyPosRef.current.x,
             camera.position.z - fairyPosRef.current.z,
           );
-          fairy.root.rotation.y = THREE.MathUtils.lerp(fairy.root.rotation.y, faceYaw, damp);
+          // Shortest-arc yaw: plain lerp spins the long way across the
+          // ±π seam (up to ~360°) (F-12).
+          fairy.root.rotation.y +=
+            shortestArcDelta(fairy.root.rotation.y, faceYaw) * damp;
         }
       } else if (_moveDir.lengthSq() > 0) {
         _moveDir.normalize().multiplyScalar(fairySpeed * dt);
@@ -621,6 +845,7 @@ export const ManorViewport = React.forwardRef<
           stateRef.current.fairy.sparkleTrail,
           activeExpr,
           fairyHoveredRef.current,
+          dt,
         );
       }
 
@@ -641,35 +866,50 @@ export const ManorViewport = React.forwardRef<
       const m = manorRef.current;
       if (m) {
         const fv = floorViewRef.current;
-        m.floor1Group.visible = fv === 'all' || fv === 'floor1' || fv === 'exterior';
-        m.floor2Group.visible = fv === 'all' || fv === 'floor2' || fv === 'exterior';
+        m.floor1Group.visible = fv === 'all' || fv === 'floor1';
+        m.floor2Group.visible = fv === 'all' || fv === 'floor2';
         m.floor3Group.visible =
-          stateRef.current.enableFloor3 &&
-          (fv === 'all' || fv === 'floor3' || fv === 'exterior');
-        m.roofGroup.visible = fv === 'exterior' || fv === 'all';
+          stateRef.current.enableFloor3 && (fv === 'all' || fv === 'floor3');
+        m.roofGroup.visible = fv === 'all';
         m.updateAtmosphere(elapsed);
 
-        // Update selection ring
+        // Update selection ring — hidden with its floor's cutaway (F-12)
         const selId = selectedItemIdRef.current;
         if (selId && m.itemGroups.has(selId)) {
           const ig = m.itemGroups.get(selId)!;
-          m.selectionRing.visible = true;
-          m.selectionRing.position.set(ig.position.x, ig.position.y + 0.04, ig.position.z);
+          const rid = ig.userData?.roomId as string | undefined;
+          const selRoom = rid
+            ? stateRef.current.rooms.find((r) => r.id === rid)
+            : null;
+          const ringShown =
+            isVisibleInHierarchy(ig) &&
+            (!selRoom || floorGroupFor(m, selRoom.floor).visible);
+          m.selectionRing.visible = ringShown;
+          if (ringShown) {
+            m.selectionRing.position.set(
+              ig.position.x,
+              ig.position.y + 0.04,
+              ig.position.z,
+            );
+          }
         } else {
           m.selectionRing.visible = false;
         }
 
-        // Update active room ring
+        // Update active room ring — hidden with its floor's cutaway (F-12)
         const aRoom = activeRoomIdRef.current
           ? stateRef.current.rooms.find((r) => r.id === activeRoomIdRef.current)
           : null;
         if (aRoom) {
-          m.activeRoomRing.visible = true;
-          m.activeRoomRing.position.set(
-            aRoom.bounds.cx,
-            aRoom.bounds.cy + 0.03,
-            aRoom.bounds.cz + 0.25,
-          );
+          const roomRingShown = floorGroupFor(m, aRoom.floor).visible;
+          m.activeRoomRing.visible = roomRingShown;
+          if (roomRingShown) {
+            m.activeRoomRing.position.set(
+              aRoom.bounds.cx,
+              aRoom.bounds.cy + 0.03,
+              aRoom.bounds.cz + 0.25,
+            );
+          }
         } else {
           m.activeRoomRing.visible = false;
         }
@@ -678,20 +918,22 @@ export const ManorViewport = React.forwardRef<
       controls.update();
       renderer.render(scene, camera);
 
-      if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      if (isSoftwareGl) afterDraw();
+      else scheduleNext();
     }
 
     onReady?.();
-    frameId = requestAnimationFrame(tick);
+    scheduleNext();
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      rafPaused = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearPending();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
@@ -706,6 +948,21 @@ export const ManorViewport = React.forwardRef<
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
+      // Drop scene handles so post-unmount effects can never touch
+      // disposed resources (and StrictMode re-init starts clean).
+      sceneRef.current = null;
+      cameraRef.current = null;
+      controlsRef.current = null;
+      rendererRef.current = null;
+      (
+        window as unknown as {
+          __manorRendererInfo?: THREE.WebGLRenderer['info'];
+        }
+      ).__manorRendererInfo = undefined;
+      texturesRef.current = null;
+      manorRef.current = null;
+      fairyRigRef.current = null;
+      lightsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -715,6 +972,10 @@ export const ManorViewport = React.forwardRef<
     const scene = sceneRef.current;
     const textures = texturesRef.current;
     if (!scene || !textures) return;
+    // Skip when the live scene already matches this key — the initial mount
+    // (and StrictMode's re-invocation) must not dispose + rebuild (F-07).
+    if (lastManorKeyRef.current === manorGeometryKey) return;
+    lastManorKeyRef.current = manorGeometryKey;
 
     if (manorRef.current) {
       scene.remove(manorRef.current.root);
@@ -734,10 +995,43 @@ export const ManorViewport = React.forwardRef<
     });
   }, [manorGeometryKey]);
 
+  // 2b. Patch slider edits (lamp intensity, furniture x/z/rotation/scale)
+  // directly onto the live scene handles — never a full rebuild (F-07).
+  useEffect(() => {
+    const m = manorRef.current;
+    if (!m) return;
+    for (const it of stateRef.current.items) {
+      const g = m.itemGroups.get(it.id);
+      if (!g) continue;
+      g.position.set(it.x, it.y, it.z);
+      g.rotation.y = it.rotationY;
+      g.scale.setScalar(it.scale);
+    }
+    for (const r of stateRef.current.rooms) {
+      const light = m.roomGlowLights.get(r.id);
+      if (!light) continue;
+      // Mirrors the build-time intensity (lampIntensity * 2.15); the
+      // per-frame atmosphere update applies the flicker on top.
+      const base = r.lampIntensity * 2.15;
+      light.userData.baseIntensity = base;
+      light.intensity = base;
+    }
+  }, [manorPatchKey]);
+
   // 3. Rebuild pixelized fairy avatar (or load custom GLB) when customized
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
+    // Skip when the live rig already matches — mount/StrictMode must not
+    // dispose + rebuild the fairy either (F-07).
+    if (
+      fairyKey === lastFairyKeyRef.current &&
+      customGlbBuffer === lastGlbBufferRef.current
+    ) {
+      return;
+    }
+    lastFairyKeyRef.current = fairyKey;
+    lastGlbBufferRef.current = customGlbBuffer;
     let cancelled = false;
 
     const replaceRig = (newRig: FairyAvatarRig) => {
@@ -757,8 +1051,14 @@ export const ManorViewport = React.forwardRef<
     if (customGlbBuffer && stateRef.current.fairy.customGlbName) {
       loadCustomFairyGlb(customGlbBuffer.slice(0), stateRef.current.fairy)
         .then(replaceRig)
-        .catch(() => {
+        .catch((err: unknown) => {
+          // Fall back to the built-in fairy and tell the user (F-10).
           replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
+          onCustomGlbErrorRef.current?.(
+            err instanceof Error && err.message
+              ? `Custom GLB could not be rendered: ${err.message} Falling back to the built-in fairy.`
+              : 'Custom GLB could not be rendered. Falling back to the built-in fairy.',
+          );
         });
     } else {
       replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
@@ -807,22 +1107,76 @@ export const ManorViewport = React.forwardRef<
   }, [cameraPreset]);
 
   return (
-    <div className="relative w-full h-full">
+    <div className="relative w-full h-full select-none">
       <div
         ref={mountRef}
         className="w-full h-full cursor-grab active:cursor-grabbing"
         aria-label="Interactive 3D Storybook Manor"
       />
-      {contextLost && (
+      {(contextLost || initError) && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#f5ede0] text-[#3a3026] p-8">
           <div className="max-w-sm text-center space-y-2">
-            <h2 className="font-display text-xl font-semibold">3D View Paused</h2>
+            <h2 className="font-display text-xl font-semibold">
+              {initError ? '3D View Unavailable' : '3D View Paused'}
+            </h2>
             <p className="text-sm text-[#6b5a4b]">
-              The WebGL graphics context was interrupted. Refresh the page if it does not restore automatically.
+              {initError ??
+                'The WebGL graphics context was interrupted. Refresh the page if it does not restore automatically.'}
             </p>
           </div>
         </div>
       )}
     </div>
+  );
+});
+
+/**
+ * F-07: any render-phase or effect error inside the viewport (scene build,
+ * GPU alloc) degrades to a readable fallback instead of unmounting the app.
+ */
+class ViewportErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('ManorViewport crashed:', error);
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="relative w-full h-full">
+          <div className="absolute inset-0 flex items-center justify-center bg-[#f5ede0] text-[#3a3026] p-8">
+            <div className="max-w-sm text-center space-y-2">
+              <h2 className="font-display text-xl font-semibold">
+                3D View Unavailable
+              </h2>
+              <p className="text-sm text-[#6b5a4b]">
+                The 3D scene could not start on this device. Try a browser
+                with WebGL enabled, or refresh to retry.
+              </p>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const ManorViewport = React.forwardRef<
+  ManorViewportHandle,
+  ManorViewportProps
+>(function ManorViewport(props, ref) {
+  return (
+    <ViewportErrorBoundary>
+      <ManorViewportInner ref={ref} {...props} />
+    </ViewportErrorBoundary>
   );
 });
