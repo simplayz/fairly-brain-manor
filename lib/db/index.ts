@@ -3,6 +3,7 @@ import path from 'path';
 import { createClient, Client } from '@libsql/client';
 import { asc, eq } from 'drizzle-orm';
 import { drizzle, LibSQLDatabase } from 'drizzle-orm/libsql';
+import { migrate } from 'drizzle-orm/libsql/migrator';
 import { DEFAULT_MANOR_STATE } from '../default-data';
 import { RevisionConflictError } from '../domain/errors';
 import {
@@ -23,7 +24,12 @@ const globalForDb = globalThis as unknown as {
   manorLibsqlClient?: Client;
   manorDrizzleDb?: LibSQLDatabase;
   manorDbInitPromise?: Promise<void>;
+  /** True once bootstrap (PRAGMAs + versioned migrations) has completed. */
+  manorSchemaReady?: boolean;
 };
+
+/** Versioned drizzle-kit migrations (F-09) — generated into `drizzle/`. */
+const MIGRATIONS_FOLDER = path.resolve(process.cwd(), 'drizzle');
 
 /**
  * Current persisted layout version. v6 adds additive columns
@@ -61,6 +67,13 @@ export function getLibsqlClient(): Client {
     globalForDb.manorLibsqlClient = createClient({
       url,
       ...(authToken ? { authToken } : {}),
+      // F-09: `timeout` is the busy timeout for local `file:` databases
+      // (ignored remotely, AGENTS §3.1), and `concurrency: 1` gives the
+      // pool a single connection so connection-level PRAGMAs (foreign_keys,
+      // busy_timeout) apply to every operation — the pool default (20)
+      // hands out fresh connections that never saw them.
+      timeout: 5_000,
+      concurrency: 1,
     });
   }
   return globalForDb.manorLibsqlClient;
@@ -68,125 +81,35 @@ export function getLibsqlClient(): Client {
 
 export function getDb(): LibSQLDatabase {
   if (!globalForDb.manorDrizzleDb) {
+    // Plain `select()` queries only — this drizzle-rc's libsql driver omits
+    // the relational `schema` config (Omit<DrizzleConfig, 'schema'>), and
+    // `db.query` is never used.
     globalForDb.manorDrizzleDb = drizzle({ client: getLibsqlClient() });
   }
   return globalForDb.manorDrizzleDb;
 }
 
-async function createTables(client: Client): Promise<void> {
+/**
+ * One-time schema bootstrap (F-09):
+ *  1. PRAGMAs — FKs always; WAL for local files only (preserves
+ *     `file::memory:` and remote libSQL URLs, AGENTS §3.1). The busy
+ *     timeout comes from the client itself (`timeout: 5000`).
+ *  2. Versioned drizzle-kit migrations from `drizzle/` (journaled once —
+ *     no more throwing DDL on every save).
+ *  3. Guarded additive ALTERs for pre-journal legacy databases.
+ */
+async function bootstrapSchema(client: Client, db: LibSQLDatabase): Promise<void> {
   await client.execute('PRAGMA foreign_keys = ON;');
-  await client.executeMultiple(`
-    CREATE TABLE IF NOT EXISTS manor_settings (
-      id TEXT PRIMARY KEY,
-      version INTEGER NOT NULL DEFAULT 1,
-      manor_name TEXT NOT NULL,
-      theme_id TEXT NOT NULL DEFAULT 'rosewater',
-      roof_color TEXT NOT NULL,
-      roof_accent_color TEXT NOT NULL,
-      exterior_wall_color TEXT NOT NULL,
-      shutter_color TEXT NOT NULL,
-      enable_floor_3 INTEGER NOT NULL DEFAULT 0,
-      fairy_json TEXT NOT NULL,
-      revision INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
+  const url = resolveDatabaseUrl();
+  const isLocalFile =
+    url.startsWith('file:') &&
+    url !== 'file::memory:' &&
+    !url.endsWith(':memory:');
+  if (isLocalFile) {
+    await client.execute('PRAGMA journal_mode = WAL;');
+  }
 
-    CREATE TABLE IF NOT EXISTS rooms (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      floor INTEGER NOT NULL DEFAULT 1,
-      description TEXT NOT NULL DEFAULT '',
-      bounds_json TEXT NOT NULL,
-      wall_color TEXT NOT NULL,
-      trim_color TEXT NOT NULL,
-      rug_color TEXT NOT NULL,
-      floor_material TEXT NOT NULL DEFAULT 'oak',
-      lamp_intensity REAL NOT NULL DEFAULT 1.4,
-      sub_agent_name TEXT NOT NULL,
-      sub_agent_role TEXT NOT NULL,
-      system_prompt TEXT NOT NULL,
-      is_custom INTEGER NOT NULL DEFAULT 0,
-      hidden INTEGER NOT NULL DEFAULT 0,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS room_items (
-      id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL,
-      type TEXT NOT NULL,
-      label TEXT NOT NULL,
-      x REAL NOT NULL DEFAULT 0,
-      y REAL NOT NULL DEFAULT 0,
-      z REAL NOT NULL DEFAULT 0,
-      rotation_y REAL NOT NULL DEFAULT 0,
-      scale REAL NOT NULL DEFAULT 1,
-      primary_color TEXT NOT NULL,
-      accent_color TEXT NOT NULL,
-      linked_note_id TEXT,
-      updated_at TEXT NOT NULL,
-      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS knowledge_notes (
-      id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      content TEXT NOT NULL,
-      tags_json TEXT NOT NULL DEFAULT '[]',
-      pinned INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL,
-      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS knowledge_resources (
-      id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'link',
-      url_or_ref TEXT NOT NULL,
-      summary TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL,
-      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS room_tasks (
-      id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      completed INTEGER NOT NULL DEFAULT 0,
-      priority TEXT NOT NULL DEFAULT 'medium',
-      due_date TEXT,
-      updated_at TEXT NOT NULL,
-      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS workflows (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT NOT NULL,
-      state_fields_json TEXT NOT NULL,
-      nodes_json TEXT NOT NULL,
-      edges_json TEXT NOT NULL,
-      is_active INTEGER NOT NULL DEFAULT 1,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS chat_messages (
-      id TEXT PRIMARY KEY,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      timestamp TEXT NOT NULL,
-      steps_json TEXT,
-      visited_rooms_json TEXT,
-      suggested_tasks_json TEXT,
-      suggested_note_json TEXT,
-      hitl_json TEXT,
-      is_intake INTEGER NOT NULL DEFAULT 0,
-      thread_id TEXT,
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-  `);
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
 
   // Safe additive migrations for pre-existing manor.db files (AGENTS §3.1).
   const additiveMigrations = [
@@ -211,7 +134,8 @@ export async function ensureManorDb(): Promise<LibSQLDatabase> {
 
   if (!globalForDb.manorDbInitPromise) {
     globalForDb.manorDbInitPromise = (async () => {
-      await createTables(client);
+      await bootstrapSchema(client, db);
+      globalForDb.manorSchemaReady = true;
       const existing = await db
         .select({ id: schema.manorSettings.id })
         .from(schema.manorSettings)
@@ -483,11 +407,15 @@ export async function readManorStateFromDb(): Promise<ManorState> {
 export async function writeManorStateToDb(
   state: ManorState,
 ): Promise<{ savedAt: string; revision: number }> {
-  const client = getLibsqlClient();
   const db = getDb();
   const now = new Date().toISOString();
 
-  await createTables(client);
+  // F-09: schema bootstrap runs exactly once per process — writes never
+  // re-execute DDL. (Re-entrancy safe: the seed write inside ensureManorDb
+  // sees manorSchemaReady already set, so no deadlock.)
+  if (!globalForDb.manorSchemaReady) {
+    await ensureManorDb();
+  }
 
   const result = await db.transaction(async (tx) => {
     // Optimistic concurrency: state.revision (when present) must match the
@@ -644,9 +572,11 @@ export async function writeManorStateToDb(
       updatedAt: state.workflow.updatedAt || now,
     });
 
-    const recentChat = state.chatHistory.slice(-80);
-    for (let i = 0; i < recentChat.length; i++) {
-      const m = recentChat[i];
+    // F-09: persist the FULL chat history — the old `slice(-80)` silently
+    // discarded older conversations on every save.
+    const persistedChat = state.chatHistory;
+    for (let i = 0; i < persistedChat.length; i++) {
+      const m = persistedChat[i];
       await tx.insert(schema.chatMessages).values({
         id: m.id,
         role: m.role,

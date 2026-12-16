@@ -21,6 +21,11 @@ const nextConfig: NextConfig = {
     ],
   },
   output: 'standalone',
+  // Ship versioned SQL migrations with the standalone server bundle so
+  // `migrate()` works at runtime (F-09).
+  outputFileTracingIncludes: {
+    '/**': ['./drizzle/**'],
+  },
   transpilePackages: ['motion'],
   webpack: (config, {dev}) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.

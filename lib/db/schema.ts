@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const manorSettings = sqliteTable('manor_settings', {
   id: text('id').primaryKey(),
@@ -49,9 +49,13 @@ export const roomItems = sqliteTable('room_items', {
   scale: real('scale').notNull().default(1),
   primaryColor: text('primary_color').notNull(),
   accentColor: text('accent_color').notNull(),
-  linkedNoteId: text('linked_note_id'),
+  linkedNoteId: text('linked_note_id').references(
+    () => knowledgeNotes.id,
+    { onDelete: 'set null' },
+  ),
   updatedAt: text('updated_at').notNull(),
-});
+},
+(t) => [index('idx_room_items_room').on(t.roomId)]);
 
 export const knowledgeNotes = sqliteTable('knowledge_notes', {
   id: text('id').primaryKey(),
@@ -63,7 +67,8 @@ export const knowledgeNotes = sqliteTable('knowledge_notes', {
   tagsJson: text('tags_json').notNull().default('[]'),
   pinned: integer('pinned').notNull().default(0),
   updatedAt: text('updated_at').notNull(),
-});
+},
+(t) => [index('idx_knowledge_notes_room').on(t.roomId)]);
 
 export const knowledgeResources = sqliteTable('knowledge_resources', {
   id: text('id').primaryKey(),
@@ -75,7 +80,8 @@ export const knowledgeResources = sqliteTable('knowledge_resources', {
   urlOrRef: text('url_or_ref').notNull(),
   summary: text('summary').notNull().default(''),
   updatedAt: text('updated_at').notNull(),
-});
+},
+(t) => [index('idx_knowledge_resources_room').on(t.roomId)]);
 
 export const roomTasks = sqliteTable('room_tasks', {
   id: text('id').primaryKey(),
@@ -87,7 +93,8 @@ export const roomTasks = sqliteTable('room_tasks', {
   priority: text('priority').notNull().default('medium'),
   dueDate: text('due_date'),
   updatedAt: text('updated_at').notNull(),
-});
+},
+(t) => [index('idx_room_tasks_room').on(t.roomId)]);
 
 export const workflows = sqliteTable('workflows', {
   id: text('id').primaryKey(),
@@ -113,4 +120,5 @@ export const chatMessages = sqliteTable('chat_messages', {
   isIntake: integer('is_intake').notNull().default(0),
   threadId: text('thread_id'),
   sortOrder: integer('sort_order').notNull().default(0),
-});
+},
+(t) => [index('idx_chat_messages_sort').on(t.sortOrder)]);
