@@ -14,6 +14,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
@@ -49,7 +50,7 @@ interface FairyChatBoxProps {
 
 const STARTER_PROMPTS = [
   'Plan my week (ask me first)',
-  'Organize my Turret inbox links',
+  'Organize my Vault inbox links',
   'Summarize Library notes into tasks',
 ];
 
@@ -78,6 +79,12 @@ export function FairyChatBox({
   const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
   const [addedTasks, setAddedTasks] = useState<Record<string, boolean>>({});
   const [addedNotes, setAddedNotes] = useState<Record<string, boolean>>({});
+  // Accept state must survive re-opens and reloads: OR the local click map
+  // with what the rooms already hold (F-13).
+  const taskAlreadyInRooms = (t: { title: string }) =>
+    rooms.some((r) => r.tasks.some((x) => x.title === t.title));
+  const noteAlreadyInRooms = (n: { title: string }) =>
+    rooms.some((r) => r.notes.some((x) => x.title === n.title));
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,7 +137,7 @@ export function FairyChatBox({
             className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
             style={{
               backgroundColor: hasPendingHitl ? ui.hitlAccent : ui.accent,
-              color: ui.accentText,
+              color: hasPendingHitl ? ui.hitlAccentText : ui.accentText,
             }}
           >
             {hasPendingHitl ? (
@@ -203,7 +210,7 @@ export function FairyChatBox({
         )}
 
         {/* Quick intake chips when empty or idle */}
-        {chatHistory.length <= 1 && !hasPendingHitl && (
+        {shouldShowStarterPrompts(chatHistory, hasPendingHitl) && (
           <div className="flex flex-wrap gap-1.5">
             {STARTER_PROMPTS.map((starter) => (
               <button
@@ -472,7 +479,7 @@ export function FairyChatBox({
                           className="flex-1 py-2 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50"
                           style={{
                             backgroundColor: ui.hitlAccent,
-                            color: '#ffffff',
+                            color: ui.hitlAccentText,
                           }}
                         >
                           <Check className="w-3.5 h-3.5" />
@@ -511,7 +518,7 @@ export function FairyChatBox({
                 <div className="w-full space-y-1">
                   {msg.suggestedTasks.map((t, idx) => {
                     const key = `${msg.id}-task-${idx}`;
-                    const done = Boolean(addedTasks[key]);
+                    const done = Boolean(addedTasks[key]) || taskAlreadyInRooms(t);
                     const roomName =
                       rooms.find((r) => r.id === t.roomId)?.name ?? t.roomId;
                     return (
@@ -556,7 +563,10 @@ export function FairyChatBox({
               {!isUser && msg.suggestedNote && (
                 <button
                   type="button"
-                  disabled={Boolean(addedNotes[msg.id])}
+                  disabled={
+                    Boolean(addedNotes[msg.id]) ||
+                    noteAlreadyInRooms(msg.suggestedNote)
+                  }
                   onClick={() => {
                     if (!msg.suggestedNote) return;
                     onAcceptNote(msg.suggestedNote);
@@ -575,7 +585,8 @@ export function FairyChatBox({
                     className="shrink-0 flex items-center gap-0.5 font-semibold"
                     style={{ color: ui.accent }}
                   >
-                    {addedNotes[msg.id] ? (
+                    {addedNotes[msg.id] ||
+                    noteAlreadyInRooms(msg.suggestedNote) ? (
                       <>
                         <Check className="w-3 h-3" /> Saved
                       </>

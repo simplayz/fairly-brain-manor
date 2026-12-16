@@ -81,25 +81,25 @@ export function CustomizeDrawer({
   );
 
   return (
-    <aside className="fixed top-4 right-4 bottom-24 w-[min(390px,calc(100vw-2rem))] bg-[#faf4ea]/97 border border-[#d9cebe] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30">
-      <div className="px-5 pt-4 pb-3 border-b border-[#e5dbcc] flex items-center justify-between">
+    <aside className="fixed top-4 right-4 bottom-24 w-[min(390px,calc(100vw-2rem))] bg-[var(--m-surface)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30">
+      <div className="px-5 pt-4 pb-3 border-b border-[var(--m-border)] flex items-center justify-between">
         <div>
-          <p className="text-xs text-[#7d6c5d]">Manor Customizer</p>
-          <h2 className="font-display text-xl font-semibold text-[#2b221b]">
+          <p className="text-xs text-[var(--m-text-muted)]">Manor Customizer</p>
+          <h2 className="font-display text-xl font-semibold text-[var(--m-text)]">
             Rooms & Items
           </h2>
         </div>
         <button
           onClick={onClose}
           aria-label="Close customizer"
-          className="p-2 rounded-lg text-[#6e5d4e] hover:bg-[#ede3d4]"
+          className="p-2 rounded-lg text-[var(--m-text-muted)] hover:bg-[var(--m-surface-muted)]"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Tabs */}
-      <div className="px-4 py-2.5 border-b border-[#e5dbcc] flex items-center gap-1 bg-[#f4ece0]">
+      <div className="px-4 py-2.5 border-b border-[var(--m-border)] flex items-center gap-1 bg-[var(--m-surface-muted)]">
         {(
           [
             { id: 'room', label: 'Room & Roof' },
@@ -112,8 +112,8 @@ export function CustomizeDrawer({
             onClick={() => setTab(t.id)}
             className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
               tab === t.id
-                ? 'bg-[#2f261e] text-[#faf4ea]'
-                : 'text-[#5f4f41] hover:bg-[#e7dccb]'
+                ? 'bg-[var(--m-text)] text-[var(--m-surface)]'
+                : 'text-[var(--m-text-muted)] hover:bg-[var(--m-surface-muted)]'
             }`}
           >
             {t.label}
@@ -126,7 +126,7 @@ export function CustomizeDrawer({
           <>
             {/* Color Theme Presets */}
             <div className="space-y-2">
-              <span className="text-xs font-semibold text-[#473a2f] block">
+              <span className="text-xs font-semibold text-[var(--m-text)] block">
                 Color Theme
               </span>
               <div className="grid grid-cols-1 gap-1.5">
@@ -139,8 +139,8 @@ export function CustomizeDrawer({
                       onClick={() => onApplyTheme(preset.id)}
                       className={`w-full px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors ${
                         active
-                          ? 'bg-[#2f261e] text-[#faf4ea] border-[#2f261e]'
-                          : 'bg-[#f4ede2] text-[#2b221b] border-[#e2d7c7] hover:bg-[#ebe1d2]'
+                          ? 'bg-[var(--m-text)] text-[var(--m-surface)] border-[var(--m-text)]'
+                          : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] border-[var(--m-border)] hover:bg-[var(--m-surface-muted)]'
                       }`}
                     >
                       <div className="min-w-0">
@@ -150,7 +150,7 @@ export function CustomizeDrawer({
                         </div>
                         <div
                           className={`text-[10px] truncate ${
-                            active ? 'text-[#e3d9c8]' : 'text-[#736355]'
+                            active ? 'text-[var(--m-surface)]' : 'text-[var(--m-text-muted)]'
                           }`}
                         >
                           {preset.subtitle}
@@ -171,12 +171,12 @@ export function CustomizeDrawer({
               </div>
             </div>
 
-            <hr className="border-[#e5dbcc]" />
+            <hr className="border-[var(--m-border)]" />
 
             {/* Active Room Picker */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#473a2f]">
+                <span className="text-xs font-semibold text-[var(--m-text)]">
                   Active Room
                 </span>
                 <button
@@ -195,7 +195,7 @@ export function CustomizeDrawer({
                     className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
                       r.id === room.id
                         ? 'bg-[#6e8a64] text-[#faf7f2]'
-                        : 'bg-[#eee5d7] text-[#4d4034] hover:bg-[#e3d7c5]'
+                        : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] hover:bg-[var(--m-surface-muted)]'
                     }`}
                   >
                     {r.name} · F{r.floor}
@@ -207,13 +207,13 @@ export function CustomizeDrawer({
             {/* Room Name & Delete if custom */}
             <div className="space-y-2">
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-[#5a4b3f]">Room Name</span>
+                <span className="text-xs font-medium text-[var(--m-text-muted)]">Room Name</span>
                 <input
                   value={room.name}
                   onChange={(e) =>
                     onUpdateRoom(room.id, (r) => ({ ...r, name: e.target.value }))
                   }
-                  className="w-full px-3 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                  className="w-full px-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
                 />
               </label>
 
@@ -230,7 +230,7 @@ export function CustomizeDrawer({
 
             {/* Floor Material */}
             <div className="space-y-2">
-              <span className="text-xs font-medium text-[#5a4b3f]">
+              <span className="text-xs font-medium text-[var(--m-text-muted)]">
                 Floor Material
               </span>
               <div className="grid grid-cols-3 gap-1.5">
@@ -242,8 +242,8 @@ export function CustomizeDrawer({
                     }
                     className={`px-2 py-1.5 rounded-md text-[11px] font-medium border transition-colors ${
                       room.floorMaterial === opt.id
-                        ? 'bg-[#2f261e] text-[#faf4ea] border-[#2f261e]'
-                        : 'bg-[#f4ede2] text-[#4d4034] border-[#dcd1c1] hover:bg-[#ebe1d2]'
+                        ? 'bg-[var(--m-text)] text-[var(--m-surface)] border-[var(--m-text)]'
+                        : 'bg-[var(--m-surface-muted)] text-[var(--m-text)] border-[var(--m-border)] hover:bg-[var(--m-surface-muted)]'
                     }`}
                   >
                     {opt.label}
@@ -255,7 +255,7 @@ export function CustomizeDrawer({
             {/* Wall / Trim / Rug Swatches */}
             <div className="space-y-3">
               <div>
-                <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+                <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
                   Wall Plaster Color
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -268,7 +268,7 @@ export function CustomizeDrawer({
                       aria-label={`Wall color ${hex}`}
                       className={`w-7 h-7 rounded-full border-2 transition-transform ${
                         room.wallColor === hex
-                          ? 'border-[#2f261e] scale-110'
+                          ? 'border-[var(--m-text)] scale-110'
                           : 'border-white'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -278,7 +278,7 @@ export function CustomizeDrawer({
               </div>
 
               <div>
-                <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+                <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
                   Wood Trim Color
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -291,7 +291,7 @@ export function CustomizeDrawer({
                       aria-label={`Trim color ${hex}`}
                       className={`w-7 h-7 rounded-full border-2 transition-transform ${
                         room.trimColor === hex
-                          ? 'border-[#2f261e] scale-110'
+                          ? 'border-[var(--m-text)] scale-110'
                           : 'border-white'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -301,7 +301,7 @@ export function CustomizeDrawer({
               </div>
 
               <div>
-                <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+                <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
                   Rug Color
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -314,7 +314,7 @@ export function CustomizeDrawer({
                       aria-label={`Rug color ${hex}`}
                       className={`w-7 h-7 rounded-full border-2 transition-transform ${
                         room.rugColor === hex
-                          ? 'border-[#2f261e] scale-110'
+                          ? 'border-[var(--m-text)] scale-110'
                           : 'border-white'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -326,7 +326,7 @@ export function CustomizeDrawer({
 
             {/* Warm Lamp Intensity */}
             <label className="block space-y-1">
-              <div className="flex justify-between text-xs text-[#5a4b3f] tabular-nums">
+              <div className="flex justify-between text-xs text-[var(--m-text-muted)] tabular-nums">
                 <span>Room Lantern Glow</span>
                 <span>{room.lampIntensity.toFixed(1)}</span>
               </div>
@@ -346,20 +346,20 @@ export function CustomizeDrawer({
               />
             </label>
 
-            <hr className="border-[#e5dbcc]" />
+            <hr className="border-[var(--m-border)]" />
 
             {/* Exterior & Floor 3 Expansion */}
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold text-[#473a2f]">
+              <h3 className="text-xs font-semibold text-[var(--m-text)]">
                 Manor Exterior & Floors
               </h3>
 
-              <label className="flex items-center justify-between p-3 rounded-xl bg-[#f4ede2] border border-[#e2d7c7] cursor-pointer">
+              <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] cursor-pointer">
                 <div>
-                  <div className="text-xs font-medium text-[#2b221b]">
+                  <div className="text-xs font-medium text-[var(--m-text)]">
                     Floor 3: Sky Observatory
                   </div>
-                  <div className="text-[11px] text-[#7a695b]">
+                  <div className="text-[11px] text-[var(--m-text-muted)]">
                     Add the upper lantern strategy tower
                   </div>
                 </div>
@@ -372,7 +372,7 @@ export function CustomizeDrawer({
               </label>
 
               <div>
-                <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+                <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
                   Main Roof Shingles
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -385,7 +385,7 @@ export function CustomizeDrawer({
                       aria-label={`Roof color ${hex}`}
                       className={`w-7 h-7 rounded-full border-2 transition-transform ${
                         state.roofColor === hex
-                          ? 'border-[#2f261e] scale-110'
+                          ? 'border-[var(--m-text)] scale-110'
                           : 'border-white'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -395,7 +395,7 @@ export function CustomizeDrawer({
               </div>
 
               <div>
-                <span className="text-xs font-medium text-[#5a4b3f] block mb-1.5">
+                <span className="text-xs font-medium text-[var(--m-text-muted)] block mb-1.5">
                   Accent Shingles (Turret & Wing)
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -408,7 +408,7 @@ export function CustomizeDrawer({
                       aria-label={`Accent roof color ${hex}`}
                       className={`w-7 h-7 rounded-full border-2 transition-transform ${
                         state.roofAccentColor === hex
-                          ? 'border-[#2f261e] scale-110'
+                          ? 'border-[var(--m-text)] scale-110'
                           : 'border-white'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -424,17 +424,17 @@ export function CustomizeDrawer({
           <>
             {!selectedItem ? (
               <div className="py-8 text-center space-y-2">
-                <p className="text-sm font-medium text-[#3b3026]">
+                <p className="text-sm font-medium text-[var(--m-text)]">
                   No item selected
                 </p>
-                <p className="text-xs text-[#7a695b] max-w-[240px] mx-auto">
+                <p className="text-xs text-[var(--m-text-muted)] max-w-[240px] mx-auto">
                   Click any piece of furniture inside the 3D manor to move, rotate, recolor, or link it to a note.
                 </p>
               </div>
             ) : (
               <div className="space-y-4">
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#5a4b3f]">Label</span>
+                  <span className="text-xs font-medium text-[var(--m-text-muted)]">Label</span>
                   <input
                     value={selectedItem.label}
                     onChange={(e) =>
@@ -443,13 +443,13 @@ export function CustomizeDrawer({
                         label: e.target.value,
                       }))
                     }
-                    className="w-full px-3 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    className="w-full px-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
                   />
                 </label>
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-[#5a4b3f] tabular-nums">
+                    <div className="flex justify-between text-[11px] text-[var(--m-text-muted)] tabular-nums">
                       <span>Position X</span>
                       <span>{selectedItem.x.toFixed(2)}</span>
                     </div>
@@ -469,7 +469,7 @@ export function CustomizeDrawer({
                     />
                   </label>
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-[#5a4b3f] tabular-nums">
+                    <div className="flex justify-between text-[11px] text-[var(--m-text-muted)] tabular-nums">
                       <span>Position Z</span>
                       <span>{selectedItem.z.toFixed(2)}</span>
                     </div>
@@ -492,7 +492,7 @@ export function CustomizeDrawer({
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-[#5a4b3f] tabular-nums">
+                    <div className="flex justify-between text-[11px] text-[var(--m-text-muted)] tabular-nums">
                       <span>Rotate</span>
                       <span>{Math.round((selectedItem.rotationY * 180) / Math.PI)}°</span>
                     </div>
@@ -512,7 +512,7 @@ export function CustomizeDrawer({
                     />
                   </label>
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-[#5a4b3f] tabular-nums">
+                    <div className="flex justify-between text-[11px] text-[var(--m-text-muted)] tabular-nums">
                       <span>Scale</span>
                       <span>{selectedItem.scale.toFixed(2)}x</span>
                     </div>
@@ -535,7 +535,7 @@ export function CustomizeDrawer({
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block space-y-1">
-                    <span className="text-xs font-medium text-[#5a4b3f]">
+                    <span className="text-xs font-medium text-[var(--m-text-muted)]">
                       Primary Color
                     </span>
                     <input
@@ -547,11 +547,11 @@ export function CustomizeDrawer({
                           primaryColor: e.target.value,
                         }))
                       }
-                      className="w-full h-9 rounded-lg border border-[#d6cbb9] cursor-pointer bg-[#f2eadf]"
+                      className="w-full h-9 rounded-lg border border-[var(--m-border)] cursor-pointer bg-[var(--m-surface-muted)]"
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="text-xs font-medium text-[#5a4b3f]">
+                    <span className="text-xs font-medium text-[var(--m-text-muted)]">
                       Accent Color
                     </span>
                     <input
@@ -563,14 +563,14 @@ export function CustomizeDrawer({
                           accentColor: e.target.value,
                         }))
                       }
-                      className="w-full h-9 rounded-lg border border-[#d6cbb9] cursor-pointer bg-[#f2eadf]"
+                      className="w-full h-9 rounded-lg border border-[var(--m-border)] cursor-pointer bg-[var(--m-surface-muted)]"
                     />
                   </label>
                 </div>
 
                 {/* Move item to another room */}
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#5a4b3f]">
+                  <span className="text-xs font-medium text-[var(--m-text-muted)]">
                     Assigned Room
                   </span>
                   <select
@@ -583,7 +583,7 @@ export function CustomizeDrawer({
                         z: 0,
                       }))
                     }
-                    className="w-full px-2.5 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    className="w-full px-2.5 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
                   >
                     {state.rooms.map((r) => (
                       <option key={r.id} value={r.id}>
@@ -596,7 +596,7 @@ export function CustomizeDrawer({
                 {/* F-12: the "link it to a note" affordance promised in the
                     empty-state copy — bind this item to a knowledge note. */}
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#5a4b3f]">
+                  <span className="text-xs font-medium text-[var(--m-text-muted)]">
                     Linked Note
                   </span>
                   <select
@@ -607,7 +607,7 @@ export function CustomizeDrawer({
                         linkedNoteId: e.target.value || undefined,
                       }))
                     }
-                    className="w-full px-2.5 py-2 text-xs bg-[#f2eadf] border border-[#d6cbb9] rounded-lg focus:outline-none"
+                    className="w-full px-2.5 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
                   >
                     <option value="">No linked note</option>
                     {state.rooms.flatMap((r) =>
@@ -623,7 +623,7 @@ export function CustomizeDrawer({
                 <div className="flex gap-2 pt-2">
                   <button
                     onClick={() => onDuplicateItem(selectedItem.id)}
-                    className="flex-1 py-2 text-xs font-medium bg-[#ebe1d2] text-[#2b221b] rounded-lg hover:bg-[#dfd3bf] flex items-center justify-center gap-1.5"
+                    className="flex-1 py-2 text-xs font-medium bg-[var(--m-surface-muted)] text-[var(--m-text)] rounded-lg hover:bg-[var(--m-surface-muted)] flex items-center justify-center gap-1.5"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     Duplicate
@@ -643,8 +643,8 @@ export function CustomizeDrawer({
 
         {tab === 'catalog' && (
           <div className="space-y-3">
-            <div className="text-xs text-[#6e5e4f]">
-              Placing into <span className="font-semibold text-[#2b221b]">{room?.name}</span>
+            <div className="text-xs text-[var(--m-text-muted)]">
+              Placing into <span className="font-semibold text-[var(--m-text)]">{room?.name}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {categories.map((cat) => (
@@ -653,8 +653,8 @@ export function CustomizeDrawer({
                   onClick={() => setCatFilter(cat)}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                     catFilter === cat
-                      ? 'bg-[#2f261e] text-[#faf4ea]'
-                      : 'bg-[#eee5d7] text-[#5c4d40] hover:bg-[#e2d7c6]'
+                      ? 'bg-[var(--m-text)] text-[var(--m-surface)]'
+                      : 'bg-[var(--m-surface-muted)] text-[var(--m-text-muted)] hover:bg-[var(--m-surface-muted)]'
                   }`}
                 >
                   {cat}
@@ -667,7 +667,7 @@ export function CustomizeDrawer({
                 <button
                   key={entry.type}
                   onClick={() => onAddItem(entry.type)}
-                  className="text-left p-3 rounded-xl bg-[#f4ede2] border border-[#e2d7c7] hover:border-[#9e846b] hover:bg-[#efe6d8] transition-colors space-y-1.5"
+                  className="text-left p-3 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] hover:border-[var(--m-border)] hover:bg-[var(--m-surface-muted)] transition-colors space-y-1.5"
                 >
                   <div className="flex items-center gap-1.5">
                     <span
@@ -678,11 +678,11 @@ export function CustomizeDrawer({
                       className="w-3 h-3 rounded-full shrink-0 border border-white/60 -ml-2.5"
                       style={{ backgroundColor: entry.defaultAccent }}
                     />
-                    <span className="text-xs font-semibold text-[#2b221b] truncate">
+                    <span className="text-xs font-semibold text-[var(--m-text)] truncate">
                       {entry.name}
                     </span>
                   </div>
-                  <p className="text-[11px] leading-snug text-[#736355]">
+                  <p className="text-[11px] leading-snug text-[var(--m-text-muted)]">
                     {entry.description}
                   </p>
                 </button>

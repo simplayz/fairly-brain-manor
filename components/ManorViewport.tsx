@@ -1096,7 +1096,7 @@ const ManorViewportInner = React.forwardRef<
   }, [cameraPreset]);
 
   return (
-    <div className="relative w-full h-full">
+    <div className="relative w-full h-full select-none">
       <div
         ref={mountRef}
         className="w-full h-full cursor-grab active:cursor-grabbing"

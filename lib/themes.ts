@@ -52,6 +52,11 @@ export interface ManorThemePreset {
     hitlBg: string;
     hitlBorder: string;
     hitlAccent: string;
+    /**
+     * Text/icon color ON `hitlAccent` fills. WCAG AA (4.5:1) is per-pair:
+     * light golds need near-black, mid golds keep white (F-13).
+     */
+    hitlAccentText: string;
   };
 }
 
@@ -104,6 +109,7 @@ export const MANOR_THEMES: ManorThemePreset[] = [
       hitlBg: '#fbf3e0',
       hitlBorder: '#d8b468',
       hitlAccent: '#b07b28',
+      hitlAccentText: '#1a140c',
     },
   },
   {
@@ -154,6 +160,7 @@ export const MANOR_THEMES: ManorThemePreset[] = [
       hitlBg: '#f5f0dc',
       hitlBorder: '#c8ae62',
       hitlAccent: '#8c6e22',
+      hitlAccentText: '#ffffff',
     },
   },
   {
@@ -204,6 +211,7 @@ export const MANOR_THEMES: ManorThemePreset[] = [
       hitlBg: '#fdf0d5',
       hitlBorder: '#d99e4e',
       hitlAccent: '#9e6218',
+      hitlAccentText: '#ffffff',
     },
   },
   {
@@ -254,6 +262,7 @@ export const MANOR_THEMES: ManorThemePreset[] = [
       hitlBg: '#363044',
       hitlBorder: '#c9a15a',
       hitlAccent: '#e6c27a',
+      hitlAccentText: '#241a0e',
     },
   },
   {
@@ -304,6 +313,7 @@ export const MANOR_THEMES: ManorThemePreset[] = [
       hitlBg: '#f2f0e3',
       hitlBorder: '#c4ab67',
       hitlAccent: '#8a6f27',
+      hitlAccentText: '#ffffff',
     },
   },
 ];

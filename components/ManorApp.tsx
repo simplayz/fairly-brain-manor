@@ -119,7 +119,9 @@ export function ManorApp() {
     try {
       const res = await fetch('/api/manor', { cache: 'no-store' });
       if (!res.ok) throw new Error('Could not load saved manor from SQLite.');
-      const data = (await res.json()) as ManorState;
+      const data = (await res.json().catch(() => {
+        throw new Error('Saved manor response was not valid JSON.');
+      })) as ManorState;
       if (!Array.isArray(data.rooms) || data.rooms.length === 0) {
         throw new Error('Saved manor state is empty or malformed.');
       }
@@ -199,9 +201,10 @@ export function ManorApp() {
       if (!res.ok) throw new Error('Failed to save manor changes.');
       const data = (await res.json()) as { revision?: number };
       if (typeof data.revision === 'number') revisionRef.current = data.revision;
-    } catch {
+    } catch (e) {
       failed = true;
       setSaveLabel('Offline');
+      console.warn('[manor] flushSave failed:', e);
     } finally {
       saveInFlightRef.current = false;
       const next = pendingSaveRef.current;
@@ -251,11 +254,17 @@ export function ManorApp() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [saveLabel]);
 
-  // Keyboard shortcut 'H' to toggle HUD dock (cinema mode)
+  // Keyboard shortcut 'H' to toggle HUD dock (cinema mode) — never while
+  // typing (inputs, textareas, selects) or editing rich text
+  // (contenteditable), and never with a modifier held so Ctrl+H / Cmd+H
+  // remain the browser's own shortcut (F-13).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (target?.isContentEditable) return;
       if (e.key.toLowerCase() === 'h') {
         setDockOpen((prev) => !prev);
       }
@@ -909,7 +918,9 @@ export function ManorApp() {
         body: JSON.stringify({ action: 'reset' }),
       });
       if (!res.ok) throw new Error('Reset failed');
-      const fresh = (await res.json()) as ManorState;
+      const fresh = (await res.json().catch(() => {
+        throw new Error('Reset response was not valid JSON.');
+      })) as ManorState;
       skipNextSaveRef.current = true;
       setState(fresh);
       revisionRef.current = fresh.revision ?? 0;
@@ -934,8 +945,29 @@ export function ManorApp() {
   );
   const totalNotes = state.rooms.reduce((acc, r) => acc + r.notes.length, 0);
 
+  const ui = activeTheme.ui;
   return (
-    <div className="relative w-screen h-screen overflow-hidden select-none">
+    <div
+      className="relative w-screen h-screen overflow-hidden"
+      style={
+        {
+          // Theme tokens as CSS variables so every fixed-position drawer can
+          // follow the active theme without prop drilling (F-13).
+          '--m-surface': ui.surface,
+          '--m-surface-muted': ui.surfaceMuted,
+          '--m-border': ui.border,
+          '--m-text': ui.text,
+          '--m-text-muted': ui.textMuted,
+          '--m-accent': ui.accent,
+          '--m-accent-text': ui.accentText,
+          '--m-chip': ui.chipBg,
+          '--m-hitl-bg': ui.hitlBg,
+          '--m-hitl-border': ui.hitlBorder,
+          '--m-hitl-accent': ui.hitlAccent,
+          '--m-hitl-accent-text': ui.hitlAccentText,
+        } as React.CSSProperties
+      }
+    >
       {/* Full-bleed 3D Manor Viewport */}
       <ManorViewport
         ref={viewportRef}
