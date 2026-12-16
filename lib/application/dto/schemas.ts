@@ -82,6 +82,23 @@ export const agentRequestPayloadSchema = z
     rooms: z.array(roomEntrySchema).min(1).max(MAX_ROOMS),
     workflow: workflowEntrySchema,
     mode: z.enum(['chat', 'workflow', 'intake', 'hitl_reply']).optional(),
+    /** Checkpointer thread for HITL interrupt/resume (F-01). */
+    threadId: z
+      .string()
+      .min(8)
+      .max(128)
+      .regex(/^[A-Za-z0-9_-]+$/, 'threadId must be url-safe.')
+      .optional(),
+    /** Resume payload paired with `threadId` (F-01 Command({ resume })). */
+    resume: z
+      .looseObject({
+        kind: z.enum(['supervisor', 'review']).optional(),
+        reply: z.string().max(MAX_HITL_REPLY_CHARS).optional(),
+        selectedOption: z.string().max(200).optional(),
+        action: z.enum(['approve', 'reject']).optional(),
+        note: z.string().max(MAX_HITL_REPLY_CHARS).optional(),
+      })
+      .optional(),
     hitlContext: z
       .looseObject({
         questionTitle: z.string().max(200),

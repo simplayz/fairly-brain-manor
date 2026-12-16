@@ -537,6 +537,15 @@ export function ManorApp() {
           userReply?: string;
           selectedOption?: string;
         };
+        /** Checkpointer thread for HITL interrupt/resume (F-01). */
+        threadId?: string;
+        resume?: {
+          kind?: 'supervisor' | 'review';
+          reply?: string;
+          selectedOption?: string;
+          action?: 'approve' | 'reject';
+          note?: string;
+        };
         skipUserBubble?: boolean;
       },
     ) => {
@@ -567,59 +576,188 @@ export function ManorApp() {
             rooms: state.rooms,
             workflow: state.workflow,
             mode: opts?.mode ?? 'intake',
+            ...(opts?.threadId ? { threadId: opts.threadId } : {}),
+            ...(opts?.resume ? { resume: opts.resume } : {}),
             ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
           }),
         });
-        const data = await res.json();
         if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
           throw new Error(data.error || 'Agent execution failed.');
         }
-
-        const hitlRequired =
-          Boolean(data.needsHumanInput) && Boolean(data.hitlRequest?.title);
-
-        const assistantMsg: ChatMessage = {
-          id: `msg-${crypto.randomUUID()}`,
-          role: 'assistant',
-          content: data.finalResponse,
-          timestamp: new Date().toISOString(),
-          steps: data.steps,
-          visitedRooms: data.visitedRooms,
-          suggestedTasks: data.suggestedTasks,
-          suggestedNote: data.suggestedNote,
-          ...(hitlRequired
-            ? {
-                hitl: {
-                  ...data.hitlRequest,
-                  id: `hitl-${crypto.randomUUID()}`,
-                  status: 'pending' as const,
-                },
-              }
-            : {}),
-        };
-
-        setState((prev) => ({
-          ...prev,
-          chatHistory: [...prev.chatHistory, assistantMsg],
-        }));
-
-        if (hitlRequired) {
-          // Bring the fairy close to the screen with a curious face and open the chat box!
-          setOpenDrawer(null);
-          setThemeMenuOpen(false);
-          setFairyChatOpen(true);
-          return;
+        if (!res.body) {
+          throw new Error('Agent execution failed.');
         }
 
-        // Animate the 3D pixelized fairy flying sequentially through each visited room!
-        const steps = Array.isArray(data.steps) ? data.steps : [];
-        for (const step of steps) {
-          setActiveNodeId(step.nodeId);
-          if (step.roomId) {
-            setActiveRoomId(step.roomId);
-            viewportRef.current?.flyFairyToRoom(step.roomId);
+        // Stream Server-Sent Events (F-01): the fairy animates per node_start
+        // with real progress; HITL arrives as a persisted interrupt event.
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const resultRef: {
+          done: {
+            finalResponse: string;
+            steps?: ChatMessage['steps'];
+            visitedRooms?: string[];
+            suggestedTasks?: ChatMessage['suggestedTasks'];
+            suggestedNote?: ChatMessage['suggestedNote'];
+            threadId?: string;
+          } | null;
+        } = { done: null };
+        let sawInterrupt = false;
+
+        const handleSseEvent = async (
+          eventType: string,
+          data: Record<string, unknown>,
+        ) => {
+          if (eventType === 'node_start') {
+            const nodeId = String(data.nodeId ?? '');
+            const roomId = data.roomId ? String(data.roomId) : undefined;
+            setActiveNodeId(nodeId);
+            if (roomId) {
+              setActiveRoomId(roomId);
+              viewportRef.current?.flyFairyToRoom(roomId);
+            }
+            // Give the fairy a beat to fly even on fast nodes.
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            return;
           }
-          await new Promise((resolve) => setTimeout(resolve, 900));
+          if (eventType === 'interrupt') {
+            sawInterrupt = true;
+            const payload = (data.payload ?? {}) as {
+              kind?: 'supervisor' | 'review';
+              hitlRequest?: { title?: string; reason?: string } & Record<
+                string,
+                unknown
+              >;
+              title?: string;
+              plan?: string;
+            };
+            const threadId =
+              typeof data.threadId === 'string' ? data.threadId : undefined;
+            const supervisorReq = payload.hitlRequest;
+            let hitl: NonNullable<ChatMessage['hitl']>;
+            if (payload.kind === 'review') {
+              hitl = {
+                id: `hitl-${crypto.randomUUID()}`,
+                title: payload.title || 'Review gate',
+                reason: payload.plan
+                  ? `Plan awaiting approval: ${String(payload.plan).slice(0, 160)}`
+                  : 'Approve or reject the assembled plan.',
+                requiredInputs: [],
+                options: [
+                  { label: 'Approve', value: 'approve' },
+                  { label: 'Reject', value: 'reject' },
+                ],
+                approvalLabel: 'Approve plan',
+                status: 'pending',
+                kind: 'review',
+                ...(threadId ? { threadId } : {}),
+              };
+            } else {
+              if (!supervisorReq || typeof supervisorReq.title !== 'string') {
+                return; // malformed supervisor interrupt — ignore
+              }
+              hitl = {
+                id: `hitl-${crypto.randomUUID()}`,
+                ...supervisorReq,
+                title: supervisorReq.title,
+                reason: supervisorReq.reason || 'A quick decision is needed.',
+                requiredInputs: Array.isArray(supervisorReq.requiredInputs)
+                  ? supervisorReq.requiredInputs
+                  : [],
+                options: Array.isArray(supervisorReq.options)
+                  ? supervisorReq.options
+                  : [],
+                status: 'pending',
+                kind: 'supervisor',
+                ...(threadId ? { threadId } : {}),
+              };
+            }
+            if (!hitl.title) return;
+            const assistantMsg: ChatMessage = {
+              id: `msg-${crypto.randomUUID()}`,
+              role: 'assistant',
+              content:
+                payload.kind === 'review'
+                  ? 'The plan is waiting at a review gate.'
+                  : (payload.hitlRequest?.reason as string | undefined) ||
+                    'I need a quick decision before continuing.',
+              timestamp: new Date().toISOString(),
+              hitl,
+              ...(threadId ? { threadId } : {}),
+            };
+            setState((prev) => ({
+              ...prev,
+              chatHistory: [...prev.chatHistory, assistantMsg],
+            }));
+            // Bring the fairy close with a curious face and open the chat box.
+            setOpenDrawer(null);
+            setThemeMenuOpen(false);
+            setFairyChatOpen(true);
+            return;
+          }
+          if (eventType === 'done') {
+            resultRef.done = data as typeof resultRef.done;
+            return;
+          }
+          if (eventType === 'error') {
+            throw new Error(
+              typeof data.error === 'string'
+                ? data.error
+                : 'Agent execution failed.',
+            );
+          }
+          // 'token' events stream live synthesizer output; rendering is
+          // reserved for a future pass — consumed here so the stream drains.
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let sep = buffer.indexOf('\n\n');
+          while (sep !== -1) {
+            const frame = buffer.slice(0, sep);
+            buffer = buffer.slice(sep + 2);
+            let eventType = 'message';
+            let dataLine = '';
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event: ')) eventType = line.slice(7).trim();
+              else if (line.startsWith('data: ')) dataLine += line.slice(6);
+            }
+            if (dataLine) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(dataLine);
+              } catch {
+                parsed = {};
+              }
+              await handleSseEvent(eventType, parsed);
+            }
+            sep = buffer.indexOf('\n\n');
+          }
+        }
+
+        const data = resultRef.done;
+        if (data) {
+          const assistantMsg: ChatMessage = {
+            id: `msg-${crypto.randomUUID()}`,
+            role: 'assistant',
+            content: data.finalResponse,
+            timestamp: new Date().toISOString(),
+            steps: data.steps,
+            visitedRooms: data.visitedRooms,
+            suggestedTasks: data.suggestedTasks,
+            suggestedNote: data.suggestedNote,
+            ...(data.threadId ? { threadId: data.threadId } : {}),
+          };
+          setState((prev) => ({
+            ...prev,
+            chatHistory: [...prev.chatHistory, assistantMsg],
+          }));
+        } else if (!sawInterrupt) {
+          throw new Error('Agent execution failed.');
         }
       } catch (err) {
         const msg =
@@ -642,6 +780,24 @@ export function ManorApp() {
       const resolutionSummary = selectedOption
         ? `${selectedOption}${replyText && replyText !== `Proceed with: ${selectedOption}` ? ` — ${replyText}` : ''}`
         : replyText;
+
+      // Server-side resume (F-01): continue the persisted checkpointer thread
+      // instead of re-running the workflow from scratch.
+      const hitlKind = targetMsg.hitl.kind ?? 'supervisor';
+      const resumePayload =
+        hitlKind === 'review'
+          ? {
+              kind: 'review' as const,
+              action: /reject/i.test(selectedOption ?? '')
+                ? ('reject' as const)
+                : ('approve' as const),
+              ...(replyText ? { note: replyText } : {}),
+            }
+          : {
+              kind: 'supervisor' as const,
+              reply: replyText,
+              ...(selectedOption ? { selectedOption } : {}),
+            };
 
       // Mark HITL prompt as resolved immediately
       setState((prev) => ({
@@ -672,6 +828,9 @@ export function ManorApp() {
         // Don't re-append the original goal as a duplicate user bubble (F-10);
         // the resolution summary already renders on the HITL card.
         skipUserBubble: true,
+        ...(targetMsg.hitl.threadId
+          ? { threadId: targetMsg.hitl.threadId, resume: resumePayload }
+          : {}),
         hitlContext: {
           questionTitle,
           userReply: replyText,

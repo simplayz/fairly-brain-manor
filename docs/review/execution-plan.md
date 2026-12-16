@@ -8,7 +8,7 @@
 | Wave | IDs | Rationale |
 | --- | --- | --- |
 | Phase 1 | F-04 → F-03 → F-02 → F-10 | F-04 lands the shared `zod` DTO module first (reused by F-06/F-11); F-03 persists `themeId`/`hitl`/`isIntake` before F-10 depends on round-trip integrity; F-02 hydration guard next; F-10 last (consumes F-03 columns + F-04 validation). |
-| Phase 2 | F-06 → F-01 → F-05 | Versioned prompt modules (F-06) are inputs to the real LangGraph runtime (F-01); exporter (F-05) is independent but follows once prompt/state contracts are stable. |
+| Phase 2 | F-06 → F-05 → F-01 | Versioned prompt modules (F-06) first; exporter (F-05) is independent and unblocks early with compile-tested output (D-013); the real LangGraph runtime (F-01) consumes both and runs last. |
 | Phase 3 | F-09 → F-07 → F-08 → F-11 → F-12 → F-13 | DB hardening (F-09) first because F-02's revision/409 sits on it; viewport perf (F-07/F-08) next; UI/UX fixes (F-11/F-12/F-13) last, F-11 reusing F-04's `zod`. |
 | Phase 4 | F-14 → F-16 → F-15 | Test pyramid + CI land first so remaining changes are machine-verified; docs/copy (F-15) closes. |
 
@@ -20,9 +20,9 @@
 | F-03 | 1.2 | Drivers + Adapters | `app/api/manor/route.ts`, `lib/db/schema.ts`, `lib/db/index.ts` | `tsc --noEmit`; `lint`; round-trip temp-SQLite: `themeId`, `hitl`, `isIntake` survive save+reload | GREEN |
 | F-02 | 1.3 | Adapters (client) + Application | `components/ManorApp.tsx`, `app/api/manor/route.ts`, `lib/db/index.ts` | `tsc --noEmit`; `lint`; simulated `GET` `500` → no `PUT` emitted; stale `PUT` → `409`; save queue serialized | GREEN |
 | F-10 | 1.4 | Adapters (client) | `components/ManorApp.tsx`, `components/FairyDrawer.tsx`, `components/KnowledgeDrawer.tsx`, `lib/adapters/glb-storage.ts` (new, IndexedDB) | `tsc --noEmit`; `lint`; Floor 3 toggle preserves Observatory notes; `crypto.randomUUID()` IDs; `skipUserBubble` on HITL reply; GLB ≤10 MB + magic bytes; red error styling | GREEN |
-| F-06 | 2.1 | Application + Drivers (prompts) | `lib/prompts/*.v1.ts` (new), `app/api/agent/route.ts`, `.env.example` | `tsc --noEmit`; `lint`; mocked-model contract test: `needsHumanInput:true` ⇒ zero `suggestedTasks`; `GEMINI_MODEL` read from env | TODO |
-| F-01 | 2.2 | Application (runtime) + Drivers | `package.json`, `lib/application/workflow/*` (new), `lib/ai/*` (new), `app/api/agent/route.ts`, `components/ManorApp.tsx` | `tsc --noEmit`; `lint`; `build`; real measured `durationMs`; `thread_id` survives restart across interrupt/resume; SSE events flow | TODO |
-| F-05 | 2.3 | Drivers (exporter) | `lib/langgraph-export.ts` | `tsc --noEmit` on emitted TS; `python3 -m py_compile` on emitted Python; adversarial inputs (leading digits, newlines, `"""`, duplicate labels) | TODO |
+| F-06 | 2.1 | Application + Drivers (prompts) | `lib/prompts/*.v1.ts` (new), `app/api/agent/route.ts`, `.env.example` | `tsc --noEmit`; `lint`; mocked-model contract test: `needsHumanInput:true` ⇒ zero `suggestedTasks`; `GEMINI_MODEL` read from env | GREEN |
+| F-01 | 2.2 | Application (runtime) + Drivers | `package.json`, `lib/application/workflow/*` (new), `lib/ai/*` (new), `lib/adapters/knowledge-reader.ts`, `app/api/agent/route.ts`, `components/ManorApp.tsx` | `tsc --noEmit`; `lint`; `build`; real measured `durationMs`; `thread_id` survives restart across interrupt/resume; SSE events flow | GREEN |
+| F-05 | 2.3 | Drivers (exporter) | `lib/langgraph-export.ts` | `tsc --noEmit` on emitted TS; `python3 -m py_compile` on emitted Python; adversarial inputs (leading digits, newlines, `"""`, duplicate labels) | GREEN |
 | F-09 | 3.1 | Drivers (db) | `lib/db/index.ts`, `lib/db/schema.ts`, `drizzle.config.ts` (new) | `tsc --noEmit`; `lint`; init-promise clears on rejection; WAL + busy_timeout; single `ensureManorDb` per write; temp-DB round-trip | TODO |
 | F-07 | 3.2 | Adapters (viewport) | `components/ManorViewport.tsx`, `lib/three/manor-builder.ts` (targeted lines only) | `tsc --noEmit`; `lint`; `build`; no double mount rebuild; slider edits patch in place; `RoomEnvironment`/`WebGLSync` disposed; rAF pauses on `document.hidden` | TODO |
 | F-08 | 3.3 | Drivers (three) | `lib/three/fairy-avatar.ts`, `lib/three/furniture.ts`, `lib/three/manor-builder.ts` (targeted), `lib/three/geometry-helpers.ts` | `tsc --noEmit`; `lint`; `build`; `renderer.info.render` within §5.1 budgets (desktop ≤250k tris / ≤180 calls) | TODO |
@@ -38,6 +38,7 @@
 | Phase | Gate result | Commit | Matrix evidence |
 | --- | --- | --- | --- |
 | Phase 1 (F-04 → F-03 → F-02 → F-10) | **GREEN** | `dd93f6ade7eea5fcf6252c771890ff49a25481a1` | `npm run typecheck` PASS · `npm run lint` PASS (0 problems) · `npm test` PASS (52/52) · `npm run build` PASS. Targeted: temp-SQLite round-trip (`themeId`, `hitl`, `isIntake`, revision CAS → 409), route contracts (400 malformed/invalid, 403 foreign origin, 401 prod fail-closed, 413 oversize, 429 burst). Browser-level F-02/F-10 simulations deferred to F-14 Playwright (queued in review §7 TESTS). |
+| Phase 2 (F-06 → F-05 → F-01) | **GREEN** | `fb62c2e` (F-06), `b3d95d8` (F-05), `phase2/F-01 …` (F-01) | `npm run typecheck` PASS · `npm run lint` PASS (0 problems) · `npm test` PASS (88/88, 9 files) · `npm run build` PASS. F-05: emitted TS ×4 passes `tsc --noEmit --strict`, emitted Python ×3 passes `python3 -m py_compile` incl. adversarial graphs. F-01: SSE `node_start/node_end/interrupt/done` sequence asserted; step `durationMs` wall-clock (no fabricated floor); tool-call args/results recorded from real seeded-SQLite queries; supervisor + review interrupts resume via `Command({resume})`; **restart test** (fresh libSQL client on same file) continues a paused thread to completion. Live Gemini calls remain `NOT RUN` (no `GEMINI_API_KEY` in sandbox) — model layer mocked per AGENTS §2. |
 
 ## Notes
 

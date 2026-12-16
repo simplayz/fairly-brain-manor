@@ -18,11 +18,14 @@
 
 | D-011 | A1 | Committed `package-lock.json` alongside `bun.lock` | zod/vitest must be reproducible for the Phase 4 CI job; bun is unavailable in this sandbox so `bun.lock` cannot be regenerated — CI (F-16) will pin one lockfile | Editing `bun.lock` by hand (impossible without bun); no lockfile (unreproducible CI) | 2026-12-15 |
 | D-012 | F-16 (partial) | `tsconfig.tsbuildinfo` churn left **uncommitted** (still tracked) | Tracked build artifact must not absorb feature commits; untracking lands with F-16's `.gitignore` fix | Committing the churn (pollutes history); untracking now (bundles F-16 into Phase 1) | 2026-12-15 |
+| D-013 | §7 wave order | Phase 2 executed as **F-06 → F-05 → F-01** (plan table originally F-06 → F-01 → F-05) | F-05 exporter is independent and unblocks early with compile-tested output; F-01 consumes both F-06 prompts and the F-05 state/routing parity, so it runs last | Original order (F-01 before F-05 would delay exporter verification behind the largest finding) | 2026-12-16 |
+| D-014 | F-05 / A1 | Installed `@langchain/langgraph`, `@langchain/core`, `@langchain/google-genai` during F-05 (before the F-01 wave) | The F-05 acceptance gate typechecks emitted TypeScript against the real SDK — the deps are charter-approved for F-01 and needed one wave early; recorded here rather than silently | Deferring install (F-05 `tsc` gate impossible); installing without a ledger note (hides ordering deviation) | 2026-12-16 |
+| D-015 | F-01 | SQLite checkpointer implemented as a thin libSQL `BaseCheckpointSaver` (`lib/ai/checkpointer.ts`, env `MANOR_CHECKPOINT_DB`, default `file:data/langgraph.db`) instead of `@langchain/langgraph-checkpoint-sqlite` | The official saver hard-depends on `better-sqlite3`; its native build fails in this sandbox (nodejs.org header downloads blocked). The review's own suggested fix offers "a thin libSQL `BaseCheckpointSaver`", and `@libsql/client` is already a dependency used for `manor.db`. Persistence proven by the restart test (fresh client on same file resumes a paused thread) | `better-sqlite3` (cannot build here); in-memory `MemorySaver` (fails restart acceptance); hand-rolling drizzle over checkpoint tables (duplicates saver semantics) | 2026-12-16 |
 
 ## Layer Debt (strangler leftovers)
 
 - `lib/db/index.ts` still owns raw DDL + ad-hoc `ALTER` migrations — replaced by versioned `drizzle-kit` migrations in **F-09**.
-- `app/api/agent/route.ts` still builds prompts inline — moves to `lib/prompts/*.v<N>.ts` in **F-06**, and the monolithic call becomes a compiled `StateGraph` in **F-01**.
+- ~~`app/api/agent/route.ts` inline prompts / single-call mock~~ — **DONE (F-06 + F-01)**: prompts live in `lib/prompts/*.v1.ts`; execution is a compiled `StateGraph` with SSE streaming and a persisted checkpointer.
 - `components/*` still import `lib/three/*` and `lib/adapters/*` directly — viewport driver boundary hardens in **F-07/F-08**.
 - Whole-state `PUT /api/manor` retained (client queue + CAS now safe) — granular CRUD routes land in **F-09**.
 - `chat_messages` still truncates to the last 80 rows on write — pagination in **F-09**.

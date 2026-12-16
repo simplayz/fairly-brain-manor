@@ -186,7 +186,10 @@ export interface AgentRunStep {
   output: string;
   suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string }[];
   suggestedNote?: { title: string; content: string; roomId: string };
+  /** Real wall-clock duration measured around the node executor (F-01). */
   durationMs: number;
+  /** Actual tool invocations performed by the node (F-01). */
+  toolCalls?: { name: string; args: string; result: string }[];
 }
 
 export interface HitlOption {
@@ -205,6 +208,10 @@ export interface HitlRequirement {
   targetRoomId?: string;
   status: 'pending' | 'resolved' | 'dismissed';
   resolution?: string;
+  /** Which server-side interrupt produced this card (F-01). */
+  kind?: 'supervisor' | 'review';
+  /** Checkpointer thread to resume when the user answers (F-01). */
+  threadId?: string;
 }
 
 export interface ChatMessage {

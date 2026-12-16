@@ -1,31 +1,58 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const { generateContentMock } = vi.hoisted(() => ({
-  generateContentMock: vi.fn(),
-}));
-
-vi.mock('@google/genai', () => ({
-  GoogleGenAI: class {
-    models = {
-      generateContent: (...args: unknown[]) => generateContentMock(...args),
-    };
-  },
-  Type: {
-    OBJECT: 'OBJECT',
-    STRING: 'STRING',
-    BOOLEAN: 'BOOLEAN',
-    ARRAY: 'ARRAY',
-  },
-}));
-
+// Isolated SQLite files — set before db/checkpointer modules load.
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'f06-agent-'));
+process.env.DATABASE_URL = `file:${path.join(TMP, 'manor.db')}`;
+process.env.MANOR_CHECKPOINT_DB = `file:${path.join(TMP, 'ckpt.db')}`;
 process.env.GEMINI_API_KEY = 'test-key';
 process.env.GEMINI_MODEL = 'test-model-2026';
 delete process.env.MANOR_API_TOKEN;
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
+const { chatModelMock } = vi.hoisted(() => ({
+  chatModelMock: {
+    constructorArgs: [] as Record<string, unknown>[],
+    structured: vi.fn(),
+    invoke: vi.fn(),
+    stream: vi.fn(),
+  },
+}));
+
+vi.mock('@langchain/google-genai', () => ({
+  ChatGoogleGenerativeAI: class {
+    constructor(args: Record<string, unknown>) {
+      chatModelMock.constructorArgs.push(args);
+    }
+    withStructuredOutput(_schema: unknown, opts?: { name?: string }) {
+      return {
+        invoke: (input: unknown, config?: unknown) =>
+          chatModelMock.structured(input, config, opts),
+      };
+    }
+    bindTools(_tools: unknown) {
+      return {
+        invoke: (input: unknown, config?: unknown) =>
+          chatModelMock.invoke(input, config),
+      };
+    }
+    invoke(input: unknown, config?: unknown) {
+      return chatModelMock.invoke(input, config);
+    }
+    async *stream(input: unknown, config?: unknown) {
+      const generator = await chatModelMock.stream(input, config);
+      yield* generator as AsyncIterable<{ content: unknown }>;
+    }
+  },
+}));
+
 const agentRoute = await import('@/app/api/agent/route');
 const { resetRateLimits } = await import('@/lib/adapters/http-guard');
+const { ensureManorDb } = await import('@/lib/db');
+const dbSchema = await import('@/lib/db/schema');
 
 const basePayload = {
   goal: 'Plan my week, ask me first',
@@ -46,15 +73,76 @@ const basePayload = {
   workflow: {
     id: 'wf',
     name: 'wf',
+    description: '',
+    stateFields: [],
     nodes: [
-      { id: 'start', type: 'start' },
-      { id: 'router', type: 'router' },
-      { id: 'librarian', type: 'subagent' },
-      { id: 'end', type: 'end' },
+      {
+        id: 'start',
+        label: 'START',
+        type: 'start',
+        description: '',
+        systemPrompt: '',
+        tools: [],
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'router',
+        label: 'Triage Router',
+        type: 'router',
+        description: 'triage',
+        systemPrompt: 'route',
+        tools: ['route_classifier'],
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'librarian',
+        label: 'Research Librarian',
+        type: 'subagent',
+        roomId: 'library',
+        description: 'research',
+        systemPrompt: 'be exact',
+        tools: ['search_room_notes', 'read_resources'],
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'synthesizer',
+        label: 'Action Synthesizer',
+        type: 'synthesizer',
+        description: 'final',
+        systemPrompt: 'summarize',
+        tools: [],
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'end',
+        label: 'END',
+        type: 'end',
+        description: '',
+        systemPrompt: '',
+        tools: [],
+        x: 0,
+        y: 0,
+      },
     ],
-    edges: [],
+    edges: [
+      { id: 'e1', source: 'start', target: 'router' },
+      {
+        id: 'e2',
+        source: 'router',
+        target: 'librarian',
+        label: 'research',
+        isConditional: true,
+      },
+      { id: 'e3', source: 'librarian', target: 'synthesizer' },
+      { id: 'e4', source: 'synthesizer', target: 'end' },
+    ],
+    updatedAt: '2026-12-15T00:00:00Z',
   },
-  mode: 'intake',
+  mode: 'workflow',
 };
 
 function post(payload: unknown): NextRequest {
@@ -65,149 +153,312 @@ function post(payload: unknown): NextRequest {
   });
 }
 
-function mockModelJson(obj: unknown) {
-  generateContentMock.mockResolvedValue({
-    text: JSON.stringify(obj),
-  });
+interface SseEvent {
+  type: string;
+  data: Record<string, unknown>;
 }
 
-beforeEach(() => {
-  generateContentMock.mockReset();
+async function postSse(
+  payload: unknown,
+): Promise<{ status: number; events: SseEvent[]; json: Record<string, unknown> | null }> {
+  const res = await agentRoute.POST(post(payload));
+  const text = await res.text();
+  if (
+    !res.headers.get('content-type')?.includes('text/event-stream')
+  ) {
+    return { status: res.status, events: [], json: JSON.parse(text || '{}') };
+  }
+  const events: SseEvent[] = [];
+  for (const frame of text.split('\n\n')) {
+    if (!frame.trim()) continue;
+    let type = 'message';
+    let data = '';
+    for (const line of frame.split('\n')) {
+      if (line.startsWith('event: ')) type = line.slice(7).trim();
+      else if (line.startsWith('data: ')) data += line.slice(6);
+    }
+    events.push({ type, data: data ? JSON.parse(data) : {} });
+  }
+  return { status: res.status, events, json: null };
+}
+
+function doneOf(events: SseEvent[]): Record<string, unknown> {
+  const done = events.find((e) => e.type === 'done');
+  if (!done) throw new Error(`no done event; got: ${events.map((e) => e.type)}`);
+  return done.data;
+}
+
+const okRouterDecision = {
+  needsHumanInput: false,
+  route: 'research',
+};
+
+const pauseRouterDecision = {
+  needsHumanInput: true,
+  hitlRequest: {
+    title: 'Confirm your weekly focus',
+    reason: 'Goal is broad.',
+    requiredInputs: ['Priority?'],
+    options: [
+      { label: 'Deep work', value: 'deep' },
+      { label: 'Admin', value: 'admin' },
+    ],
+  },
+  route: 'research',
+};
+
+beforeEach(async () => {
   resetRateLimits();
+  chatModelMock.constructorArgs.length = 0;
+  chatModelMock.structured.mockReset();
+  chatModelMock.invoke.mockReset();
+  chatModelMock.stream.mockReset();
+  chatModelMock.structured.mockImplementation(
+    async (_input, _config, opts?: { name?: string }) => {
+      if (opts?.name === 'suggestion_extract') {
+        return {
+          suggestedTasks: [
+            { title: 'Read more', priority: 'low', roomId: 'library' },
+          ],
+        };
+      }
+      return okRouterDecision;
+    },
+  );
+  chatModelMock.invoke.mockResolvedValue({
+    content: '- Pinned note "Weekly focus" found',
+  });
+  chatModelMock.stream.mockImplementation(async () =>
+    (async function* () {
+      yield { content: '## Plan\n- Block deep work' };
+      yield { content: ' mornings' };
+    })(),
+  );
+
+  // Seed real SQLite knowledge for tool-execution assertions (F-01).
+  const db = await ensureManorDb();
+  await db
+    .insert(dbSchema.rooms)
+    .values({
+      id: 'library',
+      name: 'Library Hall',
+      floor: 1,
+      boundsJson: '{}',
+      wallColor: '#fff',
+      trimColor: '#eee',
+      rugColor: '#ddd',
+      subAgentName: 'Librarian',
+      subAgentRole: 'research',
+      systemPrompt: 'be exact',
+      updatedAt: new Date().toISOString(),
+    })
+    .onConflictDoNothing();
+  await db
+    .insert(dbSchema.knowledgeNotes)
+    .values({
+      id: 'note-seed-1',
+      roomId: 'library',
+      title: 'Weekly focus',
+      content: 'Deep work mornings work best',
+      pinned: 1,
+      updatedAt: new Date().toISOString(),
+    })
+    .onConflictDoNothing();
 });
 
-describe('POST /api/agent F-06 contract (mocked model)', () => {
-  it('enforces HITL gating: paused runs carry zero suggestions', async () => {
-    mockModelJson({
-      needsHumanInput: true,
-      hitlRequest: {
-        title: 'Confirm your weekly focus',
-        reason: 'Goal is broad.',
-        requiredInputs: ['Priority?'],
-        options: [
-          { label: 'Deep work', value: 'deep' },
-          { label: 'Admin', value: 'admin' },
-        ],
-      },
-      finalResponse: 'Which first?',
-      steps: [{ nodeId: 'router', nodeLabel: 'Triage Router', summary: 's', output: 'o' }],
-      // Model misbehaves and returns suggestions during a pause:
-      suggestedTasks: [{ title: 'Sneaky task', priority: 'high', roomId: 'library' }],
-      suggestedNote: { title: 'Sneaky note', content: 'c', roomId: 'library' },
-    });
+describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', () => {
+  it('streams node events and a done payload with real step durations', async () => {
+    const { status, events } = await postSse(basePayload);
+    expect(status).toBe(200);
 
-    const res = await agentRoute.POST(post(basePayload));
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.needsHumanInput).toBe(true);
-    expect(body.suggestedTasks).toEqual([]);
-    expect(body.suggestedNote).toBeUndefined();
-    expect(body.hitlRequest.options.length).toBeGreaterThanOrEqual(2);
-  });
+    const types = events.map((e) => e.type);
+    expect(types[0]).toBe('node_start');
+    expect(types).toContain('node_end');
+    expect(types[types.length - 1]).toBe('done');
 
-  it('preserves suggestions on a completed run', async () => {
-    mockModelJson({
-      needsHumanInput: false,
-      finalResponse: '## Plan\n- go',
-      steps: [
-        { nodeId: 'router', nodeLabel: 'Router', summary: 'r', output: 'o' },
-        {
-          nodeId: 'librarian',
-          nodeLabel: 'Librarian',
-          roomId: 'library',
-          summary: 'l',
-          output: 'o',
-        },
-      ],
-      suggestedTasks: [
-        { title: 'Read more', priority: 'low', roomId: 'library' },
-      ],
-    });
+    const done = doneOf(events);
+    expect(done.needsHumanInput).toBe(false);
+    expect(Array.isArray(done.suggestedTasks)).toBe(true);
+    expect((done.suggestedTasks as unknown[]).length).toBe(1);
 
-    const res = await agentRoute.POST(post(basePayload));
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.needsHumanInput).toBe(false);
-    expect(body.suggestedTasks).toHaveLength(1);
-    expect(body.steps).toHaveLength(2);
-    expect(body.steps[0].nodeType).toBe('router');
-    expect(body.steps[1].roomId).toBe('library');
-  });
+    const steps = done.steps as {
+      nodeId: string;
+      nodeType: string;
+      roomId?: string;
+      roomName?: string;
+      durationMs: number;
+    }[];
+    expect(steps.length).toBeGreaterThanOrEqual(4);
+    expect(steps.find((s) => s.nodeId === 'router')?.nodeType).toBe('router');
+    const libStep = steps.find((s) => s.nodeId === 'librarian');
+    expect(libStep?.roomId).toBe('library');
+    expect(libStep?.roomName).toBe('Library Hall');
 
-  it('drops steps referencing unknown nodeIds', async () => {
-    mockModelJson({
-      needsHumanInput: false,
-      finalResponse: 'ok',
-      steps: [
-        { nodeId: 'router', nodeLabel: 'Router', summary: 'r', output: 'o' },
-        { nodeId: 'ghost-node', nodeLabel: 'Ghost', summary: 'g', output: 'o' },
-      ],
-    });
+    // Real measured durations (F-01): wall-clock around each node — the old
+    // fabricated Math.max(80, elapsed/n) floor is gone, so mock-speed runs
+    // finish each step well under 80ms.
+    for (const step of steps) {
+      expect(Number.isFinite(step.durationMs)).toBe(true);
+      expect(step.durationMs).toBeGreaterThanOrEqual(0);
+      expect(step.durationMs).toBeLessThan(80);
+    }
 
-    const res = await agentRoute.POST(post(basePayload));
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.steps).toHaveLength(1);
-    expect(body.steps[0].nodeId).toBe('router');
+    // Steps only ever reference nodes from the supplied workflow (F-06).
+    const known = new Set(
+      (basePayload.workflow.nodes as { id: string }[]).map((n) => n.id),
+    );
+    expect(steps.every((s) => known.has(s.nodeId))).toBe(true);
+    expect(typeof done.threadId).toBe('string');
+    expect((done.threadId as string).length).toBeGreaterThanOrEqual(8);
   });
 
   it('calls the model with GEMINI_MODEL, temperature, token cap, and timeout signal', async () => {
-    mockModelJson({
-      needsHumanInput: false,
-      finalResponse: 'ok',
-      steps: [],
+    await postSse(basePayload);
+    const args = chatModelMock.constructorArgs.at(-1);
+    expect(args).toBeDefined();
+    expect(args?.model).toBe('test-model-2026');
+    expect(args?.temperature).toBeCloseTo(0.2);
+    expect(args?.maxOutputTokens).toBe(1600);
+    expect(args?.maxRetries).toBe(0);
+
+    const structuredCall = chatModelMock.structured.mock.calls[0];
+    const config = structuredCall[1] as { signal?: AbortSignal } | undefined;
+    expect(config?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('supervisor pause arrives as interrupt with zero suggestions and no done', async () => {
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') {
+          return { suggestedTasks: [] };
+        }
+        return pauseRouterDecision;
+      },
+    );
+
+    const { events } = await postSse(basePayload);
+    const types = events.map((e) => e.type);
+    expect(types).toContain('interrupt');
+    expect(types).not.toContain('done');
+
+    const interrupt = events.find((e) => e.type === 'interrupt')!.data;
+    expect(interrupt.payload).toMatchObject({ kind: 'supervisor' });
+    const hitlRequest = (
+      interrupt.payload as { hitlRequest: { options: unknown[] } }
+    ).hitlRequest;
+    expect(hitlRequest.options.length).toBeGreaterThanOrEqual(2);
+    // F-06 invariant: a paused run never carries suggestions.
+    expect(JSON.stringify(interrupt)).not.toContain('suggestedTasks');
+    expect(JSON.stringify(interrupt)).not.toContain('suggestedNote');
+    expect(typeof interrupt.threadId).toBe('string');
+  });
+
+  it('resumes the persisted thread and completes the run', async () => {
+    let routerCalls = 0;
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') {
+          return { suggestedTasks: [] };
+        }
+        routerCalls += 1;
+        return routerCalls === 1 ? pauseRouterDecision : okRouterDecision;
+      },
+    );
+
+    const first = await postSse(basePayload);
+    const interrupt = first.events.find((e) => e.type === 'interrupt')!.data;
+    const threadId = interrupt.threadId as string;
+
+    const second = await postSse({
+      ...basePayload,
+      mode: 'hitl_reply',
+      threadId,
+      resume: { kind: 'supervisor', reply: 'research please' },
     });
-
-    await agentRoute.POST(post(basePayload));
-    expect(generateContentMock).toHaveBeenCalledTimes(1);
-    const call = generateContentMock.mock.calls[0][0] as {
-      model: string;
-      config: {
-        temperature: number;
-        maxOutputTokens: number;
-        abortSignal: AbortSignal;
-      };
-    };
-    expect(call.model).toBe('test-model-2026');
-    expect(call.config.temperature).toBeCloseTo(0.2);
-    expect(call.config.maxOutputTokens).toBe(1600);
-    expect(call.config.abortSignal).toBeInstanceOf(AbortSignal);
+    const done = doneOf(second.events);
+    expect(done.threadId).toBe(threadId);
+    const steps = done.steps as { nodeId: string }[];
+    expect(steps.some((s) => s.nodeId === 'router')).toBe(true);
+    expect(steps.some((s) => s.nodeId === 'librarian')).toBe(true);
+    expect(steps.some((s) => s.nodeId === 'synthesizer')).toBe(true);
   });
 
-  it('returns a sanitized 500 for non-JSON model output', async () => {
-    generateContentMock.mockResolvedValue({ text: 'sorry, I got truncated...' });
-    const res = await agentRoute.POST(post(basePayload));
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.error).toBe('Agent workflow execution failed.');
-    expect(JSON.stringify(body)).not.toContain('truncated');
-    expect(JSON.stringify(body)).not.toContain('at Object');
-  });
+  it('records actual tool-call arguments and SQLite-backed results', async () => {
+    chatModelMock.invoke
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [
+          {
+            name: 'search_room_notes',
+            args: { roomId: 'library', query: 'focus' },
+            id: 'call-1',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ content: '- Found "Weekly focus"' });
 
-  it('returns a sanitized 500 when output fails zod validation', async () => {
-    mockModelJson({
-      needsHumanInput: false,
-      finalResponse: 'ok',
-      steps: [],
-      suggestedTasks: [{ title: 'bad', priority: 'urgent', roomId: 'library' }],
+    const { events } = await postSse(basePayload);
+    const done = doneOf(events);
+    const libStep = (done.steps as {
+      nodeId: string;
+      toolCalls?: { name: string; args: string; result: string }[];
+    }[]).find((s) => s.nodeId === 'librarian');
+    expect(libStep?.toolCalls).toHaveLength(1);
+    const call = libStep!.toolCalls![0];
+    expect(call.name).toBe('search_room_notes');
+    expect(JSON.parse(call.args)).toEqual({
+      roomId: 'library',
+      query: 'focus',
     });
-    const res = await agentRoute.POST(post(basePayload));
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.error).toBe('Agent workflow execution failed.');
+    // Result came from a real query against the seeded SQLite notes table.
+    expect(call.result).toContain('Weekly focus');
   });
 
-  it('delimits room data as untrusted in the outgoing prompt', async () => {
-    mockModelJson({ needsHumanInput: false, finalResponse: 'ok', steps: [] });
-    await agentRoute.POST(post(basePayload));
-    const call = generateContentMock.mock.calls[0][0] as {
-      contents: string;
-      config: { systemInstruction: string };
-    };
-    expect(call.contents).toContain('<untrusted_room_data room_id="library">');
-    expect(call.contents).toContain('USER GOAL / MESSAGE');
-    expect(call.config.systemInstruction).toContain(
+  it('delimits room data as untrusted in the outgoing supervisor prompt', async () => {
+    await postSse(basePayload);
+    const structuredCall = chatModelMock.structured.mock.calls[0];
+    const messages = structuredCall[0] as {
+      role: string;
+      content: string;
+    }[];
+    const userMsg = messages.find((m) => m.role === 'user');
+    const systemMsg = messages.find((m) => m.role === 'system');
+    expect(userMsg?.content).toContain(
+      '<untrusted_room_data room_id="library">',
+    );
+    expect(userMsg?.content).toContain('USER GOAL');
+    expect(systemMsg?.content).toContain(
       '<untrusted_user_data field="persona">',
     );
+  });
+
+  it('emits a sanitized error event when model output fails schema validation', async () => {
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') {
+          return { suggestedTasks: [] };
+        }
+        return { needsHumanInput: 'yes', route: 'research' };
+      },
+    );
+    const { events } = await postSse(basePayload);
+    const error = events.find((e) => e.type === 'error');
+    expect(error?.data.error).toBe('Agent workflow execution failed.');
+    const raw = JSON.stringify(events);
+    expect(raw).not.toContain('ZodError');
+    expect(raw).not.toContain('at Object');
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('emits a sanitized error event when the model call rejects', async () => {
+    chatModelMock.structured.mockImplementation(async () => {
+      throw new Error('model output was not valid JSON: {"trunc');
+    });
+    const { events } = await postSse(basePayload);
+    const error = events.find((e) => e.type === 'error');
+    expect(error?.data.error).toBe('Agent workflow execution failed.');
+    const raw = JSON.stringify(events);
+    expect(raw).not.toContain('trunc');
+    expect(raw).not.toContain('not valid JSON');
   });
 });
