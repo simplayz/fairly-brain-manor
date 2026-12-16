@@ -50,6 +50,14 @@ afterAll(() => {
 });
 
 describe('persistence round-trip (F-03)', () => {
+  it('seeds hidden Observatory furniture instead of dropping it', async () => {
+    const state = await readManorStateFromDb();
+    expect(state.rooms.find((room) => room.id === 'observatory')?.hidden).toBe(true);
+    const expected = DEFAULT_MANOR_STATE.items.filter((item) => item.roomId === 'observatory');
+    expect(expected.length).toBeGreaterThan(0);
+    for (const item of expected) expect(state.items).toContainEqual(item);
+  });
+
   it('persists themeId across save + reload', async () => {
     const state = await readManorStateFromDb();
     await writeManorStateToDb({ ...state, themeId: 'twilight' });
@@ -86,6 +94,46 @@ describe('persistence round-trip (F-03)', () => {
     expect(stored?.hitl?.status).toBe('pending');
   });
 
+  it('round-trips room and furniture properties, hidden floors, updates and deletion', async () => {
+    const base = await readManorStateFromDb();
+    const room = {
+      ...base.rooms[0], id: 'persistence-room', name: 'Persistence Room', floor: 3 as const,
+      description: 'Keep this room', bounds: { cx: 2, cy: 3, cz: 4, width: 5, depth: 6, height: 7 },
+      wallColor: '#112233', trimColor: '#223344', rugColor: '#334455',
+      floorMaterial: 'slate' as const, lampIntensity: 0.7,
+      subAgentName: 'Keeper', subAgentRole: 'Remember', systemPrompt: 'Remember safely',
+      isCustom: true, hidden: true,
+      notes: [{ id: 'persistence-note', title: 'Note', content: 'Content', tags: ['saved'], pinned: true, updatedAt: '2026-01-01T00:00:00.000Z' }],
+      resources: [], tasks: [],
+    };
+    const item = {
+      id: 'persistence-item', roomId: room.id, type: 'chair' as const, label: 'Saved chair',
+      x: 1.25, y: 0.5, z: -0.75, rotationY: 1.2, scale: 1.4,
+      primaryColor: '#445566', accentColor: '#556677', linkedNoteId: room.notes[0].id,
+    };
+    await writeManorStateToDb({ ...base, enableFloor3: false, rooms: [...base.rooms, room], items: [...base.items, item] });
+    const saved = await readManorStateFromDb();
+    expect(saved.rooms.find((r) => r.id === room.id)).toEqual(room);
+    expect(saved.items.find((i) => i.id === item.id)).toEqual(item);
+    expect(saved.enableFloor3).toBe(false);
+    await writeManorStateToDb({ ...saved, rooms: saved.rooms.map((r) => r.id === room.id ? { ...r, name: 'Updated room' } : r), items: saved.items.filter((i) => i.id !== item.id) });
+    const updated = await readManorStateFromDb();
+    expect(updated.rooms.find((r) => r.id === room.id)?.name).toBe('Updated room');
+    expect(updated.items.some((i) => i.id === item.id)).toBe(false);
+    await writeManorStateToDb({ ...updated, rooms: updated.rooms.filter((r) => r.id !== room.id) });
+    expect((await readManorStateFromDb()).rooms.some((r) => r.id === room.id)).toBe(false);
+  });
+
+  it('rolls back the entire save instead of silently dropping an orphaned item', async () => {
+    const base = await readManorStateFromDb();
+    const orphan = { ...base.items[0], id: 'orphan-test', roomId: 'missing-room' };
+    await expect(writeManorStateToDb({ ...base, manorName: 'Should not persist', items: [...base.items, orphan] })).rejects.toThrow('room does not exist');
+    const after = await readManorStateFromDb();
+    expect(after.manorName).toBe(base.manorName);
+    expect(after.revision).toBe(base.revision);
+    expect(after.items).toEqual(base.items);
+  });
+
   it('increments revision on every write', async () => {
     const before = await readManorStateFromDb();
     const first = await writeManorStateToDb({ ...before });
@@ -113,6 +161,14 @@ describe('persistence round-trip (F-03)', () => {
 });
 
 describe('PUT /api/manor route (F-02/F-03/F-04)', () => {
+  it('rejects an item whose room is missing without changing saved state', async () => {
+    const state = await readManorStateFromDb();
+    const orphan = { ...state.items[0], id: 'orphan-api', roomId: 'missing-room' };
+    const res = await manorRoute.PUT(putRequest({ ...state, items: [...state.items, orphan] }));
+    expect(res.status).toBe(400);
+    expect((await readManorStateFromDb()).revision).toBe(state.revision);
+  });
+
   it('returns 400 for malformed JSON', async () => {
     const req = new NextRequest('http://localhost/api/manor', {
       method: 'PUT',

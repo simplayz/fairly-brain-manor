@@ -960,7 +960,7 @@ export const DEFAULT_MANOR_STATE: ManorState = {
   exteriorWallColor: '#d9c5d1',
   shutterColor: '#7f9875',
   enableFloor3: false,
-  rooms: DEFAULT_ROOMS,
+  rooms: [...DEFAULT_ROOMS, { ...OBSERVATORY_ROOM, hidden: true }],
   items: DEFAULT_ITEMS,
   fairy: DEFAULT_FAIRY,
   workflow: DEFAULT_WORKFLOW,

@@ -275,10 +275,26 @@ export function ManorApp() {
 
   const updateRoom = useCallback(
     (roomId: string, updater: (room: ManorRoom) => ManorRoom) => {
-      setState((prev) => ({
-        ...prev,
-        rooms: prev.rooms.map((r) => (r.id === roomId ? updater(r) : r)),
-      }));
+      setState((prev) => {
+        const oldRoom = prev.rooms.find((room) => room.id === roomId);
+        if (!oldRoom) return prev;
+        const updatedRoom = updater(oldRoom);
+        const remainingNotes = new Set(updatedRoom.notes.map((note) => note.id));
+        const deletedNotes = new Set(
+          oldRoom.notes.filter((note) => !remainingNotes.has(note.id)).map((note) => note.id),
+        );
+        return {
+          ...prev,
+          rooms: prev.rooms.map((room) => (room.id === roomId ? updatedRoom : room)),
+          items: deletedNotes.size
+            ? prev.items.map((item) => {
+                if (!item.linkedNoteId || !deletedNotes.has(item.linkedNoteId)) return item;
+                const { linkedNoteId: _deleted, ...unlinked } = item;
+                return unlinked;
+              })
+            : prev.items,
+        };
+      });
     },
     [],
   );

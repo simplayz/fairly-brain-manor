@@ -192,6 +192,13 @@ export const manorStatePayloadSchema = z.looseObject({
   chatHistory: z.array(chatEntrySchema).max(MAX_CHAT_MESSAGES),
   /** Optimistic-concurrency base revision (absent on first save). */
   revision: z.number().int().min(0).max(1_000_000_000).optional(),
+}).superRefine((state, ctx) => {
+  const roomIds = new Set(state.rooms.map((room) => room.id));
+  for (const [index, item] of state.items.entries()) {
+    if (!roomIds.has(item.roomId)) {
+      ctx.addIssue({ code: 'custom', path: ['items', index, 'roomId'], message: 'Item room does not exist.' });
+    }
+  }
 });
 
 export type ManorStatePayload = z.infer<typeof manorStatePayloadSchema>;

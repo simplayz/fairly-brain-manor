@@ -543,7 +543,9 @@ export async function writeManorStateToDb(
     }
 
     for (const item of state.items) {
-      if (!validRoomIds.has(item.roomId)) continue;
+      if (!validRoomIds.has(item.roomId)) {
+        throw new Error('Cannot save an item whose room does not exist.');
+      }
       await tx.insert(schema.roomItems).values({
         id: item.id,
         roomId: item.roomId,
