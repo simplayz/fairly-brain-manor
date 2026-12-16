@@ -66,8 +66,9 @@ export function ManorApp() {
    * would overwrite SQLite with DEFAULT_MANOR_STATE.
    */
   const [dbHydrated, setDbHydrated] = useState(false);
-  const [saveLabel, setSaveLabel] = useState<'Synced' | 'Saving' | 'Offline'>('Synced');
+  const [saveLabel, setSaveLabel] = useState<'Synced' | 'Saving' | 'Offline' | 'Conflict'>('Synced');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = useState(false);
 
   const [activeRoomId, setActiveRoomId] = useState<string>('atelier');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -91,6 +92,7 @@ export function ManorApp() {
   /** Single-flight save queue: latest state wins, requests never overlap. */
   const saveInFlightRef = useRef(false);
   const pendingSaveRef = useRef<ManorState | null>(null);
+  const saveBlockedRef = useRef(false);
 
   const activeTheme = getManorTheme(state.themeId);
   const pendingHitlMessage =
@@ -126,6 +128,8 @@ export function ManorApp() {
         throw new Error('Saved manor state is empty or malformed.');
       }
       skipNextSaveRef.current = true;
+      saveBlockedRef.current = false;
+      setSaveConflict(false);
       setState(data);
       revisionRef.current = data.revision ?? 0;
       setActiveRoomId(data.rooms[0].id);
@@ -169,9 +173,8 @@ export function ManorApp() {
     };
   }, [hydrateManorState]);
 
-  // 2. Serialized, debounced auto-save (F-02): never overlaps, retries once
-  //    on 409 by refreshing the base revision, and stays disarmed while
-  //    hydration has not succeeded.
+  // 2. Serialized, debounced auto-save: pause on conflict rather than
+  //    overwriting a newer whole-state snapshot from another client.
   // Latest-ref indirection so the queue can chain without a direct
   // self-reference inside the memoized callback (React Compiler rule).
   const flushSaveRef = useRef<(payload: ManorState) => Promise<void>>(
@@ -188,15 +191,16 @@ export function ManorApp() {
 
     let failed = false;
     try {
-      let res = await putOnce();
+      const res = await putOnce();
       if (res.status === 409) {
-        // Stale base revision: refresh it and retry exactly once.
-        const fresh = await fetch('/api/manor', { cache: 'no-store' });
-        if (fresh.ok) {
-          const freshState = (await fresh.json()) as ManorState;
-          revisionRef.current = freshState.revision ?? revisionRef.current + 1;
-          res = await putOnce();
-        }
+        failed = true;
+        saveBlockedRef.current = true;
+        pendingSaveRef.current = null;
+        setDbHydrated(false);
+        setSaveConflict(true);
+        setSaveLabel('Conflict');
+        setErrorBanner('The manor changed elsewhere. Auto-save is paused to protect both versions. Reloading discards your unsaved local changes.');
+        return;
       }
       if (!res.ok) throw new Error('Failed to save manor changes.');
       const data = (await res.json()) as { revision?: number };
@@ -209,7 +213,7 @@ export function ManorApp() {
       saveInFlightRef.current = false;
       const next = pendingSaveRef.current;
       pendingSaveRef.current = null;
-      if (next) {
+      if (next && !saveBlockedRef.current) {
         setSaveLabel('Saving');
         void flushSaveRef.current(next);
       } else if (!failed) {
@@ -231,6 +235,7 @@ export function ManorApp() {
     setSaveLabel('Saving');
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
+      if (saveBlockedRef.current) return;
       if (saveInFlightRef.current) {
         pendingSaveRef.current = state;
         return;
@@ -245,7 +250,7 @@ export function ManorApp() {
 
   // Warn before unloading while a save is still in flight.
   useEffect(() => {
-    if (saveLabel !== 'Saving') return;
+    if (saveLabel !== 'Saving' && saveLabel !== 'Conflict') return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
@@ -480,18 +485,27 @@ export function ManorApp() {
   const handleDeleteCustomRoom = useCallback(
     (roomId: string) => {
       const selectedItem = state.items.find((i) => i.id === selectedItemId);
-      setState((prev) => ({
-        ...prev,
-        rooms: prev.rooms.filter((r) => r.id !== roomId),
-        items: prev.items.filter((i) => i.roomId !== roomId),
-        // Drop dangling workflow references to the deleted room (F-10).
-        workflow: {
-          ...prev.workflow,
-          nodes: prev.workflow.nodes.map((n) =>
-            n.roomId === roomId ? { ...n, roomId: undefined } : n,
-          ),
-        },
-      }));
+      setState((prev) => {
+        const removedNotes = new Set(
+          prev.rooms.find((room) => room.id === roomId)?.notes.map((note) => note.id) ?? [],
+        );
+        return {
+          ...prev,
+          rooms: prev.rooms.filter((r) => r.id !== roomId),
+          items: prev.items.filter((item) => item.roomId !== roomId).map((item) => {
+            if (!item.linkedNoteId || !removedNotes.has(item.linkedNoteId)) return item;
+            const { linkedNoteId: _deleted, ...unlinked } = item;
+            return unlinked;
+          }),
+          // Drop dangling workflow references to the deleted room (F-10).
+          workflow: {
+            ...prev.workflow,
+            nodes: prev.workflow.nodes.map((n) =>
+              n.roomId === roomId ? { ...n, roomId: undefined } : n,
+            ),
+          },
+        };
+      });
       if (selectedItem?.roomId === roomId) setSelectedItemId(null);
       if (activeRoomId === roomId) setActiveRoomId('atelier');
     },
@@ -1043,15 +1057,17 @@ export function ManorApp() {
                 onClick={() => void hydrateManorState()}
                 className="font-medium underline"
               >
-                Retry
+                {saveConflict ? 'Reload saved manor' : 'Retry'}
               </button>
             )}
-            <button
-              onClick={() => setErrorBanner(null)}
-              className="font-medium underline"
-            >
-              Dismiss
-            </button>
+            {!saveConflict && (
+              <button
+                onClick={() => setErrorBanner(null)}
+                className="font-medium underline"
+              >
+                Dismiss
+              </button>
+            )}
           </span>
         </div>
       )}

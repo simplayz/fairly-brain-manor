@@ -180,3 +180,61 @@ test('clean load: WebGL2 scene within §5.1 budgets, zero console errors', async
   );
   expect(noise).toEqual([]);
 });
+
+test('concurrent tabs do not overwrite a newer manor snapshot', async ({ page, context }) => {
+  await gotoManor(page);
+  const second = await context.newPage();
+  await gotoManor(second);
+  // Wait for hydration on both tabs before either changes the database.
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await expect(second.getByText('Synced', { exact: true })).toBeVisible();
+
+  await page.getByTitle('Change manor color theme').click();
+  await page.getByRole('menu', { name: 'Color theme presets' })
+    .getByRole('button', { name: /Amber Autumn/ }).click();
+  await expect.poll(async () => (await fetchState(page)).themeId, { timeout: 20_000 }).toBe('autumn');
+
+  await second.getByTitle('Change manor color theme').click();
+  await second.getByRole('menu', { name: 'Color theme presets' })
+    .getByRole('button', { name: /Mistfjord Porcelain/ }).click();
+  await expect(second.getByText(/Auto-save is paused to protect both versions/)).toBeVisible({ timeout: 20_000 });
+  expect((await fetchState(page)).themeId).toBe('autumn');
+  await second.getByRole('button', { name: 'Reload saved manor' }).click();
+  await expect(second.getByText('Synced', { exact: true })).toBeVisible();
+  expect((await fetchState(second)).themeId).toBe('autumn');
+  await second.close();
+});
+
+test('furniture edits persist and deleting a linked note unlinks it', async ({ page }) => {
+  await gotoManor(page);
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Customize' }).click();
+  await page.getByRole('button', { name: 'Add Item', exact: true }).click();
+  await page.getByRole('button', { name: /Studio Chair/ }).click();
+  await page.getByLabel('Label', { exact: true }).fill('Persistence test chair');
+  await page.getByLabel(/Position X/).fill('1.25');
+  await page.getByLabel(/Scale/).fill('1.4');
+  await page.getByLabel('Linked Note').selectOption('note-lib-2');
+
+  const getItem = async () => {
+    const response = await page.request.get('/api/manor');
+    const state = await response.json() as { items: { id: string; label: string; x: number; scale: number; linkedNoteId?: string }[] };
+    return state.items.find((item) => item.label === 'Persistence test chair');
+  };
+  await expect.poll(async () => (await getItem())?.linkedNoteId, { timeout: 20_000 }).toBe('note-lib-2');
+  expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4 });
+  await page.reload();
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4, linkedNoteId: 'note-lib-2' });
+
+  await page.getByRole('button', { name: 'Knowledge' }).click();
+  await page.getByRole('button', { name: 'Library Hall', exact: true }).click();
+  const card = page.locator('div').filter({ has: page.getByRole('heading', { name: 'Deep Focus Ritual' }) })
+    .filter({ has: page.getByRole('button', { name: 'Delete note' }) }).last();
+  await card.getByRole('button', { name: 'Delete note' }).click();
+  await expect.poll(async () => (await getItem())?.linkedNoteId ?? null, { timeout: 20_000 }).toBeNull();
+  await page.reload();
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4 });
+  expect((await getItem())?.linkedNoteId).toBeUndefined();
+});
