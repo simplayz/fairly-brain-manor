@@ -1,9 +1,13 @@
 name: CI
 
+# DISABLED per owner request (GitHub Actions minutes quota, 2026-12-16).
+# The workflow is also `disabled_manually` via the API. To resume:
+#   1. restore the push/pull_request triggers below, and
+#   2. re-enable the workflow (repo Settings → Actions → CI).
+# Before re-enabling, widen the flaky hosted-runner timing assertion in
+# tests/agent-route-f06.test.ts:303 (step durationMs < 80 measured 119ms
+# on a GitHub runner; it passes on the local sandbox).
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 jobs:
