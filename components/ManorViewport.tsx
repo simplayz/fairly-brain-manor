@@ -866,12 +866,11 @@ const ManorViewportInner = React.forwardRef<
       const m = manorRef.current;
       if (m) {
         const fv = floorViewRef.current;
-        m.floor1Group.visible = fv === 'all' || fv === 'floor1' || fv === 'exterior';
-        m.floor2Group.visible = fv === 'all' || fv === 'floor2' || fv === 'exterior';
+        m.floor1Group.visible = fv === 'all' || fv === 'floor1';
+        m.floor2Group.visible = fv === 'all' || fv === 'floor2';
         m.floor3Group.visible =
-          stateRef.current.enableFloor3 &&
-          (fv === 'all' || fv === 'floor3' || fv === 'exterior');
-        m.roofGroup.visible = fv === 'exterior' || fv === 'all';
+          stateRef.current.enableFloor3 && (fv === 'all' || fv === 'floor3');
+        m.roofGroup.visible = fv === 'all';
         m.updateAtmosphere(elapsed);
 
         // Update selection ring — hidden with its floor's cutaway (F-12)

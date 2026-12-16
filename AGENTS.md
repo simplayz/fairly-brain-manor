@@ -267,7 +267,7 @@ Active issues at commit `9744e14` (full details in the review doc). Line numbers
 - `components/WorkflowDrawer.tsx:597-628` — `START`/`END` nodes can have their type overwritten via `<select>` (`F-11`).
 - `components/FairyChatBox.tsx:206` — `chatHistory.length <= 1` hides `STARTER_PROMPTS` once the intake message is appended (`F-13`).
 - `components/FairyChatBox.tsx:474-475` — `#ffffff` text on `#e6c27a` in `Twilight` fails WCAG AA contrast (`F-13`).
-- `lib/default-data.ts` & `components/FairyChatBox.tsx` — stale `"Garden Turret"` references remain after renaming `turret` to `"VFS Vault"` (`F-15`).
+- **FIXED (F-15)** `lib/default-data.ts` & `components/FairyChatBox.tsx` — stale `"Garden Turret"` references replaced with `"VFS Vault"` (the `lib/db/index.ts` migration still matches the old name on purpose; architectural "turret" geometry labels are not room copy).
 - `.eslintrc.json` & `eslint.config.mjs` — both legacy and flat ESLint configs exist; `eslint-config-next` (`16.0.8`) mismatches `next` (`^15.4.9`) (`F-16`).
 - `.gitignore` — `tsconfig.tsbuildinfo` is tracked and `data/` is not ignored (`F-16`).
 

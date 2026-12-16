@@ -1305,7 +1305,7 @@ export function buildStorybookManor(
 
     if (room.id === 'turret') {
       // Virtual File System (VFS Vault) full 2.8m lower room directly beneath Cozy Parlor (y = 0.0 .. 2.8)
-      // plus the attached 2.8m tall Garden Turret bay whose eaves align flush with VFS Vault top (y = 2.8)!
+      // plus the attached 2.8m tall turret bay whose eaves align flush with VFS Vault top (y = 2.8)!
       const bayR = 1.46;
       const tBaseY = 0.0;
       const tWallH = 2.8;

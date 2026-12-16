@@ -4,7 +4,7 @@ An explorable, multi-floor procedural 3D storybook manor knowledge base built wi
 
 > **Engineering Review & Roadmap:** A full static audit with 16 prioritized findings (bugs, security, LangChain enhancements, 3D budgets, tests, and DX) lives in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md).
 >
-> **Execution Status:** The roadmap is being executed autonomously per the review's §7 master prompt — plan: [`docs/review/execution-plan.md`](./docs/review/execution-plan.md), decisions: [`docs/review/decision-ledger.md`](./docs/review/decision-ledger.md). **Phase 1 complete (F-02, F-03, F-04, F-10).**
+> **Execution Status:** The roadmap is being executed autonomously per the review's §7 master prompt — plan: [`docs/review/execution-plan.md`](./docs/review/execution-plan.md), decisions: [`docs/review/decision-ledger.md`](./docs/review/decision-ledger.md). **All 16 findings (F-01…F-16) GREEN — see the plan for per-finding evidence.**
 
 ---
 
@@ -36,12 +36,12 @@ This repository is an active early-stage prototype. The table below distinguishe
 | --- | --- | --- |
 | Procedural 3D manor, floor cutaways, themes & furniture | **Implemented** | Built with Three.js (`lib/three/*`), 5 themes, 16-item catalog, software-WebGL pacing |
 | Voxel fairy avatar customization & `.glb` export | **Implemented** | `GLTFExporter` exports binary `.glb` directly from the live rig |
-| Custom `.glb` fairy upload | **Session-only** | Binary `ArrayBuffer` stays in browser memory; filename saves to SQLite |
+| Custom `.glb` fairy upload | **Implemented** | Binary persists in IndexedDB with size + magic-byte validation (≤10 MB) and restores on load; filename also saved to SQLite (F-10) |
 | Room knowledge vaults (notes, resources, tasks, prompts) | **Implemented** | Persisted to SQLite/libSQL via debounced `PUT /api/manor` |
 | Visual `StateGraph` canvas & TS / Python / JSON export | **Implemented** | Drag nodes, connect conditional edges, auto-layout, import/export |
-| LangGraph / DeepAgent runtime execution | **Simulated** | `/api/agent` currently runs a single `@google/genai` JSON call (`gemini-4-hydrogen`) rather than `@langchain/langgraph` |
-| VFS Vault mounts & node `tools[]` | **Metadata only** | Stored as room notes and node tool labels; not yet bound to executable tools |
-| Human-in-the-Loop (HITL) intake & approval UI | **Partially persisted** | Pending HITL cards & intake flags now round-trip through SQLite (`hitl_json`, `is_intake`); not yet backed by a LangGraph checkpointer (F-01) |
+| LangGraph / DeepAgent runtime execution | **Implemented** | Real `@langchain/langgraph` `StateGraph` with SSE streaming, tools executing against SQLite, and a persisted libSQL checkpointer (interrupt/resume + cross-restart); live Gemini calls need `GEMINI_API_KEY` — tests mock the model (F-01) |
+| VFS Vault mounts & node `tools[]` | **Implemented** | Node `tools[]` execute during graph runs against the seeded SQLite database (F-01) |
+| Human-in-the-Loop (HITL) intake & approval UI | **Implemented** | `needsHumanInput` interrupts suspend in the checkpointer; approve/dismiss replies resume the run; pending flags round-trip SQLite (F-01/F-06/F-10) |
 
 ---
 
@@ -558,9 +558,13 @@ cp .env.example .env.local
 | Variable | Required | Default | Description |
 | --- | :---: | --- | --- |
 | `GEMINI_API_KEY` | Yes (for AI) | — | Server-side API key used by `POST /api/agent` |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Model override for `POST /api/agent` and the LangGraph runtime (single constant in `lib/ai/model.ts`) |
 | `DATABASE_URL` | No | `file:./data/manor.db` | Local SQLite file path (`file:...`) or remote libSQL/Turso URL |
 | `LIBSQL_AUTH_TOKEN` | No | — | Auth token for remote libSQL/Turso databases |
-| `APP_URL` | No | — | Public deployment URL (from hosting template; not currently read in app code) |
+| `APP_URL` | No | — | Canonical deployment origin — added to the CSRF/Origin allowlist for mutating requests (F-04); same-host origins pass without it |
+| `MANOR_API_TOKEN` | No | — | When set, all API routes require `Authorization: Bearer <token>` |
+| `ALLOW_LOCAL_NO_AUTH` | No | `false` | Explicit opt-out to keep API routes open in production (otherwise fail-closed, F-04) |
+| `MANOR_CHECKPOINT_DB` | No | `file:data/langgraph.db` | LangGraph checkpointer file for HITL interrupt/resume threads (F-01) |
 
 > **Security notice (updated — `F-04` landed):** Both API routes now enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
 

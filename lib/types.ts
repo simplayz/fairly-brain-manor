@@ -9,7 +9,7 @@ export type LightingMood = 'daylight' | 'sunset' | 'twilight';
 
 export type FairyExpression = 'normal' | 'curious' | 'happy' | 'thinking';
 
-export type FloorViewMode = 'all' | 'floor1' | 'floor2' | 'floor3' | 'exterior';
+export type FloorViewMode = 'all' | 'floor1' | 'floor2' | 'floor3';
 
 export type CameraPreset =
   | 'diorama'
