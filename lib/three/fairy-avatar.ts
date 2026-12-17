@@ -205,9 +205,10 @@ function disposeRigResources(root: THREE.Object3D, disposeTextures = false): voi
  */
 export function buildVoxelFairyRig(
   config: FairyCustomization,
-  options: { tier?: 'desktop' | 'mobile' } = {},
+  options: { tier?: 'desktop' | 'mobile' | 'software' } = {},
 ): FairyAvatarRig {
-  const isMobileTier = options.tier === 'mobile';
+  const isSoftwareTier = options.tier === 'software';
+  const isMobileTier = options.tier === 'mobile' || isSoftwareTier;
   const root = new THREE.Group();
   root.name = 'fairy-avatar-root';
   const modelContainer = new THREE.Group();
@@ -833,11 +834,33 @@ export function buildVoxelFairyRig(
   };
 
   if (isMobileTier) {
-    // The profile measured a 15.7k-triangle / 36-call desktop fairy. A
-    // mobile LOD keeps the voxel silhouette and animated face/wings, but
-    // replaces bevel subdivisions and batches static colored parts.
-    applyMobileGeometryLod(modelContainer, 0.5);
-    trimToTriangleBudget(modelContainer, 5_000, () => false);
+    // The profile measured a 15.7k-triangle / 36-call desktop fairy. Mobile
+    // replaces bevel subdivisions and batches static colored parts while
+    // keeping the voxel silhouette and animated face/wings. Software WebGL
+    // uses a sparser instance sample to meet its stricter 2k hero budget.
+    applyMobileGeometryLod(modelContainer, isSoftwareTier ? 0.2 : 0.5);
+    if (isSoftwareTier) {
+      // Include mutually exclusive facial expressions and the optional badge
+      // while budgeting so switching expression later cannot exceed the cap.
+      const profileVariants: THREE.Object3D[] = [
+        mouthNormal,
+        mouthCurious,
+        mouthHappy,
+        curiousBadge,
+      ];
+      const priorVisibility = profileVariants.map((node) => node.visible);
+      profileVariants.forEach((node) => {
+        node.visible = true;
+      });
+      // Keep a small reserve beneath the 2k contract for optional rig-level
+      // visuals that are not active during the default expression.
+      trimToTriangleBudget(root, 1_900, () => false);
+      profileVariants.forEach((node, index) => {
+        node.visible = priorVisibility[index];
+      });
+    } else {
+      trimToTriangleBudget(root, 5_000, () => false);
+    }
     mergeMobileStaticByMaterial(modelContainer, {
       skip: (mesh) => skipAnimatedFairyNodes(mesh, modelContainer),
     });

@@ -253,3 +253,18 @@ export function trimToTriangleBudget(
   }
   return budget - remaining;
 }
+
+/** Count currently visible mesh triangles, including instanced copies. */
+export function countObjectTriangles(root: THREE.Object3D): number {
+  let triangles = 0;
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry || !visibleInTree(mesh, root)) return;
+    const material = mesh.material;
+    const materials = Array.isArray(material) ? material : [material];
+    if (materials.every((m) => !m || m.visible === false)) return;
+    triangles += meshTriangles(mesh);
+  });
+  return Math.round(triangles);
+}

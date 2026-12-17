@@ -29,6 +29,7 @@ import {
   ManorPointLightBudget,
   ManorSceneHandles,
 } from '@/lib/three/manor-builder';
+import { countObjectTriangles } from '@/lib/three/mobile-lod';
 import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
 import { shortestArcDelta } from '@/lib/three/math-helpers';
 
@@ -66,6 +67,15 @@ const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _closeTarget = new THREE.Vector3();
+
+function publishFairyTriangleCount(root: THREE.Object3D): void {
+  const profileWindow = window as unknown as {
+    __manorRendererProfile?: { fairyTriangleCount: number };
+  };
+  if (profileWindow.__manorRendererProfile) {
+    profileWindow.__manorRendererProfile.fairyTriangleCount = countObjectTriangles(root);
+  }
+}
 
 const LIGHTING_CONFIGS: Record<
   LightingMood,
@@ -218,6 +228,7 @@ const ManorViewportInner = React.forwardRef<
   const controlsRef = useRef<OrbitControls | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const renderTierRef = useRef<'desktop' | 'mobile'>('desktop');
+  const fairyTierRef = useRef<'desktop' | 'mobile' | 'software'>('desktop');
   const pointLightBudgetRef = useRef<ManorPointLightBudget>(4);
   const texturesRef = useRef<ManorTextureSet | null>(null);
   const manorRef = useRef<ManorSceneHandles | null>(null);
@@ -408,6 +419,7 @@ const ManorViewportInner = React.forwardRef<
       }
     })();
     renderTierRef.current = isMobileTier || isSoftwareGl ? 'mobile' : 'desktop';
+    fairyTierRef.current = isSoftwareGl ? 'software' : isMobileTier ? 'mobile' : 'desktop';
     pointLightBudgetRef.current = isSoftwareGl ? 0 : isMobileTier ? 2 : 4;
     renderer.setPixelRatio(
       isSoftwareGl
@@ -437,6 +449,8 @@ const ManorViewportInner = React.forwardRef<
           shadowsEnabled: boolean;
           pointLightBudget: ManorPointLightBudget;
           pointLightCount: number;
+          fairyTier: 'desktop' | 'mobile' | 'software';
+          fairyTriangleCount: number;
         };
       }
     ).__manorRendererProfile = {
@@ -449,6 +463,8 @@ const ManorViewportInner = React.forwardRef<
       shadowsEnabled: renderer.shadowMap.enabled,
       pointLightBudget: pointLightBudgetRef.current,
       pointLightCount: 0,
+      fairyTier: fairyTierRef.current,
+      fairyTriangleCount: 0,
     };
 
     container.appendChild(renderer.domElement);
@@ -543,11 +559,12 @@ const ManorViewportInner = React.forwardRef<
     }
 
     const fairyRig = buildVoxelFairyRig(stateRef.current.fairy, {
-      tier: renderTierRef.current,
+      tier: fairyTierRef.current,
     });
     fairyRig.root.position.copy(fairyPosRef.current);
     scene.add(fairyRig.root);
     fairyRigRef.current = fairyRig;
+    publishFairyTriangleCount(fairyRig.root);
 
     // Record which keys this initial build satisfies so effects #2/#3 skip
     // their first invocation instead of disposing + rebuilding (F-07).
@@ -1102,9 +1119,10 @@ const ManorViewportInner = React.forwardRef<
       newRig.root.position.copy(fairyPosRef.current);
       scene.add(newRig.root);
       fairyRigRef.current = newRig;
+      publishFairyTriangleCount(newRig.root);
     };
     const buildFallbackFairy = () =>
-      buildVoxelFairyRig(stateRef.current.fairy, { tier: renderTierRef.current });
+      buildVoxelFairyRig(stateRef.current.fairy, { tier: fairyTierRef.current });
 
     if (customGlbBuffer && stateRef.current.fairy.customGlbName) {
       loadCustomFairyGlb(customGlbBuffer.slice(0), stateRef.current.fairy)

@@ -145,15 +145,27 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
     }
   });
 
-  it('builds the software-WebGL tier without point lights', () => {
+  it('builds the software-WebGL tier with no point lights and a ≤2k fairy', () => {
     const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures(), {
       tier: 'mobile',
       pointLightBudget: 0,
     });
+    const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy, { tier: 'software' });
     try {
       expect(countPointLights(manor.root)).toBe(0);
+      const fairyBudget = measureVisible(fairy.root);
+      expect(fairyBudget.tris, `software fairy: ${fairyBudget.tris} tris`).toBeLessThanOrEqual(2_000);
+      for (const expression of ['normal', 'curious', 'happy'] as const) {
+        fairy.update(0, 1, 1, false, expression);
+        const expressionTriangles = measureVisible(fairy.root).tris;
+        expect(
+          expressionTriangles,
+          `software fairy (${expression}): ${expressionTriangles} tris`,
+        ).toBeLessThanOrEqual(2_000);
+      }
     } finally {
       manor.dispose();
+      fairy.dispose();
     }
   });
 

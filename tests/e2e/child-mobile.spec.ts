@@ -117,6 +117,8 @@ test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', a
           shadowsEnabled: boolean;
           pointLightBudget: 0 | 2 | 4;
           pointLightCount: number;
+          fairyTier: 'desktop' | 'mobile' | 'software';
+          fairyTriangleCount: number;
         };
       };
       const info = rendererWindow.__manorRendererInfo;
@@ -148,6 +150,8 @@ test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', a
     expect(profile.shadowMapSize).toBe(1024);
     expect(profile.pointLightBudget).toBe(profile.isSoftwareGl ? 0 : 2);
     expect(profile.pointLightCount).toBe(profile.pointLightBudget);
+    expect(profile.fairyTier).toBe(profile.isSoftwareGl ? 'software' : 'mobile');
+    expect(profile.fairyTriangleCount).toBeLessThanOrEqual(profile.isSoftwareGl ? 2_000 : 5_000);
     expect(profile.pixelRatioCap).toBe(1.5);
     expect(profile.pixelRatio).toBeLessThanOrEqual(profile.pixelRatioCap);
     expect(profile.renderPixelRatio).toBeLessThanOrEqual(1.5);
