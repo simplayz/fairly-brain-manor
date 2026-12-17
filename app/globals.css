@@ -65,3 +65,46 @@ body {
   min-height: 44px;
   min-width: 44px;
 }
+
+/* P10: ambient idle fairy nudge — gentle CSS-only float-in. The component
+   decides *when* to show; the animation is pure CSS so no JS frame loop runs. */
+@keyframes nudge-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-nudge-in {
+  animation: nudge-in 320ms ease-out both;
+}
+
+@keyframes praise-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.92);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-praise-pop {
+  animation: praise-pop 240ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-nudge-in,
+  .animate-praise-pop {
+    animation: none;
+  }
+}

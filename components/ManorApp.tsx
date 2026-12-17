@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Sparkles,
   Sun,
+  X,
   Sunrise,
   Type,
   UserRound,
@@ -61,6 +62,16 @@ import { applySuggestedAction, applySuggestedUpdate } from '@/lib/application/ac
 import { applyGraphEdit } from '@/lib/application/actions/graph-edit';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
+
+/** P10 — gentle, kid-only ambient nudge lines shown when the child goes idle. */
+const IDLE_NUDGE_MS = 3 * 60_000;
+const FAIRY_NUDGES = [
+  "Hi friend! Want to tell me what you're working on? ✨",
+  "Tap the fairy if you'd like a little idea to try. 🌟",
+  "I'm right here whenever you want to explore something new!",
+  'Psst — you can draw me a picture and I can help with it! 🎨',
+  "What's one small thing you'd like to learn today? 📚",
+];
 
 export function ManorApp() {
   const viewportRef = useRef<ManorViewportHandle | null>(null);
@@ -122,6 +133,56 @@ export function ManorApp() {
       if (celebrateTimer.current) clearTimeout(celebrateTimer.current);
     };
   }, []);
+
+  // P10: ambient idle fairy nudges — gentle, kid-only, ≤1 every ~3 min, and
+  // always dismissible. Pure CSS float animation; JS only decides *when* to
+  // show one and advances the queue.
+  const [nudge, setNudge] = useState<string | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastNudgeAtRef = useRef<number>(0);
+  const nudgeSeedRef = useRef<number>(-1);
+
+  const markActivity = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    // Dismissing/re-engaging clears any current nudge.
+    setNudge((cur) => (cur ? null : cur));
+  }, []);
+
+  useEffect(() => {
+    if (!kidMode) {
+      setNudge(null);
+      return;
+    }
+    const onActivity = () => markActivity();
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity);
+    const tick = window.setInterval(() => {
+      const now = Date.now();
+      const idleFor = now - lastActivityRef.current;
+      const sinceLastNudge = now - lastNudgeAtRef.current;
+      // Only nudge when idle long enough AND enough cooldown since the last one,
+      // and never while the fairy is busy or celebrating.
+      if (
+        idleFor >= IDLE_NUDGE_MS &&
+        sinceLastNudge >= IDLE_NUDGE_MS &&
+        !isRunningAgent &&
+        !celebrating
+      ) {
+        let idx = Math.floor(Math.random() * FAIRY_NUDGES.length);
+        if (FAIRY_NUDGES.length > 1 && idx === nudgeSeedRef.current) {
+          idx = (idx + 1) % FAIRY_NUDGES.length;
+        }
+        nudgeSeedRef.current = idx;
+        lastNudgeAtRef.current = now;
+        setNudge(FAIRY_NUDGES[idx]);
+      }
+    }, 30_000);
+    return () => {
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.clearInterval(tick);
+    };
+  }, [kidMode, isRunningAgent, celebrating, markActivity]);
 
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
@@ -628,6 +689,8 @@ export function ManorApp() {
         skipUserBubble?: boolean;
         allowConfirmedProfile?: boolean;
         allowProfileProposals?: boolean;
+        /** P9: a drawing/photo the child shared (data URL). */
+        image?: { dataUrl: string; name: string } | null;
       },
     ) => {
       setIsRunningAgent(true);
@@ -660,6 +723,7 @@ export function ManorApp() {
             workflow: state.workflow,
             mode: opts?.mode ?? 'intake',
             kidMode,
+            ...(opts?.image ? { image: opts.image } : {}),
             ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
             ...(opts?.resume ? { resume: opts.resume } : {}),
             ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
@@ -1230,7 +1294,7 @@ export function ManorApp() {
           isRunning={isRunningAgent}
           theme={activeTheme}
           hasPendingHitl={hasPendingHitl}
-          onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals })}
+          onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals, image) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals, image })}
           onSendScopedPlanning={(message) => void handleScopedPlanning(message)}
           onResolveHitl={handleResolveHitl}
           onDismissHitl={handleDismissHitl}
@@ -1424,7 +1488,7 @@ export function ManorApp() {
                 <button
                   key={fv.id}
                   onClick={() => setFloorView(fv.id as FloorViewMode)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90 tap-target"
                   style={
                     floorView === fv.id
                       ? {
@@ -1630,6 +1694,42 @@ export function ManorApp() {
           </nav>
         )}
       </div>
+
+      {/* P10 — ambient idle fairy nudge: gentle, dismissible, kid-only. */}
+      {nudge && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fairy-nudge fixed bottom-24 left-5 z-30 max-w-xs rounded-2xl px-4 py-3 shadow-lg text-[13px] leading-snug flex items-start gap-2 animate-nudge-in"
+          style={{ backgroundColor: ui.surface, color: ui.text, border: `1px solid ${ui.border}` }}
+        >
+          <span aria-hidden className="text-base leading-none">🧚</span>
+          <span className="flex-1">{nudge}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setNudge(null);
+              markActivity();
+            }}
+            aria-label="Dismiss nudge"
+            className="tap-target -mr-1 -mt-1 p-1 rounded hover:bg-current/10"
+            style={{ color: ui.textMuted }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* P7 verify — brief praise micro-toast on a kid win (shares the
+          celebrate() 2s window, so it fades automatically with the sparkles). */}
+      {celebrating && kidMode && (
+        <div
+          className="fixed bottom-28 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 shadow-lg text-[13px] font-semibold animate-praise-pop"
+          style={{ backgroundColor: ui.accent, color: ui.accentText }}
+        >
+          Nice job! ✨
+        </div>
+      )}
     </div>
   );
 }

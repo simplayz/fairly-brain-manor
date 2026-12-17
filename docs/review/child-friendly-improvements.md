@@ -10,12 +10,16 @@
 - **P1–P6 (MVP):** ✅ Shipped in PR #5 (`arena/702f63aa-fairly-brain-manor`). Kid prompts + greeting,
   versioned `child-mode.v1.ts` prompt layer, read-aloud TTS, first-run tour, advanced-controls toggle,
   and a safety output guard. `typecheck` + `lint` green.
-- **P7–P8 (Phase 2, current run):** 🚧 In progress. P7 wires the fairy's `happy` expression + sparkle
-  burst to kid-win events (task/note accept, run completion) with a praise toast; P8 adds a "Big Text"
-  comfortable-scale toggle + 44px `tap-target` on primary actions. See
-  `docs/review/child-friendly-p2-implementation-prompt.md`.
-- **P9–P10:** ⏳ Pending (next). P10 = ambient idle nudges; P9 = multimodal drawing/photo input
-  (gated behind a vision-capable model with a text fallback).
+- **P7–P8 (Phase 2):** ✅ Shipped (commit `f5f0330`, in PR #5). P7 wires the fairy's `happy` expression +
+  sparkle burst to kid-win events (task/note accept, run completion) with a "Nice job! ✨" praise toast;
+  P8 adds a "Big Text" comfortable-scale toggle + 44px `tap-target` on primary actions (send, starter
+  chips, HITL approve, suggested-task/notes accept, dock floor switcher).
+- **P9–P10 (Phase 2):** ✅ Shipped (this run, in PR #5). P10 = CSS-only ambient idle fairy nudges
+  (kid-only, ≤1 per ~3 min, dismissible). P9 = multimodal drawing/photo input: `FairyChatBox.tsx`
+  accepts PNG/JPG/WebP (≤5 MB) + SVG, shows a preview chip, and forwards the image to the agent;
+  `app/api/agent/route.ts` appends the versioned `child-vision.v1.ts` instruction and forwards the image
+  to a vision-capable model **only when `MULTIMODAL_MODEL` is set** — otherwise a graceful, never-crash
+  text fallback (`CHILD_VISION_FALLBACK`) asks the child to describe the picture.
 
 ## Context
 

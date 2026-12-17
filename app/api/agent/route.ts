@@ -15,6 +15,10 @@ import {
 import { agentOutputSchema } from '@/lib/application/dto/agent-output';
 import { createChatModel } from '@/lib/ai/model';
 import { CHILD_MODE_SAFE_REPLY } from '@/lib/prompts/child-mode.v1';
+import {
+  CHILD_VISION_FALLBACK,
+  buildChildVisionInstruction,
+} from '@/lib/prompts/child-vision.v1';
 import { withHttpTrace, withSpan, logEvent } from '@/lib/observability/tracing';
 import { getManorCheckpointer } from '@/lib/ai/checkpointer';
 import {
@@ -92,6 +96,13 @@ interface AgentRequestPayload {
     userReply?: string;
     selectedOption?: string;
   };
+  /**
+   * P9 — a drawing/photo the child shared (data-URL snapshot). Forwarded to a
+   * vision-capable model only when MULTIMODAL_MODEL is configured; otherwise a
+   * graceful, never-crash text fallback is used (the fairy asks the child to
+   * describe the picture in words).
+   */
+  image?: { dataUrl: string; name: string } | null;
 }
 
 function toAgentRunStep(entry: RunLogEntry): AgentRunStep {
@@ -170,7 +181,23 @@ async function handlePost(req: NextRequest) {
   // zod owns structural validation; the interface below is the handler's
   // internal contract for the (already validated) payload.
   const body = parsedPayload.data as unknown as AgentRequestPayload;
-  const goal = body.goal.trim();
+  let goal = body.goal.trim();
+
+  // ---- P9: child drawing / photo input (multimodal) -----------------------
+  // A vision-capable model is opt-in via MULTIMODAL_MODEL. When it is unset we
+  // NEVER try to "see" the picture and NEVER crash — we attach a gentle text
+  // fallback and ask the child to describe it in words. When it is set, the
+  // image is forwarded to the workflow so the synthesizer can include it.
+  const multimodalEnabled = Boolean(process.env.MULTIMODAL_MODEL);
+  let imageForModel: { dataUrl: string; name: string } | null = null;
+  if (body.image && body.kidMode) {
+    if (multimodalEnabled) {
+      imageForModel = body.image;
+      goal = buildChildVisionInstruction(goal, body.image.name);
+    } else {
+      goal = `${CHILD_VISION_FALLBACK}\n\n${buildChildVisionInstruction(goal, body.image.name)}`;
+    }
+  }
 
   const apiKey = process.env.OPENCODE_API_KEY;
   if (!apiKey) {
@@ -235,6 +262,12 @@ async function handlePost(req: NextRequest) {
               ? `${activeRoom.name} (${activeRoom.id})`
               : 'Manor overview',
             ...(body.kidMode ? { kidMode: true } : {}),
+            ...(imageForModel && multimodalEnabled
+              ? {
+                  image: imageForModel,
+                  multimodalModel: process.env.MULTIMODAL_MODEL,
+                }
+              : {}),
             ...(body.hitlContext ? { hitlContext: body.hitlContext } : {}),
           },
           onEvent: (event: WorkflowEvent) => {
