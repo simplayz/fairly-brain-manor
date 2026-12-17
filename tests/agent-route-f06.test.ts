@@ -492,7 +492,7 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(step?.toolCalls?.[1].result).toContain('not found');
     expect(step?.toolCalls?.[2].result).toContain('not found');
     const followup = chatModelMock.invoke.mock.calls[1][0] as { content: unknown; tool_call_id?: string }[];
-    expect(followup.find((message) => message.tool_call_id === 'not-selected')?.content).toBe('Tool is not available for this node.');
+    expect(followup.find((message) => message.tool_call_id === 'not-selected')?.content).toBe('<untrusted_tool_data>\nTool is not available for this node.\n</untrusted_tool_data>');
   });
 
   it('requires per-request consent for confirmed profile reads and excludes pending proposals', async () => {
@@ -508,7 +508,7 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     const deniedText = JSON.stringify(denied.events);
     expect(deniedText).not.toContain('Approved profile focus');
     const deniedMessages = chatModelMock.invoke.mock.calls[1][0] as { content: unknown; tool_call_id?: string }[];
-    expect(deniedMessages.find((message) => message.tool_call_id === 'profile-call')?.content).toBe('Tool is not available for this node.');
+    expect(deniedMessages.find((message) => message.tool_call_id === 'profile-call')?.content).toBe('<untrusted_tool_data>\nTool is not available for this node.\n</untrusted_tool_data>');
     chatModelMock.invoke.mockReset();
     queue();
     const permitted = await postSse({ ...payload, allowConfirmedProfile: true });
@@ -528,7 +528,7 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     await postSse(payload);
     expect((await listPendingProfileProposals()).filter((p) => p.key === args.key)).toHaveLength(0);
     const deniedMessages = chatModelMock.invoke.mock.calls[1][0] as { content: unknown; tool_call_id?: string }[];
-    expect(deniedMessages.find((m) => m.tool_call_id === 'propose-1')?.content).toBe('Tool is not available for this node.');
+    expect(deniedMessages.find((m) => m.tool_call_id === 'propose-1')?.content).toBe('<untrusted_tool_data>\nTool is not available for this node.\n</untrusted_tool_data>');
     chatModelMock.invoke.mockReset();
     queue();
     const missingThread = await postSse({ ...payload, allowProfileProposals: true });

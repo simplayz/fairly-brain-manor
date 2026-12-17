@@ -18,6 +18,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { z } from 'zod';
 import { withSpan, logEvent } from '@/lib/observability/tracing';
+import { wrapToolResult } from '@/lib/application/workflow/tool-result';
 import type { ManorRoom, StateGraphWorkflow, StateGraphNode } from '@/lib/types';
 import {
   buildSupervisorSystemInstruction,
@@ -28,7 +29,7 @@ import {
   buildSubagentSystemInstruction,
   buildSubagentUserPrompt,
   SUBAGENT_PROMPT_META,
-} from '@/lib/prompts/subagent.v1';
+} from '@/lib/prompts/subagent.v2';
 import {
   buildSuggestionExtractPrompt,
   buildSynthesizerSystemInstruction,
@@ -449,7 +450,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         for (const call of response.tool_calls) {
           const registered = selectedByName.get(call.name);
           if (!registered) {
-            messages.push(new ToolMessage({ content: 'Tool is not available for this node.', tool_call_id: call.id ?? `${call.name}-0` }));
+            messages.push(new ToolMessage({ content: wrapToolResult('Tool is not available for this node.'), tool_call_id: call.id ?? `${call.name}-0` }));
             continue;
           }
           const args = (call.args ?? {}) as Record<string, unknown>;
@@ -461,7 +462,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
           });
           messages.push(
             new ToolMessage({
-              content: result,
+              content: wrapToolResult(result),
               tool_call_id: call.id ?? `${call.name}-0`,
             }),
           );
