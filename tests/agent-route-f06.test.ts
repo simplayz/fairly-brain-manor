@@ -518,6 +518,20 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(output).toContain('Untrusted confirmed profile data');
   });
 
+  it('rejects an oversized proposal batch before writing and returns a sanitized SSE error', async () => {
+    const { listPendingProfileProposals } = await import('@/lib/db/profile');
+    const payload = structuredClone(basePayload);
+    payload.workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['profile_propose'];
+    chatModelMock.invoke.mockResolvedValueOnce({ content: '', tool_calls: Array.from({ length: 9 }, (_, i) => ({
+      name: 'profile_propose', id: `oversize-${i}`,
+      args: { key: `budget_proposal_${i}`, operation: 'set', value: 'private', reason: 'test' },
+    })) });
+    const { events } = await postSse({ ...payload, allowProfileProposals: true, threadId: 'budget-proposal-thread' });
+    expect(events.find((event) => event.type === 'error')?.data).toEqual({ error: 'Agent workflow execution failed.' });
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+    expect((await listPendingProfileProposals()).filter((p) => p.key.startsWith('budget_proposal_'))).toHaveLength(0);
+  });
+
   it('requires proposal permission and persists one assistant proposal for explicit user review', async () => {
     const { listPendingProfileProposals, readConfirmedProfile, decideProfileProposal } = await import('@/lib/db/profile');
     const payload = structuredClone(basePayload);

@@ -441,3 +441,57 @@ describe('untrusted tool results in graph execution', () => {
     expect(state.runLog.find((entry) => entry.nodeId === 'librarian')?.toolCalls?.[0].result).toContain(attack);
   });
 });
+
+describe('subagent tool-call execution budgets', () => {
+  function budgetGraph(batches: { count: number; name?: string }[]) {
+    let calls = 0;
+    const countingReader: KnowledgeReader = { ...reader, listNotes: async () => { calls++; return []; } };
+    const workflow = linearWorkflow();
+    workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['search_room_notes'];
+    let round = 0;
+    const model = {
+      withStructuredOutput: (_schema: unknown, opts?: { name?: string }) => ({ invoke: async () => opts?.name === 'suggestion_extract' ? { suggestedTasks: [] } : { needsHumanInput: false, route: 'research' } }),
+      bindTools: () => ({ invoke: async () => {
+        const batch = batches[round++];
+        return batch ? { content: '', tool_calls: Array.from({ length: batch.count }, (_, i) => ({ name: batch.name ?? 'search_room_notes', args: { roomId: 'library', query: '' }, id: `call-${round}-${i}` })) } : { content: 'Done' };
+      } }),
+      stream: async () => (async function* () { yield { content: 'Answer' }; })(),
+    } as unknown as BaseChatModel;
+    const graph = compileManorWorkflow(options(workflow, { reader: countingReader, model, checkpointer: new MemorySaver() }));
+    const run = async () => {
+      const stream = await graph.stream({ goal: 'Review' }, { configurable: { thread_id: 'budget-test' }, streamMode: 'updates' } as never);
+      for await (const _chunk of stream) { /* drain */ }
+    };
+    return { run, callCount: () => calls };
+  }
+
+  it('rejects an oversized first batch before any tool executes', async () => {
+    const { run, callCount } = budgetGraph([{ count: 9 }]);
+    await expect(run()).rejects.toThrow('Subagent tool-call budget exceeded.');
+    expect(callCount()).toBe(0);
+  });
+
+  it('accepts exactly eight then four calls', async () => {
+    const { run, callCount } = budgetGraph([{ count: 8 }, { count: 4 }]);
+    await expect(run()).resolves.toBeUndefined();
+    expect(callCount()).toBe(12);
+  });
+
+  it('rejects the whole second batch when its combined count exceeds the limit', async () => {
+    const { run, callCount } = budgetGraph([{ count: 8 }, { count: 5 }]);
+    await expect(run()).rejects.toThrow('Subagent tool-call budget exceeded.');
+    expect(callCount()).toBe(8);
+  });
+
+  it('counts denied names toward the budget even though they do not execute', async () => {
+    const { run, callCount } = budgetGraph([{ count: 8, name: 'not_selected' }, { count: 5 }]);
+    await expect(run()).rejects.toThrow('Subagent tool-call budget exceeded.');
+    expect(callCount()).toBe(0);
+  });
+
+  it('rejects a third tool-request round without executing it', async () => {
+    const { run, callCount } = budgetGraph([{ count: 1 }, { count: 1 }, { count: 1 }]);
+    await expect(run()).rejects.toThrow('Subagent tool-call budget exceeded.');
+    expect(callCount()).toBe(2);
+  });
+});

@@ -19,6 +19,7 @@ import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
 import { z } from 'zod';
 import { withSpan, logEvent } from '@/lib/observability/tracing';
 import { wrapToolResult } from '@/lib/application/workflow/tool-result';
+import { MAX_SUBAGENT_TOOL_ROUNDS, SubagentToolBudget, ToolCallBudgetExceeded } from '@/lib/application/workflow/tool-budget';
 import type { ManorRoom, StateGraphWorkflow, StateGraphNode } from '@/lib/types';
 import {
   buildSupervisorSystemInstruction,
@@ -440,12 +441,15 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         new HumanMessage(buildSubagentUserPrompt(promptInput)),
       ];
       const toolCalls: ToolCallRecord[] = [];
+      const toolBudget = new SubagentToolBudget();
       const signal = AbortSignal.timeout(SUBAGENT_PROMPT_META.timeoutMs);
       let response = (await llm.invoke(messages, { signal })) as AIMessage;
 
       // Bounded agent loop: feed tool results back at most twice (F-01 —
       // actual tool-call arguments/results recorded for the acceptance log).
-      for (let round = 0; round < 2 && response.tool_calls?.length; round++) {
+      for (let round = 0; round < MAX_SUBAGENT_TOOL_ROUNDS && response.tool_calls?.length; round++) {
+        // Validate the whole batch before executing any call, including denied names.
+        toolBudget.claim(response.tool_calls.length);
         messages.push(response);
         for (const call of response.tool_calls) {
           const registered = selectedByName.get(call.name);
@@ -469,6 +473,8 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         }
         response = (await llm.invoke(messages, { signal })) as AIMessage;
       }
+
+      if (response.tool_calls?.length) throw new ToolCallBudgetExceeded();
 
       const findings = clip(
         messageText(response.content) || '(no findings returned)',
