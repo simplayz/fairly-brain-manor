@@ -116,6 +116,8 @@ export const chatMessages = sqliteTable('chat_messages', {
   visitedRoomsJson: text('visited_rooms_json'),
   suggestedTasksJson: text('suggested_tasks_json'),
   suggestedNoteJson: text('suggested_note_json'),
+  suggestedTaskUpdatesJson: text('suggested_task_updates_json'),
+  suggestedNoteUpdatesJson: text('suggested_note_updates_json'),
   hitlJson: text('hitl_json'),
   isIntake: integer('is_intake').notNull().default(0),
   threadId: text('thread_id'),

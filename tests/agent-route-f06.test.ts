@@ -334,6 +334,58 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     }
   });
 
+  it('carries reviewed task/note updates through the done payload', async () => {
+    const payload = structuredClone(basePayload);
+    payload.rooms[0].tasks.push({ id: 'task-x', title: 'Weekly plan', priority: 'medium', completed: false } as never);
+    payload.rooms[0].notes.push({ id: 'note-x', title: 'Focus note', content: 'Old', tags: [], pinned: false, updatedAt: '2026-12-15T00:00:00Z' } as never);
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') {
+          return {
+            suggestedTasks: [],
+            suggestedTaskUpdates: [
+              { roomId: 'library', title: 'Weekly plan', newTitle: 'Weekly plan v2', priority: 'high' },
+            ],
+            suggestedNoteUpdates: [
+              { roomId: 'library', title: 'Focus note', content: 'New body' },
+            ],
+          };
+        }
+        return okRouterDecision;
+      },
+    );
+    const { status, events } = await postSse(payload);
+    expect(status).toBe(200);
+    const done = doneOf(events);
+    expect(done.suggestedTaskUpdates).toEqual([
+      { roomId: 'library', title: 'Weekly plan', newTitle: 'Weekly plan v2', priority: 'high' },
+    ]);
+    expect(done.suggestedNoteUpdates).toEqual([
+      { roomId: 'library', title: 'Focus note', content: 'New body' },
+    ]);
+
+    // Empty-change updates and unknown targets are dropped server-side.
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') {
+          return {
+            suggestedTasks: [],
+            suggestedTaskUpdates: [
+              { roomId: 'library', title: 'Weekly plan' },
+              { roomId: 'library', title: 'No such task', newTitle: 'x' },
+              { roomId: 'missing-room', title: 'Weekly plan', newTitle: 'y' },
+            ],
+            suggestedNoteUpdates: [{ roomId: 'library', title: 'Focus note', newTitle: '' }],
+          };
+        }
+        return okRouterDecision;
+      },
+    );
+    const second = doneOf((await postSse(payload)).events);
+    expect(second.suggestedTaskUpdates).toBeUndefined();
+    expect(second.suggestedNoteUpdates).toBeUndefined();
+  });
+
   it('streams node events and a done payload with real step durations', async () => {
     const { status, events } = await postSse(basePayload);
     expect(status).toBe(200);

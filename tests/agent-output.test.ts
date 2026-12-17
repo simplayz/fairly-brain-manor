@@ -74,4 +74,41 @@ describe('agentOutputSchema (F-06 strict post-validation)', () => {
     expect(agentOutputSchema.safeParse('hello').success).toBe(false);
     expect(agentOutputSchema.safeParse(null).success).toBe(false);
   });
+
+  it('accepts bounded task/note update suggestions', () => {
+    const withUpdates = {
+      ...validOutput,
+      suggestedTaskUpdates: [
+        { roomId: 'library', title: 'Old title', newTitle: 'New title', priority: 'high' },
+      ],
+      suggestedNoteUpdates: [
+        { roomId: 'library', title: 'Old note', content: 'Fresh body' },
+      ],
+    };
+    expect(agentOutputSchema.safeParse(withUpdates).success).toBe(true);
+  });
+
+  it('rejects malformed or oversized update suggestions', () => {
+    expect(
+      agentOutputSchema.safeParse({
+        ...validOutput,
+        suggestedTaskUpdates: [{ roomId: 'library', title: 'Old', priority: 'urgent' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      agentOutputSchema.safeParse({ ...validOutput, suggestedTaskUpdates: [{ roomId: 'library' }] }).success,
+    ).toBe(false);
+    expect(
+      agentOutputSchema.safeParse({
+        ...validOutput,
+        suggestedNoteUpdates: [{ roomId: 'library', title: 'N', content: 'x'.repeat(20_001) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      agentOutputSchema.safeParse({
+        ...validOutput,
+        suggestedTaskUpdates: Array.from({ length: 7 }, () => ({ roomId: 'library', title: 'T', newTitle: 'N' })),
+      }).success,
+    ).toBe(false);
+  });
 });

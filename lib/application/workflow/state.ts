@@ -43,6 +43,24 @@ export interface NoteDraft {
   roomId: string;
 }
 
+/** A model-proposed edit to one existing task (from suggestion_extract). */
+export interface TaskUpdateDraft {
+  roomId: string;
+  /** Exact current title of the target task. */
+  title: string;
+  newTitle?: string;
+  priority?: 'low' | 'medium' | 'high';
+}
+
+/** A model-proposed edit to one existing note (from suggestion_extract). */
+export interface NoteUpdateDraft {
+  roomId: string;
+  /** Exact current title of the target note. */
+  title: string;
+  newTitle?: string;
+  content?: string;
+}
+
 export const WorkflowState = Annotation.Root({
   messages: Annotation<BaseMessage[]>({
     reducer: messagesStateReducer,
@@ -61,6 +79,14 @@ export const WorkflowState = Annotation.Root({
   suggestedNote: Annotation<NoteDraft | null>({
     reducer: (a, b) => b ?? a,
     default: () => null,
+  }),
+  suggestedTaskUpdates: Annotation<TaskUpdateDraft[]>({
+    reducer: (a, b) => [...a, ...b],
+    default: () => [],
+  }),
+  suggestedNoteUpdates: Annotation<NoteUpdateDraft[]>({
+    reducer: (a, b) => [...a, ...b],
+    default: () => [],
   }),
   finalPlan: Annotation<string>({
     reducer: (a, b) => b ?? a,

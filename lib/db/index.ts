@@ -118,6 +118,8 @@ async function bootstrapSchema(client: Client, db: LibSQLDatabase): Promise<void
     `ALTER TABLE chat_messages ADD COLUMN hitl_json TEXT;`,
     `ALTER TABLE chat_messages ADD COLUMN is_intake INTEGER NOT NULL DEFAULT 0;`,
     `ALTER TABLE chat_messages ADD COLUMN thread_id TEXT;`,
+    `ALTER TABLE chat_messages ADD COLUMN suggested_task_updates_json TEXT;`,
+    `ALTER TABLE chat_messages ADD COLUMN suggested_note_updates_json TEXT;`,
   ];
   for (const migration of additiveMigrations) {
     try {
@@ -336,6 +338,22 @@ export async function readManorStateFromDb(): Promise<ManorState> {
       ? {
           suggestedNote: safeJsonParse<ChatMessage['suggestedNote']>(
             row.suggestedNoteJson,
+            undefined,
+          ),
+        }
+      : {}),
+    ...(row.suggestedTaskUpdatesJson
+      ? {
+          suggestedTaskUpdates: safeJsonParse<ChatMessage['suggestedTaskUpdates']>(
+            row.suggestedTaskUpdatesJson,
+            undefined,
+          ),
+        }
+      : {}),
+    ...(row.suggestedNoteUpdatesJson
+      ? {
+          suggestedNoteUpdates: safeJsonParse<ChatMessage['suggestedNoteUpdates']>(
+            row.suggestedNoteUpdatesJson,
             undefined,
           ),
         }
@@ -571,6 +589,12 @@ export async function writeManorStateToDb(
           : null,
         suggestedNoteJson: m.suggestedNote
           ? JSON.stringify(m.suggestedNote)
+          : null,
+        suggestedTaskUpdatesJson: m.suggestedTaskUpdates
+          ? JSON.stringify(m.suggestedTaskUpdates)
+          : null,
+        suggestedNoteUpdatesJson: m.suggestedNoteUpdates
+          ? JSON.stringify(m.suggestedNoteUpdates)
           : null,
         hitlJson: m.hitl ? JSON.stringify(m.hitl) : null,
         isIntake: m.isIntake ? 1 : 0,

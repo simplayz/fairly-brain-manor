@@ -223,6 +223,8 @@ export interface ChatMessage {
   visitedRooms?: string[];
   suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string; accepted?: boolean }[];
   suggestedNote?: { title: string; content: string; roomId: string; accepted?: boolean };
+  suggestedTaskUpdates?: { roomId: string; title: string; newTitle?: string; priority?: 'low' | 'medium' | 'high'; accepted?: boolean }[];
+  suggestedNoteUpdates?: { roomId: string; title: string; newTitle?: string; content?: string; accepted?: boolean }[];
   hitl?: HitlRequirement;
   isIntake?: boolean;
   /** Server checkpointer / SSE session linkage (added with LangGraph runtime). */

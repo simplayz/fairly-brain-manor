@@ -32,7 +32,7 @@ import {
 } from '@/lib/types';
 import { parseWorkflowImport } from '@/lib/application/dto/schemas';
 import { MarkdownText } from './MarkdownText';
-import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone } from '@/lib/application/actions/suggestions';
+import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone, parseSuggestedTaskUpdate, parseSuggestedNoteUpdate } from '@/lib/application/actions/suggestions';
 
 interface WorkflowDrawerProps {
   workflow: StateGraphWorkflow;
@@ -49,6 +49,8 @@ interface WorkflowDrawerProps {
   ) => Promise<void>;
   onAcceptTask: (messageId: string, index: number) => void;
   onAcceptNote: (messageId: string) => void;
+  onAcceptTaskUpdate: (messageId: string, index: number) => void;
+  onAcceptNoteUpdate: (messageId: string, index: number) => void;
   actionsDisabled: boolean;
   onFocusRoom: (roomId: string) => void;
   onClose: () => void;
@@ -76,6 +78,8 @@ export function WorkflowDrawer({
   onRunAgent,
   onAcceptTask,
   onAcceptNote,
+  onAcceptTaskUpdate,
+  onAcceptNoteUpdate,
   actionsDisabled,
   onFocusRoom,
   onClose,
@@ -843,7 +847,7 @@ export function WorkflowDrawer({
                       </div>
                     )}
 
-                    {msg.role === 'assistant' && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote) ? (
+                    {msg.role === 'assistant' && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote || msg.suggestedTaskUpdates?.length || msg.suggestedNoteUpdates?.length) ? (
                       <p role="status" className="text-xs">Actions unavailable while the manor is offline or saving is paused.</p>
                     ) : null}
                     {/* Suggested Tasks */}
@@ -913,6 +917,93 @@ export function WorkflowDrawer({
                         </div>
                       );
                     })()}
+
+                    {/* Suggested Task Updates */}
+                    {msg.role === 'assistant' && (msg.suggestedTaskUpdates?.length ?? 0) > 0 && (
+                      <div className="pt-2 border-t border-[var(--m-border)] space-y-1.5">
+                        <div className="text-[11px] font-medium text-[var(--m-text-muted)]">
+                          Suggested Task Updates
+                        </div>
+                        {msg.suggestedTaskUpdates!.map((u, i) => {
+                          const parsed = parseSuggestedTaskUpdate(u);
+                          if (!parsed.success) return null;
+                          const update = parsed.data;
+                          const rm = roomMap.get(update.roomId);
+                          const targets = rm ? rm.tasks.filter((t) => t.title === update.title) : [];
+                          const applied = update.accepted === true;
+                          const missing = !rm || targets.length === 0;
+                          const ambiguous = targets.length > 1;
+                          const current = targets[0];
+                          return (
+                            <div
+                              key={`${msg.id}-tu-${i}`}
+                              className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--m-surface-muted)] border border-[var(--m-border)]"
+                            >
+                              <div className="min-w-0 text-[11px] text-[var(--m-text)] space-y-0.5">
+                                <p className="font-medium break-words">
+                                  {update.title} <span className="text-[var(--m-text-muted)]">· {rm?.name || update.roomId}</span>
+                                </p>
+                                {update.newTitle !== undefined && <p>Title: {update.title} → {update.newTitle}</p>}
+                                {update.priority !== undefined && <p>Priority: {current ? current.priority : '?'} → {update.priority}</p>}
+                              </div>
+                              <button
+                                disabled={applied || missing || ambiguous || actionsDisabled}
+                                onClick={() => onAcceptTaskUpdate(msg.id, i)}
+                                className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#6e8a64] text-white hover:bg-[#5e7855] disabled:bg-[#c8c0b4] shrink-0"
+                              >
+                                {applied ? 'Applied' : missing ? 'Not found' : ambiguous ? 'Ambiguous' : 'Apply'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Suggested Note Updates */}
+                    {msg.role === 'assistant' && (msg.suggestedNoteUpdates?.length ?? 0) > 0 && (
+                      <div className="pt-2 border-t border-[var(--m-border)] space-y-1.5">
+                        <div className="text-[11px] font-medium text-[var(--m-text-muted)]">
+                          Suggested Note Updates
+                        </div>
+                        {msg.suggestedNoteUpdates!.map((u, i) => {
+                          const parsed = parseSuggestedNoteUpdate(u);
+                          if (!parsed.success) return null;
+                          const update = parsed.data;
+                          const rm = roomMap.get(update.roomId);
+                          const targets = rm ? rm.notes.filter((n) => n.title === update.title) : [];
+                          const applied = update.accepted === true;
+                          const missing = !rm || targets.length === 0;
+                          const ambiguous = targets.length > 1;
+                          const current = targets[0];
+                          return (
+                            <div
+                              key={`${msg.id}-nu-${i}`}
+                              className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--m-surface-muted)] border border-[var(--m-border)]"
+                            >
+                              <div className="min-w-0 text-[11px] text-[var(--m-text)] space-y-0.5">
+                                <p className="font-medium break-words">
+                                  {update.title} <span className="text-[var(--m-text-muted)]">· {rm?.name || update.roomId}</span>
+                                </p>
+                                {update.newTitle !== undefined && <p>Title: {update.title} → {update.newTitle}</p>}
+                                {update.content !== undefined && current && (
+                                  <>
+                                    <p className="opacity-75 whitespace-pre-wrap break-words max-h-16 overflow-y-auto">Current: {current.content.slice(0, 200)}</p>
+                                    <p className="whitespace-pre-wrap break-words max-h-20 overflow-y-auto">New: {update.content.slice(0, 300)}</p>
+                                  </>
+                                )}
+                              </div>
+                              <button
+                                disabled={applied || missing || ambiguous || actionsDisabled}
+                                onClick={() => onAcceptNoteUpdate(msg.id, i)}
+                                className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#6e8a64] text-white hover:bg-[#5e7855] disabled:bg-[#c8c0b4] shrink-0"
+                              >
+                                {applied ? 'Applied' : missing ? 'Not found' : ambiguous ? 'Ambiguous' : 'Apply'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

@@ -9,6 +9,7 @@ import {
   HelpCircle,
   Loader2,
   MapPin,
+  Paperclip,
   Plus,
   Send,
   Sparkles,
@@ -19,7 +20,8 @@ import { buildPlanningDraft, buildReflectionDraft, planningPage, selectedPlannin
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
-import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone } from '@/lib/application/actions/suggestions';
+import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone, parseSuggestedTaskUpdate, parseSuggestedNoteUpdate } from '@/lib/application/actions/suggestions';
+import { validateSvgSource } from '@/lib/svg-safe';
 
 interface FairyChatBoxProps {
   fairy: FairyCustomization;
@@ -38,6 +40,12 @@ interface FairyChatBoxProps {
   onDismissHitl: (messageId: string) => void;
   onAcceptTask: (messageId: string, index: number) => void;
   onAcceptNote: (messageId: string) => void;
+  onAcceptTaskUpdate: (messageId: string, index: number) => void;
+  onAcceptNoteUpdate: (messageId: string, index: number) => void;
+  /** Rewrites one ```xyflow fence in an assistant message after diff review. */
+  onApplyGraphEdit: (messageId: string, originalSource: string, newSource: string) => void;
+  /** Adds a validated local .svg file to the chat as a fenced diagram message. */
+  onAttachSvg: (svgSource: string) => void;
   actionsDisabled: boolean;
   onFocusRoom: (roomId: string) => void;
   onOpenWorkflow: () => void;
@@ -63,11 +71,39 @@ export function FairyChatBox({
   onDismissHitl,
   onAcceptTask,
   onAcceptNote,
+  onAcceptTaskUpdate,
+  onAcceptNoteUpdate,
+  onApplyGraphEdit,
+  onAttachSvg,
   actionsDisabled,
   onFocusRoom,
   onOpenWorkflow,
   onClose,
 }: FairyChatBoxProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [svgError, setSvgError] = useState<string | null>(null);
+  const handleSvgFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    setSvgError(null);
+    if (!file) return;
+    if (file.size > 100_000) {
+      setSvgError('SVG file is too large; the limit is 16,000 characters.');
+      return;
+    }
+    void file
+      .text()
+      .then((text) => {
+        const validation = validateSvgSource(text);
+        if (!validation.ok) {
+          setSvgError(validation.reason);
+          return;
+        }
+        onAttachSvg(text.trimEnd());
+      })
+      .catch(() => setSvgError('Could not read this file.'));
+  };
   const ui = theme.ui;
   const [draft, setDraft] = useState('');
   const [planningMode, setPlanningMode] = useState<'plan' | 'reflect'>('plan');
@@ -265,7 +301,11 @@ export function FairyChatBox({
                     {msg.content}
                   </p>
                 ) : (
-                  <MarkdownText content={msg.content} isDark={ui.isDark} />
+                  <MarkdownText
+                    content={msg.content}
+                    isDark={ui.isDark}
+                    graphEdit={{ messageId: msg.id, disabled: actionsDisabled, onApply: onApplyGraphEdit }}
+                  />
                 )}
               </div>
 
@@ -521,7 +561,7 @@ export function FairyChatBox({
                 </div>
               )}
 
-              {!isUser && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote) ? (
+              {!isUser && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote || msg.suggestedTaskUpdates?.length || msg.suggestedNoteUpdates?.length) ? (
                 <p role="status" className="text-xs">Actions unavailable while the manor is offline or saving is paused.</p>
               ) : null}
               {/* Suggested Tasks */}
@@ -587,6 +627,71 @@ export function FairyChatBox({
                   </div>
                 );
               })()}
+
+              {/* Suggested Task Updates */}
+              {!isUser && (msg.suggestedTaskUpdates?.length ?? 0) > 0 && (
+                <div className="w-full space-y-1">
+                  {msg.suggestedTaskUpdates!.map((u, idx) => {
+                    const key = `${msg.id}-taskupd-${idx}`;
+                    const parsed = parseSuggestedTaskUpdate(u);
+                    if (!parsed.success) return null;
+                    const update = parsed.data;
+                    const room = rooms.find((r) => r.id === update.roomId);
+                    const targets = room ? room.tasks.filter((t) => t.title === update.title) : [];
+                    const done = update.accepted === true;
+                    const missing = !room || targets.length === 0;
+                    const ambiguous = targets.length > 1;
+                    const current = targets[0];
+                    return (
+                      <div key={key} className="w-full p-2.5 rounded-lg border text-left text-[11px] space-y-1.5" style={{ backgroundColor: ui.surfaceMuted, borderColor: ui.border }}>
+                        <p>Update task in <strong>{room?.name ?? update.roomId}</strong>: <strong>{update.title}</strong></p>
+                        <ul className="space-y-0.5">
+                          {update.newTitle !== undefined && <li>Title: {update.title} → {update.newTitle}</li>}
+                          {update.priority !== undefined && <li>Priority: {current ? current.priority : '?'} → {update.priority}</li>}
+                        </ul>
+                        <button type="button" disabled={done || missing || ambiguous || actionsDisabled} onClick={() => onAcceptTaskUpdate(msg.id, idx)} className="font-semibold underline disabled:opacity-65" style={{ color: ui.accent }}>
+                          {done ? <span className="inline-flex items-center gap-0.5"><Check className="w-3 h-3" /> Applied</span> : missing ? 'Target not found' : ambiguous ? 'Ambiguous target' : 'Apply update'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Suggested Note Updates */}
+              {!isUser && (msg.suggestedNoteUpdates?.length ?? 0) > 0 && (
+                <div className="w-full space-y-1">
+                  {msg.suggestedNoteUpdates!.map((u, idx) => {
+                    const key = `${msg.id}-noteupd-${idx}`;
+                    const parsed = parseSuggestedNoteUpdate(u);
+                    if (!parsed.success) return null;
+                    const update = parsed.data;
+                    const room = rooms.find((r) => r.id === update.roomId);
+                    const targets = room ? room.notes.filter((n) => n.title === update.title) : [];
+                    const done = update.accepted === true;
+                    const missing = !room || targets.length === 0;
+                    const ambiguous = targets.length > 1;
+                    const current = targets[0];
+                    return (
+                      <div key={key} className="w-full p-2.5 rounded-lg border text-left text-[11px] space-y-1.5" style={{ backgroundColor: ui.surfaceMuted, borderColor: ui.border }}>
+                        <p>Update note in <strong>{room?.name ?? update.roomId}</strong>: <strong>{update.title}</strong></p>
+                        {update.newTitle !== undefined && <p>Title: {update.title} → {update.newTitle}</p>}
+                        {update.content !== undefined && current && (
+                          <div className="space-y-1">
+                            <p className="opacity-80">Current content:</p>
+                            <p className="whitespace-pre-wrap break-words max-h-24 overflow-y-auto opacity-80">{current.content.slice(0, 300)}</p>
+                            <p>New content:</p>
+                            <p className="whitespace-pre-wrap break-words max-h-32 overflow-y-auto">{update.content.slice(0, 400)}</p>
+                          </div>
+                        )}
+                        <button type="button" disabled={done || missing || ambiguous || actionsDisabled} onClick={() => onAcceptNoteUpdate(msg.id, idx)} className="font-semibold underline disabled:opacity-65" style={{ color: ui.accent }}>
+                          {done ? <span className="inline-flex items-center gap-0.5"><Check className="w-3 h-3" /> Applied</span> : missing ? 'Target not found' : ambiguous ? 'Ambiguous target' : 'Apply update'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}
@@ -671,6 +776,11 @@ export function FairyChatBox({
         Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
       </label>
       {/* Composer */}
+      {svgError && (
+        <p role="alert" className="px-4 py-1 text-xs" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+          {svgError}
+        </p>
+      )}
       <form
         onSubmit={handleSubmit}
         className="p-3 border-t flex items-center gap-2 shrink-0"
@@ -679,6 +789,25 @@ export function FairyChatBox({
           borderColor: ui.border,
         }}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".svg,image/svg+xml"
+          className="hidden"
+          aria-label="Attach SVG file"
+          onChange={handleSvgFile}
+        />
+        <button
+          type="button"
+          disabled={isRunning || actionsDisabled}
+          onClick={() => fileInputRef.current?.click()}
+          aria-label="Attach SVG file"
+          title="Attach a local .svg file to the chat"
+          className="p-2.5 rounded-xl border hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+          style={{ borderColor: ui.border, color: ui.text }}
+        >
+          <Paperclip className="w-4 h-4" />
+        </button>
         <textarea
           rows={2}
           maxLength={4000}

@@ -4,7 +4,16 @@ import React from 'react';
 
 import { parseMarkdown, type InlineSpan } from '../lib/markdown';
 import { MermaidDiagram } from './MermaidDiagram';
+import { SvgDiagram } from './SvgDiagram';
 import { XYFlowDiagram } from './XYFlowDiagram';
+
+/** Threads a chat message id + apply handler down to the xyflow graph editor. */
+export interface GraphEditContext {
+  messageId: string;
+  /** True while an agent run, offline, or a sync conflict blocks edits. */
+  disabled: boolean;
+  onApply: (messageId: string, originalSource: string, newSource: string) => void;
+}
 
 function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
   return spans.map((span, idx) => {
@@ -58,9 +67,11 @@ function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
 export function MarkdownText({
   content,
   isDark = false,
+  graphEdit,
 }: {
   content: string;
   isDark?: boolean;
+  graphEdit?: GraphEditContext;
 }) {
   const bodyColor = isDark ? 'text-[#e5dfda]' : 'text-[#3f342a]';
   const headingColor = isDark ? 'text-[#f7f1e7]' : 'text-[#2c231c]';
@@ -99,8 +110,9 @@ export function MarkdownText({
       );
     }
     if (block.kind === 'code') {
-      if (block.lang.toLowerCase() === 'xyflow') return <XYFlowDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} />;
+      if (block.lang.toLowerCase() === 'xyflow') return <XYFlowDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} editContext={graphEdit} />;
       if (block.lang.toLowerCase() === 'mermaid') return <MermaidDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} />;
+      if (block.lang.toLowerCase() === 'svg') return <SvgDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} />;
       return (
         <pre
           key={idx}

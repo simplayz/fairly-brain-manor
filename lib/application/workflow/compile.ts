@@ -40,7 +40,7 @@ import {
   buildSynthesizerSystemInstruction,
   buildSynthesizerUserPrompt,
   SYNTHESIZER_PROMPT_META,
-} from '@/lib/prompts/synthesizer.v1';
+} from '@/lib/prompts/synthesizer.v2';
 import {
   buildRoomsContext,
   clip,
@@ -56,8 +56,10 @@ import {
 import {
   WorkflowState,
   type NoteDraft,
+  type NoteUpdateDraft,
   type RunLogEntry,
   type TaskDraft,
+  type TaskUpdateDraft,
   type ToolCallRecord,
   type WorkflowEvent,
   type WorkflowStateType,
@@ -120,6 +122,26 @@ const suggestionSchema = z.object({
       content: z.string(),
       roomId: z.string(),
     })
+    .optional(),
+  suggestedTaskUpdates: z
+    .array(
+      z.object({
+        roomId: z.string(),
+        title: z.string(),
+        newTitle: z.string().optional(),
+        priority: z.enum(['low', 'medium', 'high']).optional(),
+      }),
+    )
+    .optional(),
+  suggestedNoteUpdates: z
+    .array(
+      z.object({
+        roomId: z.string(),
+        title: z.string(),
+        newTitle: z.string().optional(),
+        content: z.string().optional(),
+      }),
+    )
     .optional(),
 });
 
@@ -692,15 +714,28 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       const roomIds = new Set(roomMap.keys());
       let suggestedTasks: TaskDraft[] = [];
       let suggestedNote: NoteDraft | undefined;
+      let taskUpdates: TaskUpdateDraft[] = [];
+      let noteUpdates: NoteUpdateDraft[] = [];
       try {
         const structured = model.withStructuredOutput(suggestionSchema, {
           name: 'suggestion_extract',
           method: 'functionCalling',
         });
         const extracted = suggestionSchema.parse(
-          await structured.invoke(buildSuggestionExtractPrompt(answer), {
-            signal,
-          }),
+          await structured.invoke(
+            buildSuggestionExtractPrompt(
+              answer,
+              [...roomMap.values()].map((room) => ({
+                id: room.id,
+                name: room.name,
+                tasks: room.tasks,
+                notes: room.notes,
+              })),
+            ),
+            {
+              signal,
+            },
+          ),
         );
         suggestedTasks = extracted.suggestedTasks
           .filter((t) => t.title && roomIds.has(t.roomId))
@@ -721,6 +756,37 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
             roomId: extracted.suggestedNote.roomId,
           };
         }
+        // Edits to existing items: keep only edits the answer supports, only
+        // for targets that exist in the room right now, and only when at
+        // least one field actually changes (empty updates are dropped).
+        taskUpdates = (extracted.suggestedTaskUpdates ?? [])
+          .slice(0, 6)
+          .filter((entry) => {
+            const room = roomMap.get(entry.roomId);
+            if (!room || !entry.title.trim()) return false;
+            if (!entry.newTitle?.trim() && !entry.priority) return false;
+            return room.tasks.some((task) => task.title === entry.title);
+          })
+          .map((entry) => ({
+            roomId: entry.roomId,
+            title: entry.title.slice(0, 200),
+            ...(entry.newTitle?.trim() ? { newTitle: entry.newTitle.trim().slice(0, 200) } : {}),
+            ...(entry.priority ? { priority: entry.priority } : {}),
+          }));
+        noteUpdates = (extracted.suggestedNoteUpdates ?? [])
+          .slice(0, 4)
+          .filter((entry) => {
+            const room = roomMap.get(entry.roomId);
+            if (!room || !entry.title.trim()) return false;
+            if (!entry.newTitle?.trim() && entry.content === undefined) return false;
+            return room.notes.some((note) => note.title === entry.title);
+          })
+          .map((entry) => ({
+            roomId: entry.roomId,
+            title: entry.title.slice(0, 200),
+            ...(entry.newTitle?.trim() ? { newTitle: entry.newTitle.trim().slice(0, 200) } : {}),
+            ...(entry.content !== undefined ? { content: clip(entry.content, 4_000) } : {}),
+          }));
       } catch {
         // Suggestions are best-effort; do not log provider errors or content.
         logEvent('WARN', 'workflow.warning');
@@ -731,6 +797,8 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
           finalPlan: answer,
           ...(suggestedTasks.length > 0 ? { suggestedTasks } : {}),
           ...(suggestedNote ? { suggestedNote } : {}),
+          ...(taskUpdates.length > 0 ? { suggestedTaskUpdates: taskUpdates } : {}),
+          ...(noteUpdates.length > 0 ? { suggestedNoteUpdates: noteUpdates } : {}),
         },
         summary: 'Synthesized final answer',
         output: answer,
