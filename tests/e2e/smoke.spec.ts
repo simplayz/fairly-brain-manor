@@ -702,3 +702,82 @@ test('planning can select saved items across pages without including unselected 
   await expect(composer).toHaveValue(/Later approved fact/);
   await expect(composer).not.toHaveValue(/Later private fact/);
 });
+
+test('unavailable guided-planning selections block preparing until cleared', async ({ page }) => {
+  const state = await (await page.request.get('/api/manor')).json();
+  const library = state.rooms.find((room: { id: string }) => room.id === 'library');
+  library.notes.push({ id: 'planning-vanishing-note', title: 'Vanishing selected note', content: 'Vanished planning fact', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  library.notes.push({ id: 'planning-stable-note', title: 'Stable selected note', content: 'Stable planning fact', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
+  const requests: { goal: string }[] = [];
+  await page.route('**/api/agent', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: interrupt\ndata: ${JSON.stringify({ threadId: 'unavailable-selection', payload: { kind: 'review', title: 'Unavailable selection pause' } })}\n\n` });
+  });
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+  await page.getByPlaceholder('Run a goal through your second brain...').fill('Open unavailable-selection chat');
+  await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  await page.getByText('Guided goal planning', { exact: true }).click();
+  await page.getByLabel('Planning goal').fill('Recover the plan');
+  // The seeded notes may sit behind a full 100-task page 0 (full suite) or on
+  // page 0 (standalone run): advance pages until the selection is listed.
+  const vanishingBox = page.getByRole('checkbox', { name: /Vanishing selected note/ });
+  await expect(async () => {
+    if (!(await vanishingBox.isVisible())) {
+      const nextItems = page.getByRole('button', { name: 'Next items' });
+      expect(await nextItems.isEnabled(), 'seeded selection not on any planning page').toBe(true);
+      await nextItems.click();
+    }
+    await expect(vanishingBox).toBeVisible();
+  }).toPass({ timeout: 15_000 });
+  await vanishingBox.check();
+  await page.getByRole('checkbox', { name: /Stable selected note/ }).check();
+  await expect(page.getByRole('list', { name: 'Selected saved items' })).toContainText('Vanishing selected note');
+  // Wait until the run's messages are persisted so no client save is pending
+  // before the external edit below (otherwise the test races its own autosave).
+  await expect.poll(async () => {
+    const current = await (await page.request.get('/api/manor')).json();
+    return current.chatHistory.some((message: { hitl?: { title?: string } }) => message.hitl?.title === 'Unavailable selection pause');
+  }, { timeout: 20_000 }).toBe(true);
+  await expect(page.getByRole('button', { name: 'Prepare planning draft' })).toBeEnabled();
+  await expect(page.getByText('A selected item is no longer available.')).toBeHidden();
+
+  // Another client deletes the vanishing note: the server revision bumps while
+  // this tab still holds both selections in panel-local state.
+  const external = await (await page.request.get('/api/manor')).json();
+  const externalLibrary = external.rooms.find((room: { id: string }) => room.id === 'library');
+  externalLibrary.notes = externalLibrary.notes.filter((note: { id: string }) => note.id !== 'planning-vanishing-note');
+  expect((await page.request.put('/api/manor', { data: external })).ok()).toBe(true);
+
+  // A local change (validated SVG attach) arms the debounced autosave, which
+  // hits the stale revision and surfaces the conflict banner — the reload path
+  // that re-fetches server state while the planning panel stays open.
+  await page.setInputFiles('input[aria-label="Attach SVG file"]', {
+    name: 'conflict-trigger.svg',
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 60"><rect width="150" height="50" rx="6" fill="#6e8a64"/></svg>'),
+  });
+  await expect(page.getByText(/Auto-save is paused to protect both versions/)).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Reload saved manor' }).click();
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible({ timeout: 20_000 });
+
+  // The vanished selection blocks preparing and says why; the surviving
+  // selection remains listed and the panel stays open with the goal intact.
+  await expect(page.getByText('A selected item is no longer available.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Prepare planning draft' })).toBeDisabled();
+  await expect(page.getByRole('list', { name: 'Selected saved items' })).toContainText('Stable selected note');
+  await expect(page.getByRole('list', { name: 'Selected saved items' })).not.toContainText('Vanishing selected note');
+
+  // Clearing the unavailable selection recovers with the surviving item only.
+  await page.getByRole('button', { name: 'Clear unavailable selections' }).click();
+  await expect(page.getByText('A selected item is no longer available.')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Prepare planning draft' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Prepare planning draft' }).click();
+  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  await expect(composer).toHaveValue(/Recover the plan/);
+  await expect(composer).toHaveValue(/Stable planning fact/);
+  await expect(composer).toHaveValue(/Separate known facts from assumptions/);
+  await expect(composer).not.toHaveValue(/Vanished planning fact/);
+  expect(requests).toHaveLength(1);
+});
