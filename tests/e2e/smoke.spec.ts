@@ -579,3 +579,39 @@ test('guided planning drafts selected context for review without sending or gran
   expect(requests[1].allowConfirmedProfile).toBeFalsy();
   expect(requests[1].allowProfileProposals).toBeFalsy();
 });
+
+test('selected-only planning sends only the reviewed message and displays the answer', async ({ page }) => {
+  const state = await (await page.request.get('/api/manor')).json();
+  const library = state.rooms.find((room: { id: string }) => room.id === 'library');
+  library.notes.push({ id: 'scoped-plan-selected', title: 'Scoped selected note', content: 'Approved planning fact', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  library.notes.push({ id: 'scoped-plan-secret', title: 'Scoped excluded note', content: 'Excluded private secret', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
+  let workflowRequests = 0;
+  const scopedRequests: Record<string, unknown>[] = [];
+  await page.route('**/api/agent', async (route) => {
+    workflowRequests++;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: interrupt\ndata: ${JSON.stringify({ threadId: 'scope-test', payload: { kind: 'review', title: 'Test pause' } })}\n\n` });
+  });
+  await page.route('**/api/planning', async (route) => {
+    scopedRequests.push(route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ response: 'Scoped plan ready for review.' }) });
+  });
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+  await page.getByPlaceholder('Run a goal through your second brain...').fill('Open scoped chat');
+  await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  await page.getByText('Guided goal planning', { exact: true }).click();
+  await page.getByLabel('Planning goal').fill('Write an outline');
+  await page.getByRole('checkbox', { name: /Scoped selected note/ }).check();
+  await page.getByRole('button', { name: 'Prepare planning draft' }).click();
+  const permission = page.getByRole('checkbox', { name: /Allow configured tools to send confirmed profile facts/ });
+  await permission.check();
+  await page.getByRole('button', { name: 'Send selected-only' }).click();
+  await expect(page.getByText('Scoped plan ready for review.')).toBeVisible();
+  expect(workflowRequests).toBe(1);
+  expect(scopedRequests).toHaveLength(1);
+  expect(Object.keys(scopedRequests[0])).toEqual(['message']);
+  expect(scopedRequests[0].message).toContain('Approved planning fact');
+  expect(scopedRequests[0].message).not.toContain('Excluded private secret');
+  await expect(permission).not.toBeChecked();
+});

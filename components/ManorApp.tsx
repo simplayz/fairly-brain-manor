@@ -817,6 +817,28 @@ export function ManorApp() {
     [activeRoomId, state.fairy, state.rooms, state.workflow],
   );
 
+  const handleScopedPlanning = useCallback(async (message: string) => {
+    setIsRunningAgent(true);
+    setErrorBanner(null);
+    setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
+      id: `msg-${crypto.randomUUID()}`, role: 'user', content: message, timestamp: new Date().toISOString(),
+    }] }));
+    try {
+      const res = await fetch('/api/planning', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message }),
+      });
+      const data = await res.json();
+      if (!res.ok || typeof data.response !== 'string') throw new Error(typeof data.error === 'string' ? data.error : 'Planning request failed.');
+      setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
+        id: `msg-${crypto.randomUUID()}`, role: 'assistant', content: data.response, timestamp: new Date().toISOString(),
+      }] }));
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Planning request failed.');
+    } finally {
+      setIsRunningAgent(false);
+    }
+  }, []);
+
   const handleResolveHitl = useCallback(
     (messageId: string, replyText: string, selectedOption?: string) => {
       const targetMsg = state.chatHistory.find((m) => m.id === messageId);
@@ -1126,6 +1148,7 @@ export function ManorApp() {
           theme={activeTheme}
           hasPendingHitl={hasPendingHitl}
           onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals })}
+          onSendScopedPlanning={(message) => void handleScopedPlanning(message)}
           onResolveHitl={handleResolveHitl}
           onDismissHitl={handleDismissHitl}
           onAcceptTask={handleAcceptTask}

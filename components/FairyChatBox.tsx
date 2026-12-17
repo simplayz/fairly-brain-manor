@@ -29,6 +29,7 @@ interface FairyChatBoxProps {
   theme: ManorThemePreset;
   hasPendingHitl: boolean;
   onSendMessage: (goal: string, allowConfirmedProfile: boolean, allowProfileProposals: boolean) => void;
+  onSendScopedPlanning: (message: string) => void;
   onResolveHitl: (
     messageId: string,
     replyText: string,
@@ -57,6 +58,7 @@ export function FairyChatBox({
   theme,
   hasPendingHitl,
   onSendMessage,
+  onSendScopedPlanning,
   onResolveHitl,
   onDismissHitl,
   onAcceptTask,
@@ -599,7 +601,7 @@ export function FairyChatBox({
       <details className="shrink-0 border-t" style={{ borderColor: ui.border, backgroundColor: ui.surfaceMuted }}>
         <summary className="px-4 py-2 cursor-pointer text-xs font-semibold">Guided goal planning</summary>
         <div className="px-4 pb-3 space-y-2 max-h-64 overflow-y-auto text-xs">
-          <p>Choose saved items to include as excerpts, then review the draft before sending. The workflow may also access other room data; this selection does not restrict it. Profile access remains separately opt-in.</p>
+          <p>Choose saved items to include as excerpts, then review the draft. “Send selected-only” sends the entire current message, including anything you typed or pasted, but no other room data, profile, tools or conversation history. Changing selections does not update a prepared draft. The regular Send message button uses the broader workflow.</p>
           <label className="block">Goal
             <input aria-label="Planning goal" value={planningGoal} maxLength={PLANNING_GOAL_CHARS} onChange={(event) => setPlanningGoal(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
           </label>
@@ -657,9 +659,25 @@ export function FairyChatBox({
           }}
         />
         <button
+          type="button"
+          disabled={isRunning || !draft.trim()}
+          onClick={() => {
+            const message = draft.trim();
+            if (!message || isRunning) return;
+            setDraft('');
+            setAllowConfirmedProfile(false);
+            setAllowProfileProposals(false);
+            onSendScopedPlanning(message);
+          }}
+          className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
+          style={{ borderColor: ui.border, color: ui.text }}
+          title="Send only this message, without room data, profile, tools or chat history"
+        >Send selected-only</button>
+        <button
           type="submit"
           disabled={isRunning || !draft.trim()}
           aria-label="Send message"
+          title="Send with the broader workflow"
           className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
           style={{
             backgroundColor: ui.accent,
