@@ -87,6 +87,85 @@ test('360×800 child launcher has large, spaced choices and no page overflow', a
   await expect(page.getByRole('button', { name: 'Turn sound on' })).toHaveAttribute('aria-pressed', 'false');
 });
 
+test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', async ({ browser }, testInfo) => {
+  const context = await browser.newContext({
+    viewport: { width: 360, height: 800 },
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  try {
+    await openChildManor(page);
+    await page.waitForFunction(() => {
+      const info = (window as unknown as {
+        __manorRendererInfo?: { render: { calls: number; triangles: number } };
+      }).__manorRendererInfo;
+      return (info?.render.calls ?? 0) > 0 && (info?.render.triangles ?? 0) > 0;
+    }, undefined, { timeout: 90_000 });
+
+    const profile = await page.evaluate(() => {
+      const rendererWindow = window as unknown as {
+        __manorRendererInfo?: { render: { calls: number; triangles: number } };
+        __manorRendererProfile?: {
+          pointerTier: 'mobile' | 'desktop';
+          sceneTier: 'mobile' | 'desktop';
+          isSoftwareGl: boolean;
+          pixelRatio: number;
+          pixelRatioCap: number;
+          shadowMapSize: number;
+          shadowsEnabled: boolean;
+          pointLightBudget: 0 | 2 | 4;
+          pointLightCount: number;
+        };
+      };
+      const info = rendererWindow.__manorRendererInfo;
+      const rendererProfile = rendererWindow.__manorRendererProfile;
+      const canvas = document.querySelector('canvas');
+      if (!info || !rendererProfile || !canvas) return null;
+      const cssWidth = canvas.getBoundingClientRect().width;
+      return {
+        viewport: `${window.innerWidth}x${window.innerHeight}`,
+        coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+        devicePixelRatio: window.devicePixelRatio,
+        renderPixelRatio: Number((canvas.width / cssWidth).toFixed(2)),
+        ...rendererProfile,
+        calls: info.render.calls,
+        triangles: info.render.triangles,
+      };
+    });
+    if (!profile) throw new Error('Mobile WebGL renderer profile was unavailable.');
+    await testInfo.attach('mobile-render-profile.json', {
+      body: JSON.stringify(profile, null, 2),
+      contentType: 'application/json',
+    });
+
+    expect(profile.viewport).toBe('360x800');
+    expect(profile.coarsePointer).toBe(true);
+    expect(profile.devicePixelRatio).toBe(3);
+    expect(profile.pointerTier).toBe('mobile');
+    expect(profile.sceneTier).toBe('mobile');
+    expect(profile.shadowMapSize).toBe(1024);
+    expect(profile.pointLightBudget).toBe(profile.isSoftwareGl ? 0 : 2);
+    expect(profile.pointLightCount).toBe(profile.pointLightBudget);
+    expect(profile.pixelRatioCap).toBe(1.5);
+    expect(profile.pixelRatio).toBeLessThanOrEqual(profile.pixelRatioCap);
+    expect(profile.renderPixelRatio).toBeLessThanOrEqual(1.5);
+    expect(profile.calls, `mobile profile: ${JSON.stringify(profile)}`).toBeLessThanOrEqual(80);
+    expect(profile.triangles, `mobile profile: ${JSON.stringify(profile)}`).toBeLessThanOrEqual(
+      profile.isSoftwareGl ? 60_000 : 80_000,
+    );
+    if (profile.isSoftwareGl) {
+      expect(profile.pixelRatio).toBe(1);
+      expect(profile.shadowsEnabled).toBe(false);
+    } else {
+      expect(profile.pixelRatio).toBe(1.5);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test('adult settings and reset require the addition gate; reset keeps confirmation', async ({ page }) => {
   await openChildManor(page);
   await page.getByRole('button', { name: 'Open parent check' }).click();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { mergeStaticByMaterial } from './batching';
+import { mergeMobileStaticByMaterial, mergeStaticByMaterial } from './batching';
+import { applyMobileGeometryLod, trimToTriangleBudget } from './mobile-lod';
 import { dampFactor } from './math-helpers';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -204,7 +205,9 @@ function disposeRigResources(root: THREE.Object3D, disposeTextures = false): voi
  */
 export function buildVoxelFairyRig(
   config: FairyCustomization,
+  options: { tier?: 'desktop' | 'mobile' } = {},
 ): FairyAvatarRig {
+  const isMobileTier = options.tier === 'mobile';
   const root = new THREE.Group();
   root.name = 'fairy-avatar-root';
   const modelContainer = new THREE.Group();
@@ -804,37 +807,53 @@ export function buildVoxelFairyRig(
     leftWing,
     rightWing,
   ]);
-  mergeStaticByMaterial(modelContainer, {
-    skip: (mesh) => {
-      let n: THREE.Object3D | null = mesh;
-      while (n && n !== modelContainer) {
-        if (animatedFairyNodes.has(n)) return true;
-        n = n.parent;
-      }
-      return false;
-    },
-  });
-  // Head tilts as a unit — merge its static interior, but the eyes (blink
-  // scale), brows (position) and crown (orbit) stay independent.
+  const skipAnimatedFairyNodes = (mesh: THREE.Mesh, stopAt: THREE.Object3D) => {
+    let node: THREE.Object3D | null = mesh;
+    while (node && node !== stopAt) {
+      if (animatedFairyNodes.has(node)) return true;
+      node = node.parent;
+    }
+    return false;
+  };
   const headAnimated = new Set<THREE.Object3D>([
     leftEyeGroup,
     rightEyeGroup,
     leftBrow,
     rightBrow,
     crownRing,
+    ...(isMobileTier ? [mouthNormal, mouthCurious, mouthHappy] : []),
   ]);
-  mergeStaticByMaterial(headGroup, {
-    skip: (mesh) => {
-      let n: THREE.Object3D | null = mesh;
-      while (n && n !== headGroup) {
-        if (headAnimated.has(n)) return true;
-        n = n.parent;
-      }
-      return false;
-    },
-  });
-  mergeStaticByMaterial(leftEyeGroup, {});
-  mergeStaticByMaterial(rightEyeGroup, {});
+  const skipHeadAnimation = (mesh: THREE.Mesh) => {
+    let node: THREE.Object3D | null = mesh;
+    while (node && node !== headGroup) {
+      if (headAnimated.has(node)) return true;
+      node = node.parent;
+    }
+    return false;
+  };
+
+  if (isMobileTier) {
+    // The profile measured a 15.7k-triangle / 36-call desktop fairy. A
+    // mobile LOD keeps the voxel silhouette and animated face/wings, but
+    // replaces bevel subdivisions and batches static colored parts.
+    applyMobileGeometryLod(modelContainer, 0.5);
+    trimToTriangleBudget(modelContainer, 5_000, () => false);
+    mergeMobileStaticByMaterial(modelContainer, {
+      skip: (mesh) => skipAnimatedFairyNodes(mesh, modelContainer),
+    });
+    mergeMobileStaticByMaterial(headGroup, { skip: skipHeadAnimation });
+    mergeMobileStaticByMaterial(leftEyeGroup);
+    mergeMobileStaticByMaterial(rightEyeGroup);
+    mergeMobileStaticByMaterial(leftWing);
+    mergeMobileStaticByMaterial(rightWing);
+  } else {
+    mergeStaticByMaterial(modelContainer, {
+      skip: (mesh) => skipAnimatedFairyNodes(mesh, modelContainer),
+    });
+    mergeStaticByMaterial(headGroup, { skip: skipHeadAnimation });
+    mergeStaticByMaterial(leftEyeGroup, {});
+    mergeStaticByMaterial(rightEyeGroup, {});
+  }
 
   return {
     root,

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { ManorRoom, ManorState, RoomItem } from '../types';
 import { buildFurnitureItem } from './furniture';
-import { mergeStaticByMaterial } from './batching';
+import { mergeMobileStaticByMaterial, mergeStaticByMaterial } from './batching';
+import { applyMobileGeometryLod, trimToTriangleBudget } from './mobile-lod';
 import {
   createBalusterGeometry,
   createBeveledRectTileGeometry,
@@ -21,6 +22,9 @@ import {
 } from './geometry-helpers';
 import { getManorTheme } from '../themes';
 import { getFloorTexture, ManorTextureSet } from './textures';
+
+export type ManorRenderTier = 'desktop' | 'mobile';
+export type ManorPointLightBudget = 0 | 2 | 4;
 
 export interface ManorSceneHandles {
   root: THREE.Group;
@@ -115,7 +119,7 @@ function jitterColor(hex: string, rand: () => number, amount = 0.06): THREE.Colo
  * sweeping smoothly down to (spanX, -riseY, z). Left slopes simply rotate Y = Math.PI
  * so both halves meet EXACTLY flush along the ridge line with zero crossover or gap.
  */
-function buildBellCastRoofSlope(
+function buildBellCastRoofSlopeBase(
   opts: {
     spanX: number; // horizontal run from ridge (0) to eave tip (spanX)
     riseY: number; // vertical drop from ridge (0) to eave tip (-riseY)
@@ -134,6 +138,7 @@ function buildBellCastRoofSlope(
     withFrontBarge?: boolean;
     withBackBarge?: boolean;
     starterCourseColor?: string;
+    detailScale?: number;
   },
 ): THREE.Group {
   const rand = seededRand(opts.seed);
@@ -147,7 +152,7 @@ function buildBellCastRoofSlope(
     opts.lengthZ,
     0.22,
     sag,
-    20,
+    Math.max(8, Math.round(20 / (opts.detailScale ?? 1))),
   );
   const deck = new THREE.Mesh(deckGeo, opts.underlayMat);
   deck.position.y = -0.02;
@@ -161,7 +166,7 @@ function buildBellCastRoofSlope(
       0.24,
       0.28,
       sag,
-      20,
+      Math.max(8, Math.round(20 / (opts.detailScale ?? 1))),
     );
     if (opts.withFrontBarge) {
       const fb = new THREE.Mesh(bargeGeo, opts.bargeMat);
@@ -184,8 +189,9 @@ function buildBellCastRoofSlope(
     prev = curr;
   }
 
-  const sW = opts.shingleWidth ?? 0.54;
-  const rowStep = opts.rowStep ?? 0.44;
+  const densityScale = opts.detailScale ?? 1;
+  const sW = (opts.shingleWidth ?? 0.54) * densityScale;
+  const rowStep = (opts.rowStep ?? 0.44) * densityScale;
   const rows = Math.max(2, Math.floor((arcLen - 0.06) / rowStep));
   const cols = Math.max(2, Math.floor((opts.lengthZ - 0.04) / (sW * 0.94)));
   const total = rows * cols;
@@ -671,6 +677,7 @@ function buildStorybookTree(
   seed: number,
   hasBlossoms: boolean,
   flowerGeo: THREE.BufferGeometry,
+  mobileTier = false,
 ): THREE.Group {
   const rand = seededRand(seed);
   const g = new THREE.Group();
@@ -735,7 +742,9 @@ function buildStorybookTree(
   }
 
   // High-smoothness instanced leaf cluster puffs
-  const puffCount = hasBlossoms ? 175 : 88;
+  const desktopPuffCount = hasBlossoms ? 175 : 88;
+  const mobilePuffCount = hasBlossoms ? 72 : 40;
+  const puffCount = mobileTier ? mobilePuffCount : desktopPuffCount;
   const puffGeo = new THREE.SphereGeometry(0.42, 6, 4);
   const puffMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86, metalness: 0.0 });
   const puffs = new THREE.InstancedMesh(puffGeo, puffMat, puffCount);
@@ -775,7 +784,7 @@ function buildStorybookTree(
 
   // Sculpted 5-petal cream/ivory blossoms across the right hero oak crown
   if (hasBlossoms) {
-    const blossomCount = 82;
+    const blossomCount = mobileTier ? 28 : 82;
     const bMat = matStd('#f8f1df', { roughness: 0.65 });
     const blossoms = new THREE.InstancedMesh(flowerGeo, bMat, blossomCount);
     const bCols = ['#f8f1df', '#f5e4b0', '#f6dce4', '#ffffff'];
@@ -816,7 +825,12 @@ function buildStorybookTree(
 export function buildStorybookManor(
   state: ManorState,
   textures: ManorTextureSet,
+  options: { tier?: ManorRenderTier; pointLightBudget?: ManorPointLightBudget } = {},
 ): ManorSceneHandles {
+  const isMobileTier = options.tier === 'mobile';
+  const pointLightBudget = options.pointLightBudget ?? (isMobileTier ? 2 : 4);
+  const buildBellCastRoofSlope = (opts: Parameters<typeof buildBellCastRoofSlopeBase>[0]) =>
+    buildBellCastRoofSlopeBase({ ...opts, detailScale: isMobileTier ? 1.6 : 1 });
   const rand = seededRand(202612);
   const root = new THREE.Group();
   root.name = 'storybook-manor-root';
@@ -832,13 +846,11 @@ export function buildStorybookManor(
 
   root.add(floor1Group, floor2Group, floor3Group, roofGroup);
 
-  // Fixed-size PointLight pool (F-08 / §5.1): the scene always contains
-  // exactly this many point lights, so adding a custom room re-uses an
-  // inactive slot (intensity 0) instead of changing the light count and
-  // forcing every PBR shader program to recompile.
-  const MAX_GLOW_LIGHTS = 8;
+  // Fixed-size PointLight pool (F-08 / §5.1): the renderer supplies a
+  // tier-specific budget so desktop, mobile, and software WebGL keep a stable
+  // light count without exceeding their shader / fragment workload limits.
   const glowLightPool: THREE.PointLight[] = [];
-  for (let i = 0; i < MAX_GLOW_LIGHTS; i++) {
+  for (let i = 0; i < pointLightBudget; i++) {
     const pooled = new THREE.PointLight('#ffd48a', 0, 7.8, 1.6);
     root.add(pooled);
     glowLightPool.push(pooled);
@@ -925,7 +937,13 @@ export function buildStorybookManor(
 
   // Sculpted organic hillside diorama mound (expanded for the larger manor rooms)
   const mound = new THREE.Mesh(
-    createSculptedHillsideGeometry(11.3, 13.4, 1.75, 96, 14),
+    createSculptedHillsideGeometry(
+      11.3,
+      13.4,
+      1.75,
+      isMobileTier ? 48 : 96,
+      isMobileTier ? 8 : 14,
+    ),
     mossMat,
   );
   mound.position.set(0.25, -0.86, 0.8);
@@ -935,7 +953,13 @@ export function buildStorybookManor(
 
   // Softly contoured foundation terrace mound under house
   const terrace = new THREE.Mesh(
-    createSculptedHillsideGeometry(8.2, 9.2, 0.62, 72, 6),
+    createSculptedHillsideGeometry(
+      8.2,
+      9.2,
+      0.62,
+      isMobileTier ? 36 : 72,
+      isMobileTier ? 3 : 6,
+    ),
     mossMat,
   );
   terrace.position.set(-0.2, 0.14, -0.2);
@@ -945,7 +969,7 @@ export function buildStorybookManor(
 
   // Layered displaced natural boulders wrapping rim & front cliff outcrop (3 rock variants)
   const rockCols = ['#847c71', '#968f83', '#6e685e', '#a39a8c', '#7c846d', '#8e8475'];
-  const rocksPerGeo = 38;
+  const rocksPerGeo = isMobileTier ? 20 : 38;
   const dummy = new THREE.Object3D();
   const rCol = new THREE.Color();
 
@@ -1031,7 +1055,7 @@ export function buildStorybookManor(
   gardenGroup.add(pebbles);
 
   // Smooth rounded shrub tufts (InstancedMesh)
-  const bushCount = 140;
+  const bushCount = isMobileTier ? 72 : 140;
   const bushGeo = new THREE.SphereGeometry(0.32, 6, 4);
   const bushMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
   const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
@@ -1061,7 +1085,7 @@ export function buildStorybookManor(
   gardenGroup.add(bushes);
 
   // Sculpted fern leaf rosettes flanking rocks, path, and tree roots
-  const fernCount = 240;
+  const fernCount = isMobileTier ? 96 : 240;
   const fernMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     roughness: 0.82,
@@ -1093,7 +1117,7 @@ export function buildStorybookManor(
   gardenGroup.add(ferns);
 
   // 380+ Sculpted 5-petal wildflowers with golden stamen centers!
-  const flowerCount = 380;
+  const flowerCount = isMobileTier ? 96 : 380;
   const flMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.68 });
   const flowers = new THREE.InstancedMesh(flowerGeo, flMat, flowerCount);
   const centerGeo = new THREE.IcosahedronGeometry(0.036, 0);
@@ -1182,16 +1206,16 @@ export function buildStorybookManor(
   });
 
   // Hero gnarled storybook oak trees framing the enlarged manor
-  const rightOak = buildStorybookTree(1.28, 913, true, flowerGeo);
+  const rightOak = buildStorybookTree(1.28, 913, true, flowerGeo, isMobileTier);
   rightOak.position.set(8.55, 0.08, -0.35);
   gardenGroup.add(rightOak);
 
-  const leftTree = buildStorybookTree(0.8, 471, false, flowerGeo);
+  const leftTree = buildStorybookTree(0.8, 471, false, flowerGeo, isMobileTier);
   leftTree.position.set(-8.45, 0.1, 0.65);
   gardenGroup.add(leftTree);
 
   // Tall clustered lavender flower spikes flanking the garden banks & rocks
-  const lavCount = 96;
+  const lavCount = isMobileTier ? 48 : 96;
   const lavStemGeo = new THREE.CylinderGeometry(0.014, 0.02, 0.56, 6);
   const lavStemMat = matStd('#607a49', { roughness: 0.88 });
   const lavStems = new THREE.InstancedMesh(lavStemGeo, lavStemMat, lavCount);
@@ -1427,7 +1451,7 @@ export function buildStorybookManor(
         shingleGeo,
         roofAccentUnderlayMat,
         7721,
-        5,
+        isMobileTier ? 3 : 5,
         { withFinial: false, splitRoseSage: true, bellCastSag: 0.3 },
       );
       tDome.position.set(cx, tBaseY + tWallH - 0.08, tZ);
@@ -2277,7 +2301,7 @@ export function buildStorybookManor(
   roofGroup.add(mainRightSlope);
 
   // Plump half-round curved terracotta ridge cap tiles running flush along the exact peak
-  const ridgeCapCount = 13;
+  const ridgeCapCount = isMobileTier ? 7 : 13;
   const ridgeCapGeo = new THREE.CylinderGeometry(0.27, 0.28, 0.5, 18, 1, false, 0, Math.PI);
   for (let i = 0; i < ridgeCapCount; i++) {
     const cap = new THREE.Mesh(
@@ -2297,7 +2321,7 @@ export function buildStorybookManor(
 
   // Carved rafter tails under right & left eaves
   const rightEavePt = sampleBellCastRoof(0.92, mainSpanX, mainRiseY, mainSag);
-  for (let r = 0; r < 8; r++) {
+  for (let r = 0; r < (isMobileTier ? 4 : 8); r++) {
     const rz = ridgeZ - mainLenZ / 2 + 0.45 + r * 0.72;
     for (const s of [-1, 1]) {
       const tail = new THREE.Mesh(roundedBox(0.68, 0.15, 0.13, 0.025, 1), darkTimberMat);
@@ -2678,7 +2702,7 @@ export function buildStorybookManor(
         shingleGeo,
         roofAccentUnderlayMat,
         9090,
-        6,
+        isMobileTier ? 4 : 6,
       );
       obsRoof.position.set(
         obsRoom.bounds.cx,
@@ -2702,6 +2726,26 @@ export function buildStorybookManor(
       room.bounds.cy + item.y,
       room.bounds.cz + item.z,
     );
+    if (isMobileTier) {
+      itemGroup.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(itemGroup);
+      if (!bounds.isEmpty()) {
+        const size = bounds.getSize(new THREE.Vector3());
+        const center = itemGroup.worldToLocal(bounds.getCenter(new THREE.Vector3()));
+        const hitProxy = new THREE.Mesh(
+          new THREE.BoxGeometry(
+            Math.max(0.32, size.x + 0.08),
+            Math.max(0.42, size.y + 0.08),
+            Math.max(0.32, size.z + 0.08),
+          ),
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        hitProxy.name = 'mobile-item-hit-proxy';
+        hitProxy.position.copy(center);
+        hitProxy.userData = { kind: 'item', itemId: item.id, roomId: item.roomId };
+        itemGroup.add(hitProxy);
+      }
+    }
     itemGroup.traverse((c) => {
       c.userData = { ...c.userData, kind: 'item', itemId: item.id, roomId: item.roomId };
     });
@@ -2765,18 +2809,70 @@ export function buildStorybookManor(
     dynamicMeshes.has(mesh) ||
     mesh.userData?.roomId !== undefined ||
     mesh.userData?.itemId !== undefined;
-  for (const grp of [floor1Group, floor2Group, floor3Group, roofGroup, gardenGroup]) {
-    mergeStaticByMaterial(grp, { skip: skipStructural });
-  }
-  for (const itemGroup of itemGroups.values()) {
-    mergeStaticByMaterial(itemGroup, {
-      stamp: {
-        kind: 'item',
-        itemId: itemGroup.userData.itemId,
-        roomId: itemGroup.userData.roomId,
-        itemType: itemGroup.userData.itemType,
-      },
-    });
+  if (isMobileTier) {
+    // Measurements at 360×800 coarse-pointer showed the full-detail scene
+    // exceeded the mobile triangle and draw-call budgets. Keep the manor
+    // silhouette, but lower tessellation/scatter and trim the smallest props.
+    applyMobileGeometryLod(root, 0.5);
+    for (const itemGroup of itemGroups.values()) {
+      itemGroup.traverse((obj) => {
+        if (obj.name === 'item-contact-shadow') obj.visible = false;
+      });
+      trimToTriangleBudget(itemGroup, 700, (mesh) => mesh.name === 'mobile-item-hit-proxy');
+    }
+    trimToTriangleBudget(
+      floor1Group,
+      9_000,
+      (mesh) => mesh.userData?.itemId !== undefined,
+    );
+    trimToTriangleBudget(
+      floor2Group,
+      4_500,
+      (mesh) => mesh.userData?.itemId !== undefined,
+    );
+    trimToTriangleBudget(
+      floor3Group,
+      2_500,
+      (mesh) => mesh.userData?.itemId !== undefined,
+    );
+    trimToTriangleBudget(roofGroup, 5_000, (mesh) => dynamicMeshes.has(mesh));
+    trimToTriangleBudget(gardenGroup, 7_000);
+
+    const liveWindowMaterials = new Map<THREE.Material, THREE.Material>();
+    const mobileGroups = [floor1Group, floor2Group, floor3Group, roofGroup, gardenGroup];
+    for (const itemGroup of itemGroups.values()) {
+      const replacements = mergeMobileStaticByMaterial(itemGroup, {
+        flattenEmissive: true,
+        stamp: {
+          kind: 'item',
+          itemId: itemGroup.userData.itemId,
+          roomId: itemGroup.userData.roomId,
+          itemType: itemGroup.userData.itemType,
+        },
+      });
+      replacements.forEach((replacement, source) => liveWindowMaterials.set(source, replacement));
+    }
+    for (const group of mobileGroups) {
+      const replacements = mergeMobileStaticByMaterial(group, { skip: skipStructural });
+      replacements.forEach((replacement, source) => liveWindowMaterials.set(source, replacement));
+    }
+    for (let i = 0; i < windowMaterials.length; i++) {
+      windowMaterials[i] = liveWindowMaterials.get(windowMaterials[i]) as THREE.MeshStandardMaterial ?? windowMaterials[i];
+    }
+  } else {
+    for (const grp of [floor1Group, floor2Group, floor3Group, roofGroup, gardenGroup]) {
+      mergeStaticByMaterial(grp, { skip: skipStructural });
+    }
+    for (const itemGroup of itemGroups.values()) {
+      mergeStaticByMaterial(itemGroup, {
+        stamp: {
+          kind: 'item',
+          itemId: itemGroup.userData.itemId,
+          roomId: itemGroup.userData.roomId,
+          itemType: itemGroup.userData.itemType,
+        },
+      });
+    }
   }
 
   return {

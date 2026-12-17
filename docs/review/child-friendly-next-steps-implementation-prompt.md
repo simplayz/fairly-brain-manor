@@ -1,6 +1,6 @@
 # Copy-Ready Implementation Prompt — Child-Friendly Mobile Follow-Up
 
-> **Status:** Implemented in the working tree on `arena/3e2d5c6a-fairly-brain-manor`; see the companion [follow-up review](./20261217-child-friendly-next-steps-review.md) for implementation notes and verification. The requirements below remain the acceptance criteria.
+> **Status:** The child-UX brief is implemented in PR #6 on `arena/3e2d5c6a-fairly-brain-manor`. The previously separate mobile 3D budget follow-up is now also implemented and verified; see the companion [follow-up review](./20261217-child-friendly-next-steps-review.md). The requirements below remain the acceptance criteria for the child-UX scope.
 
 ## PROMPT START
 

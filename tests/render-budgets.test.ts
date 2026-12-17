@@ -11,6 +11,8 @@ import type { ManorTextureSet } from '@/lib/three/textures';
  * triangles / draw calls are counted with the same rules the renderer uses):
  *   - desktop: ≤ 250,000 triangles and ≤ 180 draw calls for the default
  *     scene (manor + fairy),
+ *   - mobile/software quality: ≤ 60,000 triangles and ≤ 80 draw calls,
+ *     with per-item furniture ≤ 1,200 triangles / 3 calls,
  *   - a draw call = one visible mesh rendered with a non-array material
  *     (multi-material meshes would issue one call per group), plus one for
  *     each visible THREE.Points (sparkles).
@@ -75,12 +77,21 @@ function measureVisible(root: THREE.Object3D): BudgetCounts {
   return { tris: Math.round(tris), calls };
 }
 
+function countPointLights(root: THREE.Object3D): number {
+  let count = 0;
+  root.traverse((obj) => {
+    if ((obj as THREE.PointLight).isPointLight) count += 1;
+  });
+  return count;
+}
+
 describe('F-08 render budgets (node-side scene traverse)', () => {
   it('default scene stays within the §5.1 desktop budget (≤250k tris / ≤180 calls)', () => {
     const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures());
     const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy);
     const m = measureVisible(manor.root);
     const f = measureVisible(fairy.root);
+    expect(countPointLights(manor.root)).toBeLessThanOrEqual(4);
     const total: BudgetCounts = {
       tris: m.tris + f.tris,
       calls: m.calls + f.calls,
@@ -101,6 +112,49 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) mesh.geometry.dispose();
     });
+  });
+
+  it('mobile-tier scene stays within the stricter software budget (≤60k tris / ≤80 calls)', () => {
+    const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures(), { tier: 'mobile' });
+    const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy, { tier: 'mobile' });
+    try {
+      const m = measureVisible(manor.root);
+      const f = measureVisible(fairy.root);
+      expect(countPointLights(manor.root)).toBeLessThanOrEqual(2);
+      const total: BudgetCounts = {
+        tris: m.tris + f.tris,
+        calls: m.calls + f.calls,
+      };
+      expect(
+        total.tris,
+        `mobile triangle budget: ${total.tris} > 60000 (manor ${m.tris} + fairy ${f.tris})`,
+      ).toBeLessThanOrEqual(60_000);
+      expect(
+        total.calls,
+        `mobile draw-call budget: ${total.calls} > 80 (manor ${m.calls} + fairy ${f.calls})`,
+      ).toBeLessThanOrEqual(80);
+      for (const itemGroup of manor.itemGroups.values()) {
+        const item = measureVisible(itemGroup);
+        expect(item.tris, `${itemGroup.name}: ${item.tris} tris`).toBeLessThanOrEqual(1_200);
+        expect(item.calls, `${itemGroup.name}: ${item.calls} calls`).toBeLessThanOrEqual(3);
+      }
+      expect(f.tris, `mobile fairy: ${f.tris} tris`).toBeLessThanOrEqual(5_000);
+    } finally {
+      manor.dispose();
+      fairy.dispose();
+    }
+  });
+
+  it('builds the software-WebGL tier without point lights', () => {
+    const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures(), {
+      tier: 'mobile',
+      pointLightBudget: 0,
+    });
+    try {
+      expect(countPointLights(manor.root)).toBe(0);
+    } finally {
+      manor.dispose();
+    }
   });
 
   it('keeps the fairy hero avatar lean (visible rig ≤ 40k tris)', () => {

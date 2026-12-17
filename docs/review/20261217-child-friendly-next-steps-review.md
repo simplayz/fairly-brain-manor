@@ -122,7 +122,7 @@ Children may tap repeatedly when feedback is delayed. Desktop-only tests cannot 
 3. Apply child-mode type, spacing, target, and pressed-state tokens.
 4. Add the global sound preference and improve tutoring triggers/behavior.
 5. Add 360×800 Playwright coverage and handler-level tap locks.
-6. Keep full local-only migration and mobile 3D geometry optimization as explicitly tracked architecture/performance follow-ups if they cannot be completed without broad data or rendering changes.
+6. Keep full local-only migration as an explicitly tracked architecture decision; the mobile 3D geometry and point-light budget follow-up is now implemented and verified separately.
 
 ## Review boundary
 
@@ -130,7 +130,7 @@ The findings above are a read-only static snapshot from before implementation. T
 
 ## Implementation follow-up — 2026-12-17
 
-Implemented the child launcher and parent gate, child-safe output/link handling, first-send and image-sharing notices, local child preferences/avatar, child-facing visual/touch/audio behavior, guided activity and tutoring prompts, and explicit anti-duplicate run locking. The active supervisor and synthesizer wrappers are version 3 and compose the new child-mode v2 layer; v2 wrappers remain historical. The manor database/API contract and 3D geometry were not changed.
+Implemented the child launcher and parent gate, child-safe output/link handling, first-send and image-sharing notices, local child preferences/avatar, child-facing visual/touch/audio behavior, guided activity and tutoring prompts, and explicit anti-duplicate run locking. The active supervisor and synthesizer wrappers are version 3 and compose the new child-mode v2 layer; v2 wrappers remain historical. A subsequent mobile-render follow-up adds coarse-pointer/software-WebGL geometry LOD, triangle trimming, static batching, and tiered point-light budgets without changing the manor database/API contract. The default mobile node-side scene measures 39,498 triangles and 77 draw calls; software WebGL is capped at 60,000 triangles / 80 calls, mobile at 80,000 / 80, and desktop remains 250,000 / 180. Point-light budgets are 4 desktop / 2 mobile / 0 software WebGL.
 
 ### Verification
 
@@ -138,10 +138,10 @@ Implemented the child launcher and parent gate, child-safe output/link handling,
 | --- | --- |
 | `npm run typecheck` | PASS |
 | `npm run lint` | PASS |
-| `npm test` | PASS — 46 files, 283 tests |
+| `npm test` | PASS — 46 files, 285 tests |
 | `npm run build` | PASS |
-| `npm run test:e2e` | PASS — 28 tests, including all 5 child-mobile tests |
+| `npm run test:e2e` | PASS — 29 tests, including the 360×800 live renderer-budget profile check |
 | `git diff --check` | PASS |
 | Live model evaluation | **NOT RUN** — `OPENCODE_API_KEY` is unavailable in this environment. No live-model behavior is claimed. |
 
-The E2E server now runs the generated standalone build (including copied static assets). A follow-up fixed a cooldown window that could drop a chat send and raised the profile drawer above the bottom controls so its submit action remains clickable. Mobile 3D render-budget profiling remains a separate follow-up; no 3D geometry was edited in this implementation.
+The E2E server runs the generated standalone build (including copied static assets). A follow-up fixed a cooldown window that could drop a chat send and raised the profile drawer above the bottom controls so its submit action remains clickable. The 360×800 browser test now attaches the renderer profile and asserts the mobile/software triangle, draw-call, DPR, shadow, and point-light budgets; exact browser measurements are in the Playwright attachment. Node-side measurements report 39,498 triangles / 77 calls for the default mobile manor + fairy. Render-budget tests still print non-failing Three.js warnings about undefined `map`, `emissive`, and `bumpMap` material parameters. The live-model evaluation remains `NOT RUN` because `OPENCODE_API_KEY` is unavailable.
