@@ -39,7 +39,8 @@ import {
   buildRoomsContext,
   clip,
   summarizeRoomContext,
-} from '@/lib/prompts/room-context';
+  wrapUntrustedRoomData,
+} from '@/lib/prompts/room-context.v2';
 import {
   createManorTools,
   selectTools,
@@ -564,7 +565,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         .map(([roomId, finding]) => {
           const room = roomMap.get(roomId);
           const label = room ? `${room.name} (${roomId})` : roomId;
-          return `<untrusted_room_data room_id="${roomId}">\nROOM: ${label}\nFINDINGS:\n${clip(finding, 4_000)}\n</untrusted_room_data>`;
+          return wrapUntrustedRoomData(roomId, `ROOM: ${label}\nFINDINGS:\n${finding}`);
         })
         .join('\n\n');
 
