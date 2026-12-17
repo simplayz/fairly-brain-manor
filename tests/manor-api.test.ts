@@ -293,3 +293,23 @@ describe('actual request byte limits', () => {
     expect(await readManorStateFromDb()).toEqual(before);
   });
 });
+
+describe('GET /api/manor authentication with SQLite', () => {
+  it('only returns a persisted snapshot with the configured bearer token', async () => {
+    process.env.MANOR_API_TOKEN = 'test-manor-token';
+    try {
+      const unauthenticated = await manorRoute.GET(new NextRequest('http://localhost/api/manor'));
+      expect(unauthenticated.status).toBe(401);
+      expect(await unauthenticated.json()).toEqual({ error: 'Authentication required.' });
+      const authorized = await manorRoute.GET(new NextRequest('http://localhost/api/manor', {
+        headers: { authorization: 'Bearer test-manor-token' },
+      }));
+      expect(authorized.status).toBe(200);
+      expect(authorized.headers.get('cache-control')).toBe('no-store');
+      const state = await readManorStateFromDb();
+      expect(await authorized.json()).toEqual(state);
+    } finally {
+      delete process.env.MANOR_API_TOKEN;
+    }
+  });
+});

@@ -32,7 +32,9 @@ const THEME_IDS = new Set<string>(MANOR_THEMES.map((t) => t.id));
 
 const VALID_STATE_VERSION_FLOOR = 5;
 
-async function handleGet() {
+async function handleGet(req: NextRequest) {
+  const auth = checkAuth(req);
+  if (!auth.ok) return auth.response;
   try {
     const state = await hydrateManor(manorRepository);
     return NextResponse.json(state, { status: 200 });
@@ -166,13 +168,19 @@ async function handlePost(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-  return withHttpTrace(req, 'GET', '/api/manor', handleGet);
+  const response = await withHttpTrace(req, 'GET', '/api/manor', () => handleGet(req));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }
 
 export async function PUT(req: NextRequest) {
-  return withHttpTrace(req, 'PUT', '/api/manor', () => handlePut(req));
+  const response = await withHttpTrace(req, 'PUT', '/api/manor', () => handlePut(req));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }
 
 export async function POST(req: NextRequest) {
-  return withHttpTrace(req, 'POST', '/api/manor', () => handlePost(req));
+  const response = await withHttpTrace(req, 'POST', '/api/manor', () => handlePost(req));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }
