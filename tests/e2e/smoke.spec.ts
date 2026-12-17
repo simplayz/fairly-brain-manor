@@ -615,3 +615,59 @@ test('selected-only planning sends only the reviewed message and displays the an
   expect(scopedRequests[0].message).not.toContain('Excluded private secret');
   await expect(permission).not.toBeChecked();
 });
+
+test('reflection drafts require reported context and send selected-only after review', async ({ page }) => {
+  const state = await (await page.request.get('/api/manor')).json();
+  const library = state.rooms.find((room: { id: string }) => room.id === 'library');
+  library.notes.push({ id: 'reflection-selected', title: 'Reflection selected note', content: 'Approved reflection detail', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  library.notes.push({ id: 'reflection-private', title: 'Reflection private note', content: 'Unselected reflection secret', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
+  let workflows = 0;
+  const requests: { message: string }[] = [];
+  await page.route('**/api/agent', async (route) => {
+    workflows++;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: interrupt\ndata: ${JSON.stringify({ threadId: 'reflection-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n` });
+  });
+  await page.route('**/api/planning', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ response: 'What will you try next?' }) });
+  });
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+  await page.getByPlaceholder('Run a goal through your second brain...').fill('Open reflection chat');
+  await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  await page.getByText('Guided goal planning', { exact: true }).click();
+  await page.getByLabel('Planning activity').selectOption('reflect');
+  await expect(page.getByText(/does not schedule a reminder/)).toBeVisible();
+  await page.getByLabel('Planning goal').fill('Finish the outline');
+  const prepare = page.getByRole('button', { name: 'Prepare reflection draft' });
+  await expect(prepare).toBeDisabled();
+  await page.getByLabel('Reflection progress').fill('Drafted the first section');
+  await page.getByLabel('Reflection obstacles').fill('Need more time');
+  await page.getByLabel('Reflection check-in timeframe').fill('Next week');
+  await page.getByRole('checkbox', { name: /Reflection selected note/ }).check();
+  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  await composer.fill('Existing message');
+  await expect(prepare).toBeDisabled();
+  await composer.clear();
+  await prepare.click();
+  await expect(composer).toHaveValue(/Drafted the first section/);
+  await expect(composer).toHaveValue(/Approved reflection detail/);
+  await expect(composer).not.toHaveValue(/Unselected reflection secret/);
+  expect(requests).toHaveLength(0);
+  await page.getByRole('button', { name: 'Send selected-only' }).click();
+  await expect(page.getByText('What will you try next?')).toBeVisible();
+  expect(workflows).toBe(1);
+  expect(requests).toHaveLength(1);
+  expect(Object.keys(requests[0])).toEqual(['message']);
+  expect(requests[0].message).toContain('Need more time');
+  expect(requests[0].message).toContain('Next week');
+  expect(requests[0].message).not.toContain('Unselected reflection secret');
+  await expect.poll(async () => {
+    const current = await (await page.request.get('/api/manor')).json();
+    return current.chatHistory.some((message: { content: string }) => message.content === 'What will you try next?');
+  }, { timeout: 20000 }).toBe(true);
+  const saved = await (await page.request.get('/api/manor')).json();
+  expect(saved.rooms.find((room: { id: string }) => room.id === 'library').tasks).toEqual(library.tasks);
+  expect(saved.rooms.find((room: { id: string }) => room.id === 'library').notes).toEqual(library.notes);
+});

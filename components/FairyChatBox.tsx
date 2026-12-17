@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
-import { buildPlanningDraft, planningItems, MAX_PLANNING_ITEMS, MAX_PLANNING_CHOICES, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS } from '@/lib/application/planning/guided-draft';
+import { buildPlanningDraft, buildReflectionDraft, planningItems, MAX_PLANNING_ITEMS, MAX_PLANNING_CHOICES, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS, REFLECTION_FIELD_CHARS } from '@/lib/application/planning/guided-draft';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
@@ -70,12 +70,18 @@ export function FairyChatBox({
 }: FairyChatBoxProps) {
   const ui = theme.ui;
   const [draft, setDraft] = useState('');
+  const [planningMode, setPlanningMode] = useState<'plan' | 'reflect'>('plan');
   const [planningGoal, setPlanningGoal] = useState('');
+  const [reflectionProgress, setReflectionProgress] = useState('');
+  const [reflectionObstacles, setReflectionObstacles] = useState('');
+  const [reflectionCheckIn, setReflectionCheckIn] = useState('');
   const [planningTimeframe, setPlanningTimeframe] = useState('');
   const [planningSelection, setPlanningSelection] = useState<string[]>([]);
   const choices = planningItems(rooms);
   const chosen = choices.filter((item) => planningSelection.includes(item.key));
-  const planningDraft = buildPlanningDraft(planningGoal, planningTimeframe, chosen);
+  const planningDraft = planningMode === 'plan'
+    ? buildPlanningDraft(planningGoal, planningTimeframe, chosen)
+    : buildReflectionDraft(planningGoal, reflectionProgress, reflectionObstacles, reflectionCheckIn, chosen);
   const [allowConfirmedProfile, setAllowConfirmedProfile] = useState(false);
   const [allowProfileProposals, setAllowProfileProposals] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
@@ -602,12 +608,33 @@ export function FairyChatBox({
         <summary className="px-4 py-2 cursor-pointer text-xs font-semibold">Guided goal planning</summary>
         <div className="px-4 pb-3 space-y-2 max-h-64 overflow-y-auto text-xs">
           <p>Choose saved items to include as excerpts, then review the draft. “Send selected-only” sends the entire current message, including anything you typed or pasted, but no other room data, profile, tools or conversation history. Changing selections does not update a prepared draft. The regular Send message button uses the broader workflow.</p>
+          <label className="block">Activity
+            <select aria-label="Planning activity" value={planningMode} onChange={(event) => setPlanningMode(event.target.value === 'reflect' ? 'reflect' : 'plan')} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}>
+              <option value="plan">Make a plan</option>
+              <option value="reflect">Reflect and follow up</option>
+            </select>
+          </label>
           <label className="block">Goal
             <input aria-label="Planning goal" value={planningGoal} maxLength={PLANNING_GOAL_CHARS} onChange={(event) => setPlanningGoal(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
           </label>
-          <label className="block">Timeframe (optional)
-            <input aria-label="Planning timeframe" value={planningTimeframe} maxLength={PLANNING_TIMEFRAME_CHARS} onChange={(event) => setPlanningTimeframe(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
-          </label>
+          {planningMode === 'plan' ? (
+            <label className="block">Timeframe (optional)
+              <input aria-label="Planning timeframe" value={planningTimeframe} maxLength={PLANNING_TIMEFRAME_CHARS} onChange={(event) => setPlanningTimeframe(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+            </label>
+          ) : (
+            <div className="space-y-2">
+              <p>Describe progress or obstacles. This prepares a question; it does not schedule a reminder.</p>
+              <label className="block">Progress
+                <textarea aria-label="Reflection progress" value={reflectionProgress} maxLength={REFLECTION_FIELD_CHARS} onChange={(event) => setReflectionProgress(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+              </label>
+              <label className="block">Obstacles
+                <textarea aria-label="Reflection obstacles" value={reflectionObstacles} maxLength={REFLECTION_FIELD_CHARS} onChange={(event) => setReflectionObstacles(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+              </label>
+              <label className="block">Preferred check-in timeframe (optional)
+                <input aria-label="Reflection check-in timeframe" value={reflectionCheckIn} maxLength={PLANNING_TIMEFRAME_CHARS} onChange={(event) => setReflectionCheckIn(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+              </label>
+            </div>
+          )}
           <fieldset>
             <legend>Saved tasks and notes ({chosen.length}/{MAX_PLANNING_ITEMS})</legend>
             <p>Selected text is copied into the message and may be saved in chat and checkpoints. Long items are truncated.</p>
@@ -622,8 +649,8 @@ export function FairyChatBox({
               ))}
             </div>
           </fieldset>
-          <button type="button" disabled={!planningDraft || Boolean(draft.trim()) || isRunning} onClick={() => { if (planningDraft) setDraft(planningDraft); }} className="underline font-semibold disabled:opacity-50">Prepare planning draft</button>
-          {draft.trim() && <p>Clear the current message before preparing a planning draft; it will not be overwritten.</p>}
+          <button type="button" disabled={!planningDraft || Boolean(draft.trim()) || isRunning} onClick={() => { if (planningDraft) setDraft(planningDraft); }} className="underline font-semibold disabled:opacity-50">{planningMode === 'plan' ? 'Prepare planning draft' : 'Prepare reflection draft'}</button>
+          {draft.trim() && <p>Clear the current message before preparing a draft; it will not be overwritten.</p>}
         </div>
       </details>
       {/* Permission is per message and is not persisted or carried into resumed runs. */}

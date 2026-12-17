@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
-import { buildPlanningDraft, MAX_PLANNING_CHOICES, MAX_PLANNING_ITEMS, planningItems } from '@/lib/application/planning/guided-draft';
+import { buildPlanningDraft, buildReflectionDraft, MAX_PLANNING_CHOICES, MAX_PLANNING_ITEMS, planningItems } from '@/lib/application/planning/guided-draft';
 
 describe('guided planning draft', () => {
   it('uses only selected saved room items and creates no changes', () => {
@@ -41,5 +41,37 @@ describe('guided planning draft', () => {
     rooms[1].tasks = [{ id: 'same', title: 'Task', priority: 'high', completed: false }];
     const keys = planningItems(rooms).filter((item) => item.key.includes('same')).map((item) => item.key);
     expect(new Set(keys).size).toBe(3);
+  });
+});
+
+
+describe('guided reflection draft', () => {
+  it('uses reported progress, obstacles and selected context without scheduling', () => {
+    const items = [{ key: 'selected', room: 'Library', kind: 'note' as const, title: 'Plan', detail: 'Approved excerpt' }];
+    const copy = structuredClone(items);
+    const draft = buildReflectionDraft('Finish project', 'Outline complete', 'Need feedback', 'Next Friday', items)!;
+    expect(draft).toContain('Goal: Finish project');
+    expect(draft).toContain('Reported progress: Outline complete');
+    expect(draft).toContain('Reported obstacles: Need feedback');
+    expect(draft).toContain('Preferred check-in timeframe: Next Friday');
+    expect(draft).toContain('Approved excerpt');
+    expect(draft).toContain('Do not make changes or claim to schedule a reminder');
+    expect(items).toEqual(copy);
+  });
+
+  it('requires a goal and at least one report, and enforces input and output bounds', () => {
+    expect(buildReflectionDraft('', 'progress', '', '', [])).toBeNull();
+    expect(buildReflectionDraft('goal', ' ', '', '', [])).toBeNull();
+    expect(buildReflectionDraft('g'.repeat(501), 'x', '', '', [])).toBeNull();
+    expect(buildReflectionDraft('goal', 'p'.repeat(351), '', '', [])).toBeNull();
+    expect(buildReflectionDraft('goal', '', 'o'.repeat(351), '', [])).toBeNull();
+    expect(buildReflectionDraft('goal', 'x', '', 't'.repeat(101), [])).toBeNull();
+    const item = { key: 'x', room: '\u0000'.repeat(1000), kind: 'note' as const, title: '\\'.repeat(1000), detail: '\u0000'.repeat(1000) };
+    expect(buildReflectionDraft('goal', 'x', '', '', Array(7).fill(item))).toBeNull();
+    const draft = buildReflectionDraft('g'.repeat(500), 'p'.repeat(350), 'o'.repeat(350), 't'.repeat(100), Array(6).fill(item))!;
+    expect(draft.length).toBeLessThanOrEqual(4000);
+    expect(draft).toContain('[truncated]');
+    expect(buildReflectionDraft('goal', '', 'blocked', '', [])).toContain('Reported progress: Not provided.');
+    expect(buildReflectionDraft('goal', 'started', '', '', [])).toContain('Reported obstacles: Not provided.');
   });
 });
