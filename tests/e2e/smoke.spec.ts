@@ -568,6 +568,7 @@ test('guided planning drafts selected context for review without sending or gran
   await composer.clear();
   await page.getByRole('button', { name: 'Prepare planning draft' }).click();
   await expect(composer).toHaveValue(/Selected planning context/);
+  await expect(composer).toHaveValue(/Separate known facts from assumptions/);
   await expect(composer).not.toHaveValue(/Unselected private content/);
   expect(requests).toHaveLength(1);
   await expect(page.getByRole('checkbox', { name: /Allow configured tools to send confirmed profile facts/ })).not.toBeChecked();
@@ -642,7 +643,10 @@ test('reflection drafts require reported context and send selected-only after re
   await page.getByLabel('Planning goal').fill('Finish the outline');
   const prepare = page.getByRole('button', { name: 'Prepare reflection draft' });
   await expect(prepare).toBeDisabled();
+  const reportHint = page.getByText('Add at least one of progress or obstacles to prepare a reflection.', { exact: true });
+  await expect(reportHint).toBeVisible();
   await page.getByLabel('Reflection progress').fill('Drafted the first section');
+  await expect(reportHint).toBeHidden();
   await page.getByLabel('Reflection obstacles').fill('Need more time');
   await page.getByLabel('Reflection check-in timeframe').fill('Next week');
   await page.getByRole('checkbox', { name: /Reflection selected note/ }).check();

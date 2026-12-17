@@ -762,6 +762,9 @@ export function FairyChatBox({
               <button type="button" disabled={!hasMore} onClick={() => setPlanningPageIndex((page) => page + 1)} className="underline disabled:opacity-50">Next items</button>
             </div>
           </fieldset>
+          {planningMode === 'reflect' && planningGoal.trim() && !reflectionProgress.trim() && !reflectionObstacles.trim() && (
+            <p>Add at least one of progress or obstacles to prepare a reflection.</p>
+          )}
           <button type="button" disabled={!planningDraft || Boolean(draft.trim()) || isRunning} onClick={() => { if (planningDraft) setDraft(planningDraft); }} className="underline font-semibold disabled:opacity-50">{planningMode === 'plan' ? 'Prepare planning draft' : 'Prepare reflection draft'}</button>
           {draft.trim() && <p>Clear the current message before preparing a draft; it will not be overwritten.</p>}
         </div>
