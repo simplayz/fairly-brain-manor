@@ -24,6 +24,7 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 - An interactive LangGraph `StateGraph` builder with TypeScript, Python, and JSON code export.
 - Local SQLite or remote libSQL/Turso persistence via Drizzle ORM (`^1.0.0-rc.6`) and `@libsql/client`.
 - A server-side AI orchestration endpoint (`POST /api/agent`) using LangGraph and `@langchain/openai` with OpenCode Go.
+- A child-friendly mode (P1–P10): kid-simplified prompts + greeting, browser read-aloud (Web Speech API, no new dependency), first-run tour, advanced-controls opt-out, safety output guard, "Big Text"/44px tap targets, ambient idle fairy nudges, and multimodal drawing/photo input (P9, gated by `MULTIMODAL_MODEL`). New prompts live in versioned `lib/prompts/child-mode.v1.ts` and `lib/prompts/child-vision.v1.ts`.
 
 ### Primary Reference Documents
 - **Architecture, features & Mermaid diagrams:** [`README.md`](./README.md)
@@ -97,6 +98,7 @@ npm run build
 
 ### Environment Variables (`.env.local`)
 - `OPENCODE_API_KEY` — required for live `/api/agent` and `/api/planning` model calls.
+- `MULTIMODAL_MODEL` — optional vision-capable model used by the child-friendly drawing/photo input (P9). When unset, shared images use a gentle text fallback and are never sent to the model.
 - `DATABASE_URL` — defaults to `file:./data/manor.db` (or remote libSQL/Turso URL).
 - `LIBSQL_AUTH_TOKEN` — optional token for remote libSQL/Turso.
 - `APP_URL` — optional additional trusted origin for HTTP guards; see `.env.example`.
@@ -150,6 +152,7 @@ Follow every `MUST` / `MUST NOT` rule below strictly. Prefer explicit, testable 
 - **MUST NOT** add `backdrop-filter` blur overlays directly over the WebGL canvas (preserves compositor frame rate).
 - **MUST** maintain `ManorViewport` cleanup safety under React 19 `StrictMode` (double mount/unmount in dev) and handle `webglcontextlost` / unavailable WebGL gracefully without crashing the tree.
 - **MUST** follow Tailwind CSS v4 conventions in `app/globals.css` (`@import "tailwindcss"`, `@theme inline`); do not introduce a Tailwind v3 `tailwind.config.js`.
+- **MUST** keep child-friendly accessibility affordances intact when editing `components/ManorApp.tsx` or `components/FairyChatBox.tsx`: primary touch actions carry the `.tap-target` minimum 44px hit area (P8), the "Big Text" dock toggle drives the `.text-comfortable` root class, the ambient idle fairy nudge (P10) is kid-only, CSS-only, dismissible, and fires at most once per ~3 min (and never during an agent run or celebration), and the praise micro-toast shares the `celebrating` window (P7). Do not gate these behind advanced-control opt-out.
 
 ### 3.4 Three.js, Shader & Asset Pipeline Budgets (Mandatory)
 Every 3D feature or asset change **MUST** stay within these runtime budgets:
@@ -180,7 +183,7 @@ Additional 3D implementation rules:
 - **MUST NOT** place unreferenced reference art or scratch assets inside `public/`.
 
 ### 3.5 AI Prompt Engineering & LangGraph Standards
-- **MUST** treat prompts like versioned code. Place new/refactored prompts under `lib/prompts/<role>.v<N>.ts` exporting `PROMPT_ID`, `PROMPT_VERSION`, and a `CHANGELOG` array. Never silently mutate a production prompt without bumping its version and logging the delta.
+- **MUST** treat prompts like versioned code. Place new/refactored prompts under `lib/prompts/<role>.v<N>.ts` exporting `PROMPT_ID`, `PROMPT_VERSION`, and a `CHANGELOG` array. Never silently mutate a production prompt without bumping its version and logging the delta. The child-facing layers (`lib/prompts/child-mode.v1.ts`, `lib/prompts/child-vision.v1.ts`) are the canonical examples: child mode adds instructions only and must never alter the existing `<untrusted_*>` room-data delimiters; child vision is gated behind `MULTIMODAL_MODEL` and supplies `CHILD_VISION_FALLBACK` for the no-vision path.
 - **MUST** define the expected output format (strict schema) and measurable success criteria **before** writing prompt text.
 - **MUST NOT** use vague qualifiers (`"be helpful"`, `"be concise"`, `"clean markdown"`, `"short headings"`). Replace them with numeric bounds (e.g., `"2 sentences or fewer"`, `"3 to 5 bullets"`, `"max 120 chars per task title"`).
 - **MUST** pass explicit `temperature`, `maxOutputTokens`, and a timeout (`AbortSignal.timeout`) on every model call, and read the model ID from `process.env.OPENCODE_MODEL` (with a single shared default constant) — never hardcode divergent model IDs across files.
@@ -362,6 +365,7 @@ The following is the historical review roadmap, not a current open-issue queue. 
 
 | Version | Date (UTC) | Summary |
 | --- | --- | --- |
+| `0.1.3` | `2026-12-17` | Document child-friendly mode (P1–P10): kid prompts + greeting, read-aloud, first-run tour, advanced-controls opt-out, safety guard, Big Text/44px tap targets, ambient idle nudges, and multimodal drawing/photo input (`MULTIMODAL_MODEL`-gated with text fallback). Adds `child-mode.v1.ts`/`child-vision.v1.ts` to the prompt-module registry and the new env var. |
 | `0.1.2` | `2026-12-16` | Refresh runtime, persistence, profile, tool-scope and verification caveats; historical audit remains a snapshot. |
 | `0.1.1` | `2026-12-15` | Post-Phase-1 refresh: `typecheck`/`test` scripts documented, test row activated in verification matrix, prototype caveats 3–4 updated (partial HITL persistence, guarded APIs), five Phase 1 traps marked FIXED (`dd93f6a`), backlog Phase 1 marked complete. |
 | `0.1.0` | `2026-12-15` | Initial vendor-neutral `AGENTS.md` covering repository orientation, prototype caveats, verification matrix, domain invariants, 3D/prompt budgets, 8 change playbooks, known traps, multi-provider handoff contract, task brief template, and backlog index. |

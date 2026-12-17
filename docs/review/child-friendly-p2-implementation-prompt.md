@@ -4,6 +4,10 @@
 > It is self-contained: goal, skills, exact files/lines, hard constraints, execution order,
 > and definition of done. No further clarification needed.
 
+> **Status:** Shipped (PR #5, branch `arena/702f63aa-fairly-brain-manor`). P7–P8 landed in commit `f5f0330`;
+> P9 (multimodal drawing/photo input, `MULTIMODAL_MODEL`-gated with text fallback) and P10 (ambient idle
+> fairy nudges) landed in commit `d068294`. `typecheck` + `lint` green.
+
 ---
 
 ## PROMPT START (copy everything between the rules)

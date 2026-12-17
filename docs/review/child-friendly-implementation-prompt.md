@@ -4,6 +4,10 @@
 > It is self-contained: it states the goal, the required skills, the exact files/lines to change,
 > the hard constraints, the execution order, and the definition of done. No further clarification needed.
 
+> **Status:** Shipped (PR #5, branch `arena/702f63aa-fairly-brain-manor`, commit `ddd6a9a`). Covers
+> P1–P6: kid prompts + greeting, versioned `child-mode.v1.ts` prompt layer, browser read-aloud (Web Speech
+> API), first-run tour, advanced-controls toggle, and a safety output guard. `typecheck` + `lint` green.
+
 ---
 
 ## PROMPT START (copy everything between the rules)
