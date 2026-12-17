@@ -518,6 +518,36 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(output).toContain('Untrusted confirmed profile data');
   });
 
+  it('stops cyclic workflows at the per-stream node budget with a sanitized error', async () => {
+    const { MAX_WORKFLOW_NODE_EXECUTIONS } = await import('@/lib/application/workflow/execution-budget');
+    const payload = structuredClone(basePayload);
+    const start = payload.workflow.nodes.find((node) => node.id === 'start')!;
+    const tool = { ...start, id: 'loop-tool', label: 'Loop tool', type: 'tool', tools: [] };
+    payload.workflow.nodes = [start, tool];
+    payload.workflow.edges = [
+      { id: 'a', source: 'start', target: 'loop-tool', label: '', isConditional: false },
+      { id: 'b', source: 'loop-tool', target: 'start', label: '', isConditional: false },
+    ];
+    const { events } = await postSse(payload);
+    expect(events.filter((event) => event.type === 'node_start')).toHaveLength(MAX_WORKFLOW_NODE_EXECUTIONS);
+    expect(events.find((event) => event.type === 'error')?.data).toEqual({ error: 'Agent workflow execution failed.' });
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+  });
+
+  it('shares the node budget across a parallel fan-out', async () => {
+    const { MAX_WORKFLOW_NODE_EXECUTIONS } = await import('@/lib/application/workflow/execution-budget');
+    const payload = structuredClone(basePayload);
+    const start = payload.workflow.nodes.find((node) => node.id === 'start')!;
+    const tool = { ...start, id: 'template', label: 'Worker', type: 'tool', tools: [] };
+    const workers = Array.from({ length: MAX_WORKFLOW_NODE_EXECUTIONS }, (_, i) => ({ ...tool, id: `worker-${i}` }));
+    payload.workflow.nodes = [start, ...workers];
+    payload.workflow.edges = workers.map((node, i) => ({ id: `edge-${i}`, source: 'start', target: node.id, label: '', isConditional: false }));
+    const { events } = await postSse(payload);
+    expect(events.filter((event) => event.type === 'node_start')).toHaveLength(MAX_WORKFLOW_NODE_EXECUTIONS);
+    expect(events.find((event) => event.type === 'error')?.data).toEqual({ error: 'Agent workflow execution failed.' });
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+  });
+
   it('rejects an oversized proposal batch before writing and returns a sanitized SSE error', async () => {
     const { listPendingProfileProposals } = await import('@/lib/db/profile');
     const payload = structuredClone(basePayload);

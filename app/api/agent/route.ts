@@ -20,6 +20,7 @@ import {
   compileManorWorkflow,
   type SupervisorResume,
 } from '@/lib/application/workflow/compile';
+import { MAX_WORKFLOW_GRAPH_STEPS, WorkflowExecutionBudget } from '@/lib/application/workflow/execution-budget';
 import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
 import { createRoomVfsTools } from '@/lib/adapters/vfs/workflow-tools';
 import { createConfirmedProfileTool } from '@/lib/adapters/vfs/profile-tool';
@@ -193,6 +194,7 @@ async function handlePost(req: NextRequest) {
       };
 
       try {
+        const executionBudget = new WorkflowExecutionBudget();
         const graph = compileManorWorkflow({
           workflow: body.workflow,
           rooms: body.rooms,
@@ -214,7 +216,10 @@ async function handlePost(req: NextRequest) {
               : 'Manor overview',
             ...(body.hitlContext ? { hitlContext: body.hitlContext } : {}),
           },
-          onEvent: (event: WorkflowEvent) => send(event.type, event),
+          onEvent: (event: WorkflowEvent) => {
+            if (event.type === 'node_start') executionBudget.claimNode();
+            send(event.type, event);
+          },
         });
 
         const config = { configurable: { thread_id: threadId } };
@@ -228,6 +233,7 @@ async function handlePost(req: NextRequest) {
         const iterator = await graph.stream(input, {
           ...config,
           streamMode: 'updates',
+          recursionLimit: MAX_WORKFLOW_GRAPH_STEPS,
         });
 
         let interrupted = false;
