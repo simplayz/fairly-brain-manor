@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { AIMessage } from '@langchain/core/messages';
 
 // Isolated SQLite files — set before db/checkpointer modules load.
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'f06-agent-'));
@@ -22,11 +23,24 @@ const { chatModelMock } = vi.hoisted(() => ({
   },
 }));
 
+// DeepAgents requires an AIMessage-shaped model response; the scripted mock
+// answers stay plain objects and are normalized at the class boundary.
+const { toAiMessage } = vi.hoisted(() => ({
+  toAiMessage: (value: unknown) => {
+    if (value && typeof value === 'object' && '_getType' in value) return value;
+    return new AIMessage(value as { content: string });
+  },
+}));
+
 vi.mock('@langchain/openai', () => ({
   ChatOpenAI: class {
     constructor(args: Record<string, unknown>) {
       chatModelMock.constructorArgs.push(args);
     }
+    getName() {
+      return 'ChatOpenAI';
+    }
+    async *_streamResponseChunks() {}
     withStructuredOutput(_schema: unknown, opts?: { name?: string }) {
       return {
         invoke: (input: unknown, config?: unknown) =>
@@ -35,12 +49,12 @@ vi.mock('@langchain/openai', () => ({
     }
     bindTools(_tools: unknown) {
       return {
-        invoke: (input: unknown, config?: unknown) =>
-          chatModelMock.invoke(input, config),
+        invoke: async (input: unknown, config?: unknown) =>
+          toAiMessage(await chatModelMock.invoke(input, config)),
       };
     }
-    invoke(input: unknown, config?: unknown) {
-      return chatModelMock.invoke(input, config);
+    async invoke(input: unknown, config?: unknown) {
+      return toAiMessage(await chatModelMock.invoke(input, config));
     }
     async *stream(input: unknown, config?: unknown) {
       const generator = await chatModelMock.stream(input, config);

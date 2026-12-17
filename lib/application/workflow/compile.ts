@@ -8,7 +8,6 @@ import {
 } from '@langchain/langgraph';
 
 import {
-  AIMessage,
   HumanMessage,
   SystemMessage,
   ToolMessage,
@@ -16,6 +15,11 @@ import {
 import type { BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
+import { createDeepAgent, GENERAL_PURPOSE_SUBAGENT } from 'deepagents';
+import type { FilesystemPermission } from 'deepagents';
+import type { AgentMiddleware } from 'langchain';
+import type { StructuredTool } from '@langchain/core/tools';
+import { ManorReadOnlyBackend } from '@/lib/adapters/vfs/manor-backend';
 import { z } from 'zod';
 import { withSpan, logEvent } from '@/lib/observability/tracing';
 import { wrapToolResult } from '@/lib/application/workflow/tool-result';
@@ -180,6 +184,99 @@ function messageText(content: unknown): string {
       .join('');
   }
   return '';
+}
+
+/**
+ * Recursion bound for one subagent node's DeepAgent graph. Tool rounds are
+ * separately capped by MAX_SUBAGENT_TOOL_ROUNDS; this is the hard backstop
+ * (DeepAgents' own default is 10000 steps).
+ */
+const SUBAGENT_DEEP_AGENT_RECURSION_LIMIT = 25;
+
+/**
+ * Built-in DeepAgents filesystem operations (ls/read_file/write_file/…) are
+ * denied for every subagent node: `node.tools` stays the only permission
+ * surface, and ManorReadOnlyBackend additionally refuses mutations.
+ */
+const MANOR_FILESYSTEM_DENY_RULES: FilesystemPermission[] = [
+  { operations: ['read', 'write'], paths: ['/**'], mode: 'deny' },
+];
+
+type SubagentMiddlewareDeps = {
+  toolBudget: SubagentToolBudget;
+  toolCalls: ToolCallRecord[];
+  selectedByName: Map<string, AnyTool>;
+};
+
+/**
+ * Re-enforces the Manor subagent contract inside DeepAgents' own agent loop:
+ * `afterModel` claims each whole tool-call batch (including denied names)
+ * before any tool runs and rejects a third tool-request round; `wrapToolCall`
+ * records the raw audit log for `node.tools` executions, wraps every result in
+ * untrusted data for the model, and returns the exact denial message for
+ * names outside `node.tools`. Built-in `task`/filesystem tools pass through
+ * the same wrapping; filesystem operations are denied by
+ * MANOR_FILESYSTEM_DENY_RULES and `task` inherits this node's room scope.
+ */
+function createManorSubagentMiddleware({
+  toolBudget,
+  toolCalls,
+  selectedByName,
+}: SubagentMiddlewareDeps): AgentMiddleware {
+  const claimedCallIds = new Set<string>();
+  return {
+    name: 'manorSubagentBudget',
+    afterModel: async (state) => {
+      const messages = Array.isArray(state?.messages) ? state.messages : [];
+      let toolRounds = 0;
+      for (const message of messages) {
+        const calls = (message as { tool_calls?: unknown }).tool_calls;
+        if (Array.isArray(calls) && calls.length > 0) toolRounds += 1;
+      }
+      if (toolRounds > MAX_SUBAGENT_TOOL_ROUNDS) throw new ToolCallBudgetExceeded();
+      const last = messages.at(-1) as { tool_calls?: { id?: string }[] } | undefined;
+      const batch = Array.isArray(last?.tool_calls) ? last.tool_calls : [];
+      if (batch.length > 0) {
+        // Validate the whole batch before executing any call, denied names included.
+        toolBudget.claim(batch.length);
+        for (const call of batch) if (call.id) claimedCallIds.add(call.id);
+      }
+    },
+    wrapToolCall: async (request, handler) => {
+      const call = request.toolCall;
+      if (request.tool === undefined) {
+        if (call.id && !claimedCallIds.has(call.id)) {
+          toolBudget.claim(1);
+          claimedCallIds.add(call.id);
+        }
+        return new ToolMessage({
+          content: wrapToolResult('Tool is not available for this node.'),
+          tool_call_id: call.id ?? `${call.name}-0`,
+        });
+      }
+      const message = await withSpan('workflow.tool', async () => handler(request));
+      if (!ToolMessage.isInstance(message)) return message;
+      const raw =
+        typeof message.content === 'string'
+          ? message.content
+          : JSON.stringify(message.content);
+      if (selectedByName.has(call.name)) {
+        toolCalls.push({
+          name: call.name,
+          args: JSON.stringify(
+            (call.args ?? {}) as Record<string, unknown>,
+          ).slice(0, 400),
+          result: clampToolResult(raw),
+        });
+      }
+      return new ToolMessage({
+        content: wrapToolResult(raw),
+        tool_call_id: message.tool_call_id ?? call.id ?? `${call.name}-0`,
+        ...(message.name ? { name: message.name } : {}),
+        ...(message.status ? { status: message.status } : {}),
+      });
+    },
+  };
 }
 
 export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
@@ -412,20 +509,6 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       if (missing.length > 0) {
         logEvent('WARN', 'workflow.warning');
       }
-      type Invoker = {
-        invoke(
-          input: BaseMessage[],
-          config?: { signal?: AbortSignal },
-        ): Promise<BaseMessage>;
-      };
-      const bindTools = model.bindTools;
-      const llm: Invoker =
-        (selected.length > 0 && typeof bindTools === 'function'
-          ? bindTools.call(
-              model,
-              selected as Parameters<NonNullable<typeof model.bindTools>>[0],
-            )
-          : model) as unknown as Invoker;
       const promptInput = {
         roomName: room.name,
         subAgentName: room.subAgentName,
@@ -436,48 +519,48 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         roomContext: summarizeRoomContext(room),
         toolNames: selected.map((t) => t.name),
       };
-      const messages: BaseMessage[] = [
-        new SystemMessage(buildSubagentSystemInstruction(promptInput)),
-        new HumanMessage(buildSubagentUserPrompt(promptInput)),
-      ];
+      // DeepAgents runs its own bounded agent loop; room scoping, the node
+      // tool allowlist, the audit log and the tool-call budgets are
+      // re-enforced at the tool boundary below (never by model self-policing).
       const toolCalls: ToolCallRecord[] = [];
       const toolBudget = new SubagentToolBudget();
       const signal = AbortSignal.timeout(SUBAGENT_PROMPT_META.timeoutMs);
-      let response = (await llm.invoke(messages, { signal })) as AIMessage;
-
-      // Bounded agent loop: feed tool results back at most twice (F-01 —
-      // actual tool-call arguments/results recorded for the acceptance log).
-      for (let round = 0; round < MAX_SUBAGENT_TOOL_ROUNDS && response.tool_calls?.length; round++) {
-        // Validate the whole batch before executing any call, including denied names.
-        toolBudget.claim(response.tool_calls.length);
-        messages.push(response);
-        for (const call of response.tool_calls) {
-          const registered = selectedByName.get(call.name);
-          if (!registered) {
-            messages.push(new ToolMessage({ content: wrapToolResult('Tool is not available for this node.'), tool_call_id: call.id ?? `${call.name}-0` }));
-            continue;
-          }
-          const args = (call.args ?? {}) as Record<string, unknown>;
-          const result = String(await withSpan('workflow.tool', () => registered.invoke(args)));
-          toolCalls.push({
-            name: call.name,
-            args: JSON.stringify(args).slice(0, 400),
-            result: clampToolResult(result),
-          });
-          messages.push(
-            new ToolMessage({
-              content: wrapToolResult(result),
-              tool_call_id: call.id ?? `${call.name}-0`,
-            }),
-          );
-        }
-        response = (await llm.invoke(messages, { signal })) as AIMessage;
-      }
-
-      if (response.tool_calls?.length) throw new ToolCallBudgetExceeded();
-
+      const manorMiddleware = createManorSubagentMiddleware({
+        toolBudget,
+        toolCalls,
+        selectedByName,
+      });
+      const agent = createDeepAgent({
+        model,
+        // AnyTool is the loose local view; runtime instances are StructuredTools.
+        tools: selected as unknown as StructuredTool[],
+        // Room-scoped read-only backend for DeepAgents' built-in filesystem
+        // middleware (denied by MANOR_FILESYSTEM_DENY_RULES) and summarization.
+        backend: new ManorReadOnlyBackend({ roomIds: [node.roomId] }),
+        systemPrompt: { base: buildSubagentSystemInstruction(promptInput) },
+        permissions: MANOR_FILESYSTEM_DENY_RULES,
+        middleware: [manorMiddleware],
+        // DeepAgents' auto-generated general-purpose subagent drops novel
+        // custom middleware, so the `task` delegation target is declared
+        // explicitly with the same tools, backend scope, permissions and the
+        // same Manor budget/audit middleware as the parent node.
+        subagents: [
+          {
+            ...GENERAL_PURPOSE_SUBAGENT,
+            tools: selected as unknown as StructuredTool[],
+            middleware: [manorMiddleware],
+          },
+        ],
+      });
+      const finalState = await agent.invoke(
+        { messages: [new HumanMessage(buildSubagentUserPrompt(promptInput))] },
+        { recursionLimit: SUBAGENT_DEEP_AGENT_RECURSION_LIMIT, signal },
+      );
+      const finalMessage = (finalState as { messages?: BaseMessage[] }).messages?.at(
+        -1,
+      );
       const findings = clip(
-        messageText(response.content) || '(no findings returned)',
+        messageText(finalMessage?.content) || '(no findings returned)',
         SUBAGENT_PROMPT_META.maxOutputChars,
       );
       return {
