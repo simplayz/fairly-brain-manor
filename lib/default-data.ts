@@ -808,7 +808,7 @@ export const DEFAULT_ITEMS: RoomItem[] = [
 export const DEFAULT_FAIRY: FairyCustomization = {
   name: 'Pip',
   persona: 'Curious storybook pixel-fairy archivist & DeepAgent guide.',
-  greeting: 'Ready to flutter through your rooms, organize notes, or run a LangGraph workflow.',
+  greeting: "Hi! I'm Pip, your fairy friend. Ask me anything — we'll explore and learn together!",
   skinColor: '#f8dfd0',
   hairColor: '#d87b89',
   hairStyle: 'buns',
@@ -969,7 +969,7 @@ export const DEFAULT_MANOR_STATE: ManorState = {
       id: 'msg-welcome',
       role: 'assistant',
       content:
-        'Welcome to **Storybook Manor**. Click any room to explore its notes, tasks, and furniture, customize the manor or my pixelized fairy avatar, or run a LangGraph workflow from the dock below.',
+        "Welcome to **Storybook Manor**! I'm Pip, your fairy friend. **Tap me** to talk, or **tap a room** to see its notes and tasks. Ask me anything — I'm here to help you learn and play!",
       timestamp: '2026-12-14T01:00:00Z',
       visitedRooms: ['atelier'],
     },

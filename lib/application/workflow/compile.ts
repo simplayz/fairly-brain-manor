@@ -172,6 +172,8 @@ export interface CompileManorWorkflowOptions {
       userReply?: string;
       selectedOption?: string;
     };
+    /** When true, append the child-friendly instruction layer (MVP child mode). */
+    kidMode?: boolean;
   };
   /** Trusted server factory creates tools scoped to the executing node’s room. */
   roomTools?: (roomId: string) => Record<string, AnyTool>;
@@ -347,6 +349,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       mode: promptContext.mode,
       hasHitlReply: Boolean(hitlContext),
       hasReviewNode,
+      kidMode: promptContext.kidMode,
     });
     const prompt = buildSupervisorUserPrompt({
       goal,
@@ -682,7 +685,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         .join('\n\n');
 
       const messages: BaseMessage[] = [
-        new SystemMessage(buildSynthesizerSystemInstruction()),
+        new SystemMessage(buildSynthesizerSystemInstruction(promptContext.kidMode)),
         new HumanMessage(
           buildSynthesizerUserPrompt({
             goal: state.goal,

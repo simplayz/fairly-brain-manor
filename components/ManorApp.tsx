@@ -89,6 +89,11 @@ export function ManorApp() {
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  // MVP child-friendliness: kid mode is on by default; a one-time tour helps
+  // first-time (child) users discover the fairy + rooms.
+  const [kidMode, setKidMode] = useState(true);
+  const [showTour, setShowTour] = useState(false);
+
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
   /** Monotonic base revision from the last GET/PUT (optimistic concurrency). */
@@ -623,6 +628,7 @@ export function ManorApp() {
             rooms: state.rooms,
             workflow: state.workflow,
             mode: opts?.mode ?? 'intake',
+            kidMode,
             ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
             ...(opts?.resume ? { resume: opts.resume } : {}),
             ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
@@ -819,7 +825,7 @@ export function ManorApp() {
         setIsRunningAgent(false);
       }
     },
-    [activeRoomId, state.fairy, state.rooms, state.workflow],
+    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode],
   );
 
   const handleScopedPlanning = useCallback(async (message: string) => {
@@ -1204,7 +1210,58 @@ export function ManorApp() {
             setOpenDrawer('workflow');
           }}
           onClose={() => setFairyChatOpen(false)}
+          kidMode={kidMode}
         />
+      )}
+
+      {/* First-run tour (MVP child-friendliness): one-time, dismissible, CSS-only. */}
+      {showTour && (
+        <div
+          role="dialog"
+          aria-label="Welcome tour"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(40,30,40,0.55)' }}
+          onClick={() => {
+            setShowTour(false);
+            try {
+              localStorage.setItem('manor.tourDone', '1');
+            } catch {
+              /* ignore */
+            }
+          }}
+        >
+          <div
+            className="w-[min(420px,calc(100vw-2rem))] rounded-2xl border shadow-2xl p-5 space-y-3"
+            style={{
+              backgroundColor: activeTheme.ui.surface,
+              borderColor: activeTheme.ui.border,
+              color: activeTheme.ui.text,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="font-display text-lg font-semibold">Welcome to Storybook Manor! 👋</h2>
+            <ul className="space-y-2 text-[13px] leading-relaxed">
+              <li>🌟 <strong>Tap me (the fairy)</strong> to ask anything and get help.</li>
+              <li>🏠 <strong>Tap a room</strong> to open its notes, tasks, and treasures.</li>
+              <li>📚 Ask for homework help, fun facts, or a story — I&apos;m here to learn with you!</li>
+            </ul>
+            <button
+              type="button"
+              onClick={() => {
+                setShowTour(false);
+                try {
+                  localStorage.setItem('manor.tourDone', '1');
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="w-full py-2.5 rounded-xl text-[13px] font-semibold"
+              style={{ backgroundColor: activeTheme.ui.accent, color: activeTheme.ui.accentText }}
+            >
+              Got it! Let&apos;s explore
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Unified Collapsible Bottom Control Dock (zero backdrop-filter over WebGL) */}

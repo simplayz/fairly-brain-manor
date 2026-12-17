@@ -215,6 +215,8 @@ export const agentRequestPayloadSchema = z
     activeRoomId: z.string().max(80).optional(),
     allowConfirmedProfile: z.boolean().optional(),
     allowProfileProposals: z.boolean().optional(),
+    /** When true, apply the child-friendly instruction layer + output guard. */
+    kidMode: z.boolean().optional(),
     fairy: fairyEntrySchema,
     rooms: z.array(roomEntrySchema).min(1).max(MAX_ROOMS),
     workflow: workflowEntrySchema,

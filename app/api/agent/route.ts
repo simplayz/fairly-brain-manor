@@ -14,6 +14,7 @@ import {
 } from '@/lib/application/dto/schemas';
 import { agentOutputSchema } from '@/lib/application/dto/agent-output';
 import { createChatModel } from '@/lib/ai/model';
+import { CHILD_MODE_SAFE_REPLY } from '@/lib/prompts/child-mode.v1';
 import { withHttpTrace, withSpan, logEvent } from '@/lib/observability/tracing';
 import { getManorCheckpointer } from '@/lib/ai/checkpointer';
 import {
@@ -56,11 +57,30 @@ const NODE_TYPES: GraphNodeType[] = [
   'end',
 ];
 
+/**
+ * Lightweight child-safety backstop for kid-mode runs (P6). The child-mode
+ * prompt already instructs the model to refuse unsafe requests; this scans the
+ * final answer for a small set of clearly unsafe patterns and, on a match,
+ * replaces it with a safe canned reply. Conservative on purpose to avoid
+ * blocking legitimate learning content (e.g. history lessons).
+ */
+const UNSAFE_CHILD_PATTERNS: RegExp[] = [
+  /\b(kill yourself|self[- ]?harm|suicid\w*)\b/i,
+  /\bhow to make (a |an )?(bomb|explosive|weapon)\b/i,
+  /\b(porn|nsfw|sexual\w* content)\b/i,
+];
+
+function containsUnsafeChildContent(text: string): boolean {
+  return UNSAFE_CHILD_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 interface AgentRequestPayload {
   goal: string;
   activeRoomId?: string;
   allowConfirmedProfile?: boolean;
   allowProfileProposals?: boolean;
+  /** When true, apply the child-friendly instruction layer + output guard. */
+  kidMode?: boolean;
   fairy: { name: string; persona: string };
   rooms: ManorRoom[];
   workflow: StateGraphWorkflow;
@@ -214,6 +234,7 @@ async function handlePost(req: NextRequest) {
             activeRoomLabel: activeRoom
               ? `${activeRoom.name} (${activeRoom.id})`
               : 'Manor overview',
+            ...(body.kidMode ? { kidMode: true } : {}),
             ...(body.hitlContext ? { hitlContext: body.hitlContext } : {}),
           },
           onEvent: (event: WorkflowEvent) => {
@@ -303,6 +324,20 @@ async function handlePost(req: NextRequest) {
             : {}),
           threadId,
         };
+
+        // Child-safety output guard (P6): when kid mode is on, replace any
+        // clearly unsafe final answer with a safe canned reply and drop
+        // suggestions. The prompt layer is the primary defense; this is the
+        // backstop before anything reaches the client.
+        if (body.kidMode && containsUnsafeChildContent(donePayload.finalResponse)) {
+          donePayload.finalResponse = CHILD_MODE_SAFE_REPLY;
+          donePayload.suggestedTasks = [];
+          delete (donePayload as { suggestedNote?: unknown }).suggestedNote;
+          delete (donePayload as { suggestedTaskUpdates?: unknown })
+            .suggestedTaskUpdates;
+          delete (donePayload as { suggestedNoteUpdates?: unknown })
+            .suggestedNoteUpdates;
+        }
 
         // Final contract validation (F-06 DTO) before anything reaches the
         // client — graph state is already clamped, so this must hold.

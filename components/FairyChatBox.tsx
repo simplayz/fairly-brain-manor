@@ -12,6 +12,7 @@ import {
   Paperclip,
   Plus,
   Send,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -50,13 +51,28 @@ interface FairyChatBoxProps {
   onFocusRoom: (roomId: string) => void;
   onOpenWorkflow: () => void;
   onClose: () => void;
+  /** When true, advanced power-user controls start hidden (revealed via toggle). */
+  kidMode?: boolean;
 }
 
 const STARTER_PROMPTS = [
-  'Plan my week (ask me first)',
-  'Organize my Vault inbox links',
-  'Summarize Library notes into tasks',
+  'Help me with my homework',
+  'Tell me a fun fact about space',
+  'Make up a story with me',
+  'Teach me something new',
 ];
+
+/** Strip markdown down to speakable plain text for the read-aloud button. */
+function plainTextFromMarkdown(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_~|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export function FairyChatBox({
   fairy,
@@ -79,6 +95,7 @@ export function FairyChatBox({
   onFocusRoom,
   onOpenWorkflow,
   onClose,
+  kidMode = true,
 }: FairyChatBoxProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [svgError, setSvgError] = useState<string | null>(null);
@@ -128,6 +145,40 @@ export function FairyChatBox({
   >({});
   const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Advanced (grown-up) controls start hidden in kid mode; a toggle reveals them.
+  const [showAdvanced, setShowAdvanced] = useState(!kidMode);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const toggleSpeak = (id: string, text: string) => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    if (speakingId === id) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(plainTextFromMarkdown(text));
+    utter.rate = 0.95;
+    utter.pitch = 1.05;
+    const voices = window.speechSynthesis.getVoices();
+    const preferred = voices.find((v) =>
+      /child|kid|female|woman|samantha|google us english|en-US/i.test(v.name),
+    );
+    if (preferred) utter.voice = preferred;
+    utter.onend = () => setSpeakingId(null);
+    utter.onerror = () => setSpeakingId(null);
+    setSpeakingId(id);
+    window.speechSynthesis.speak(utter);
+  };
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -208,15 +259,27 @@ export function FairyChatBox({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {showAdvanced && (
+            <button
+              type="button"
+              onClick={onOpenWorkflow}
+              title="Open workflow editor"
+              className="px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:opacity-80 transition-opacity"
+              style={{ backgroundColor: ui.chipBg, color: ui.text }}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              Graph
+            </button>
+          )}
           <button
             type="button"
-            onClick={onOpenWorkflow}
-            title="Open LangGraph workflow editor"
+            onClick={() => setShowAdvanced((v) => !v)}
+            title={showAdvanced ? 'Hide advanced controls' : 'Show advanced controls'}
             className="px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:opacity-80 transition-opacity"
             style={{ backgroundColor: ui.chipBg, color: ui.text }}
           >
-            <GitBranch className="w-3.5 h-3.5" />
-            Graph
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Grown-ups
           </button>
           <button
             type="button"
@@ -301,11 +364,23 @@ export function FairyChatBox({
                     {msg.content}
                   </p>
                 ) : (
-                  <MarkdownText
-                    content={msg.content}
-                    isDark={ui.isDark}
-                    graphEdit={{ messageId: msg.id, disabled: actionsDisabled, onApply: onApplyGraphEdit }}
-                  />
+                  <>
+                    <MarkdownText
+                      content={msg.content}
+                      isDark={ui.isDark}
+                      graphEdit={{ messageId: msg.id, disabled: actionsDisabled, onApply: onApplyGraphEdit }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => toggleSpeak(msg.id, msg.content)}
+                      aria-label={speakingId === msg.id ? 'Stop reading aloud' : 'Read aloud'}
+                      title={speakingId === msg.id ? 'Stop' : 'Read aloud'}
+                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-1 hover:opacity-80 transition-opacity"
+                      style={{ backgroundColor: ui.chipBg, color: ui.textMuted }}
+                    >
+                      {speakingId === msg.id ? '🔇 Stop' : '🔊 Read'}
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -770,14 +845,18 @@ export function FairyChatBox({
         </div>
       </details>
       {/* Permission is per message and is not persisted or carried into resumed runs. */}
-      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
-        <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
-        Allow configured tools to send confirmed profile facts to the model for this message. Results may persist in chat and checkpoints. New reads are disabled on resumed runs.
-      </label>
-      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
-        <input type="checkbox" checked={allowProfileProposals} disabled={isRunning} onChange={(event) => setAllowProfileProposals(event.target.checked)} />
-        Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
-      </label>
+      {showAdvanced && (
+        <>
+          <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+            <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
+            Allow configured tools to send confirmed profile facts to the model for this message. Results may persist in chat and checkpoints. New reads are disabled on resumed runs.
+          </label>
+          <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+            <input type="checkbox" checked={allowProfileProposals} disabled={isRunning} onChange={(event) => setAllowProfileProposals(event.target.checked)} />
+            Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
+          </label>
+        </>
+      )}
       {/* Composer */}
       {svgError && (
         <p role="alert" className="px-4 py-1 text-xs" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
@@ -825,21 +904,23 @@ export function FairyChatBox({
             color: ui.text,
           }}
         />
-        <button
-          type="button"
-          disabled={isRunning || !draft.trim()}
-          onClick={() => {
-            const message = draft.trim();
-            if (!message || isRunning) return;
-            setDraft('');
-            setAllowConfirmedProfile(false);
-            setAllowProfileProposals(false);
-            onSendScopedPlanning(message);
-          }}
-          className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
-          style={{ borderColor: ui.border, color: ui.text }}
-          title="Send only this message, without room data, profile, tools or chat history"
-        >Send selected-only</button>
+          {showAdvanced && (
+            <button
+              type="button"
+              disabled={isRunning || !draft.trim()}
+              onClick={() => {
+                const message = draft.trim();
+                if (!message || isRunning) return;
+                setDraft('');
+                setAllowConfirmedProfile(false);
+                setAllowProfileProposals(false);
+                onSendScopedPlanning(message);
+              }}
+              className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
+              style={{ borderColor: ui.border, color: ui.text }}
+              title="Send only this message, without room data, profile, tools or chat history"
+            >Send selected-only</button>
+          )}
         <button
           type="submit"
           disabled={isRunning || !draft.trim()}
