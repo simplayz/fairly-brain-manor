@@ -15,7 +15,7 @@ An explorable, multi-floor procedural 3D storybook manor knowledge base built wi
 - [Architecture & Diagrams](#architecture--diagrams)
   - [1. Component Diagram](#1-component-diagram)
   - [2. Application & Orchestration Workflow](#2-application--orchestration-workflow)
-  - [3. Proposed LangGraph StateGraph](#3-proposed-langgraph-stategraph)
+  - [3. Illustrative LangGraph StateGraph](#3-illustrative-langgraph-stategraph)
   - [4. Feature Mindmap](#4-feature-mindmap)
   - [5. Use Case Diagram](#5-use-case-diagram)
 - [Tech Stack](#tech-stack)
@@ -40,7 +40,7 @@ This repository is an active early-stage prototype. The table below distinguishe
 | Room knowledge vaults (notes, resources, tasks, prompts) | **Implemented** | Persisted to SQLite/libSQL via debounced `PUT /api/manor` |
 | Visual `StateGraph` canvas & TS / Python / JSON export | **Implemented** | Drag nodes, connect conditional edges, auto-layout, import/export |
 | LangGraph runtime execution | **Implemented** | Real `@langchain/langgraph` `StateGraph` with SSE streaming, tools executing against SQLite, and a persisted libSQL checkpointer (interrupt/resume + cross-restart); live OpenCode calls need `OPENCODE_API_KEY` — tests mock the model (F-01) |
-| VFS Vault mounts & node `tools[]` | **Implemented** | Node `tools[]` execute during graph runs against the seeded SQLite database (F-01) |
+| Node tools and read-only VFS | **Partial** | Configured tools execute during graph runs; opt-in VFS tools are room-scoped and read-only. Legacy tools have broader access; full DeepAgents orchestration is not wired. |
 | Human-in-the-Loop (HITL) intake & approval UI | **Implemented** | `needsHumanInput` interrupts suspend in the checkpointer; approve/dismiss replies resume the run; pending flags round-trip SQLite (F-01/F-06/F-10) |
 
 ---
@@ -112,7 +112,7 @@ flowchart TB
         ManorAPI["app/api/manor/route.ts<br/>GET / PUT / POST reset"]
         AgentAPI["app/api/agent/route.ts<br/>POST Orchestration Endpoint"]
         DB["lib/db/index.ts<br/>Init, Seed, Read, Transactional Write"]
-        Schema["lib/db/schema.ts<br/>8 Drizzle SQLite Tables"]
+        Schema["lib/db/schema.ts<br/>Manor & Profile Tables"]
     end
 
     subgraph External["External & Local Storage"]
@@ -168,7 +168,7 @@ flowchart TB
 
 ### 2. Application & Orchestration Workflow
 
-End-to-end runtime sequence covering initial hydration, debounced persistence, clicking the 3D fairy, Human-in-the-Loop (HITL) clarification, and post-approval workflow execution (reflecting the **current** implementation).
+Simplified runtime sequence for hydration, checkpointed HITL and reviewed actions. The actual agent endpoint streams lifecycle events over SSE; see the API reference for scoped planning and profile endpoints.
 
 ```mermaid
 sequenceDiagram
@@ -183,7 +183,7 @@ sequenceDiagram
     rect rgb(242, 236, 226)
         Note over App,DB: 1. Initial Hydration & Auto-Save
         App->>ManorAPI: GET /api/manor
-        ManorAPI->>DB: ensureManorDb() & read 8 tables (seed if empty)
+        ManorAPI->>DB: ensureManorDb() & read manor state (seed if empty)
         DB-->>ManorAPI: ManorState (upgrade if version below 5)
         ManorAPI-->>App: 200 OK (ManorState)
         App->>VP: Render rooms, items, theme, fairy
@@ -196,33 +196,33 @@ sequenceDiagram
         VP->>App: onClickFairy() → mode: chat, expression: happy
         User->>App: Submit goal (e.g. "Plan my week, ask me first")
         App->>AgentAPI: POST /api/agent { goal, rooms, workflow, fairy, mode: intake }
-        AgentAPI->>LLM: generateContent() with full room context + JSON schema
+        AgentAPI->>LLM: Structured router call with bounded room context
         LLM-->>AgentAPI: { needsHumanInput: true, hitlRequest, steps[0..0] }
-        AgentAPI-->>App: 200 OK (paused HITL response)
+        AgentAPI-->>App: SSE interrupt event with thread ID
         App->>VP: mode: hitl, expression: curious (fairy flies close with "?" badge)
     end
 
     rect rgb(228, 236, 244)
         Note over User,DB: 3. HITL Resume & Action Capture
         User->>App: Pick option + optional note → Approve & Continue
-        App->>AgentAPI: POST /api/agent { goal, mode: hitl_reply, hitlContext }
-        AgentAPI->>LLM: generateContent() with user choice (needsHumanInput: false)
+        App->>AgentAPI: POST /api/agent { threadId, resume, ... }
+        AgentAPI->>LLM: Resume checkpoint and invoke configured nodes
         LLM-->>AgentAPI: { finalResponse, steps[], suggestedTasks[], suggestedNote? }
-        AgentAPI-->>App: 200 OK (completed plan)
+        AgentAPI-->>App: SSE done event (completed plan)
         loop For each step in steps (900ms delay)
             App->>VP: flyFairyToRoom(step.roomId) & highlight activeNodeId
         end
         User->>App: Click "+ Task" / "Save Note"
         App->>ManorAPI: PUT /api/manor (debounced 650ms)
-        ManorAPI->>DB: Transaction: replace rows (keep last 80 chat messages)
+        ManorAPI->>DB: Transactional snapshot with revision check
     end
 ```
 
 ---
 
-### 3. Proposed LangGraph `StateGraph`
+### 3. Illustrative LangGraph `StateGraph`
 
-Target production orchestration graph replacing the current single-call mock in `app/api/agent/route.ts` (see findings **F-01**, **F-05**, and **F-06** in the review doc). Each sub-agent reads **only** its linked room via bounded tools, `review` uses true `interrupt()` / `Command({ resume })` checkpointing, and lifecycle events stream to the browser via SSE.
+Illustrative routing topology: the application compiles user-configured graphs and streams execution events with checkpointed `interrupt()` / `Command({ resume })`. The diagram is not a security guarantee: scoped VFS tools restrict room reads, while legacy tools and supervisor context have broader access.
 
 ```mermaid
 flowchart LR
@@ -592,13 +592,14 @@ Open [http://localhost:3000](http://localhost:3000). On the first request, `GET 
 ### Available Scripts
 ```bash
 npm run dev        # Start Next.js dev server
-npm run build      # Production build (note: next.config.ts currently sets eslint.ignoreDuringBuilds: true)
+npm run build      # Production build
 npm run start      # Serve production build
 npm run lint       # Run ESLint across the repo
 npm run typecheck  # Static typecheck (tsc --noEmit)
-npm test           # Vitest suite: schemas, guards, DB round-trip, API contracts (52 tests)
+npm test           # Vitest unit and integration suite
+npm run test:e2e   # Playwright browser suite
 ```
-*(Note: `package.json` includes `"clean": "next clean"`, which is not a valid Next.js CLI subcommand; remove `.next` and `tsconfig.tsbuildinfo` directly until fixed.)*
+Avoid `npm run clean`: it deletes local build artifacts.
 
 ---
 
@@ -624,9 +625,11 @@ npm test           # Vitest suite: schemas, guards, DB round-trip, API contracts
 | Method & Path | Request Body | Response | Description |
 | --- | --- | --- | --- |
 | `GET /api/manor` | — | `200` `ManorState` (incl. `revision`) | Ensures tables exist, seeds defaults if empty, applies additive migrations, returns full manor state |
-| `PUT /api/manor` | `ManorState` (+ optional `revision`) | `200` `{ ok, savedAt, revision }` · `400` invalid · `409` stale revision · `401`/`403`/`413` guards | Replaces all persisted manor tables inside one transaction (retains last 80 chat messages); optimistic concurrency via `revision` |
+| `PUT /api/manor` | `ManorState` (+ optional `revision`) | `200` `{ ok, savedAt, revision }` · `400` invalid · `409` stale revision · `401`/`403`/`413` guards | Replaces the manor snapshot transactionally, including full chat history; optimistic concurrency via optional `revision` |
 | `POST /api/manor` | `{ "action": "reset" }` | `200` `ManorState` | Overwrites database with `DEFAULT_MANOR_STATE` (bypasses revision CAS by design) |
-| `POST /api/agent` | `{ goal, activeRoomId?, fairy, rooms, workflow, mode?, hitlContext? }` | `200` `{ needsHumanInput, hitlRequest?, finalResponse, steps, visitedRooms, suggestedTasks, suggestedNote? }` · `400` invalid · `429` rate-limited | Executes a streamed LangGraph workflow with OpenCode against the provided workflow and rooms (`mode`: `intake`, `workflow`, `chat`, `hitl_reply`); zod-validated, Origin-checked, per-IP rate-limited (20/min) |
+| `POST /api/agent` | Goal, fairy, rooms, workflow, optional thread/resume and profile permissions | SSE events including `node_start`, `node_end`, `interrupt`, `done` or `error`; guard errors use JSON | Executes a bounded LangGraph stream with OpenCode and checkpointed HITL; origin/auth/rate/size guards apply |
+| `POST /api/planning` | `{ "message": "..." }` | JSON `{ response }` or error | Stateless selected-only model request; no room snapshot, profile, tools, checkpoint or history |
+| `/api/profile` | Profile read/propose/decision/forget operations | JSON data or error | Guarded profile review API; confirmed facts and pending proposals are separate |
 
 ---
 
@@ -643,7 +646,10 @@ Defined in `lib/db/schema.ts` and mirrored in `lib/db/index.ts` (SQLite / libSQL
 | `knowledge_resources` | `id` | `room_id -> rooms.id` (`CASCADE`) | Title, kind (`link`/`doc`/`snippet`/`book`), `url_or_ref`, summary |
 | `room_tasks` | `id` | `room_id -> rooms.id` (`CASCADE`) | Title, `completed`, `priority`, `due_date` |
 | `workflows` | `id` | — | Active `StateGraph` name, description, `state_fields_json`, `nodes_json`, `edges_json` |
-| `chat_messages` | `id` | — | Role, content, timestamp, serialized `steps`, `visited_rooms`, `suggested_tasks`, `suggested_note`, `sort_order` |
+| `chat_messages` | `id` | — | Chat, workflow results, HITL and action receipt data |
+| `profile_entries` | `key` | — | Confirmed profile facts and revisions |
+| `profile_proposals` | `id` | — | Pending and reviewed profile proposals |
+| `profile_proposal_operations` | operation hash | — | Bounded pseudonymous assistant-proposal replay ledger |
 
 ---
 
@@ -654,7 +660,9 @@ fairly-brain-manor/
 ├── app/
 │   ├── api/
 │   │   ├── agent/route.ts          # POST /api/agent (OpenCode orchestration endpoint)
-│   │   └── manor/route.ts          # GET / PUT / POST /api/manor (SQLite persistence)
+│   │   ├── manor/route.ts          # GET / PUT / POST /api/manor (SQLite persistence)
+│   │   ├── planning/route.ts       # Stateless selected-only planning
+│   │   └── profile/route.ts        # Profile facts and proposals
 │   ├── globals.css                 # Tailwind v4 theme tokens & thin scrollbars
 │   ├── layout.tsx                  # Root layout, metadata, Google Fonts links
 │   └── page.tsx                    # Entry page rendering <ManorApp />
@@ -664,7 +672,8 @@ fairly-brain-manor/
 │   ├── KnowledgeDrawer.tsx         # Per-room notes, resources, tasks, sub-agent prompt
 │   ├── CustomizeDrawer.tsx         # Themes, room styling, Floor 3, 16-item furniture catalog
 │   ├── FairyDrawer.tsx             # Voxel fairy styling & GLB export/upload
-│   ├── FairyChatBox.tsx            # Supervisor intake & HITL approval popup
+│   ├── FairyChatBox.tsx            # Chat, HITL and guided planning
+│   ├── ProfileDrawer.tsx           # Confirmed facts and proposal review
 │   ├── WorkflowDrawer.tsx          # Interactive StateGraph canvas & TS/Python/JSON export
 │   └── MarkdownText.tsx            # Lightweight inline markdown renderer
 ├── docs/
@@ -675,7 +684,8 @@ fairly-brain-manor/
 ├── lib/
 │   ├── db/
 │   │   ├── index.ts                # libSQL client, DDL init, seed, read/write helpers
-│   │   └── schema.ts               # Drizzle ORM SQLite schema (8 tables)
+│   │   ├── profile.ts              # Profile revisions and proposals
+│   │   └── schema.ts               # Drizzle ORM SQLite schema (manor and profile tables)
 │   ├── three/
 │   │   ├── manor-builder.ts        # Procedural manor, roofs, rooms, garden, atmosphere
 │   │   ├── furniture.ts            # 16 procedural furniture prop builders
@@ -726,10 +736,8 @@ Key tracked issues documented in detail in [`docs/review/20261215-2310-repositor
 
 **Fairy suggestion actions:** Task and note suggestions are previews, not commands. A user click adds the validated suggestion to its target room and records an acceptance receipt with the chat message in the same version-checked manor snapshot; repeated clicks and reloads do not reapply it while that message is retained, even if the created item is later removed. Two distinct new suggestions may have the same title. For legacy messages without receipts, an exact same-room task (title and priority) or note (title and content) is conservatively treated as already present. Actions are disabled while offline or after a save conflict. Check the manor sync indicator before leaving: a failed save leaves changes local and a reload can discard them. The existing whole-state API still accepts legacy writes without a revision; clients that omit it can bypass conflict protection. This slice implements task/note actions only, not arbitrary model-specified operations.
 
-1. **DeepAgents and rich responses:** The existing workflow uses LangGraph and OpenCode; Full DeepAgents orchestration, additional diagram formats, and rich fairy actions are still planned.
-2. **Exported LangGraph code (`F-05`):** Generated TS/Python needs routing/final-plan state writes, a `'next'` → `'branch_1'` fallback fix, a Python `room_findings` merge reducer, and comment/docstring escaping before production use.
-3. **3D rebuild & performance budgets (`F-07`, `F-08`):** Sliders rebuild the entire manor mesh; several GPU resources (`RoomEnvironment`, `InstancedMesh` buffers, GLTF textures) are not disposed; no LOD chain or mobile shadow tier yet.
-4. **DB write amplification (`F-09`):** Every save re-runs DDL, wipes/reinserts all 7 tables, truncates chat to 80 messages, and lacks WAL mode, indexes, and granular CRUD routes.
-5. **Remaining UI/UX, tests & DX (`F-11`–`F-16`):** WorkflowDrawer import/type-lock bugs, 3D interaction defects, dark-theme/contrast gaps, Playwright + CI coverage, and repo hygiene (dual ESLint configs, tracked `tsconfig.tsbuildinfo`).
-
+1. **DeepAgents and rich responses:** Full DeepAgents orchestration, arbitrary SVG import/export, richer Mermaid syntax and additional action types remain unimplemented. Existing task/note actions require review; XYFlow response diagrams are read-only.
+2. **Follow-up:** Reflection prepares an editable question; it does not schedule reminders or automatic check-ins.
+3. **Persistence and concurrency:** Manor saves remain whole-state snapshots; legacy clients without revision checks can bypass conflict protection. Granular CRUD routes are deferred. Profile retention and replay-ledger limits are described above.
+4. **Verification:** Tests mock model calls. Live OpenCode behavior and Bun installation of the npm dependency override have not been verified. The historical review and decision records describe their original points in time and may contain superseded findings.
 **Fixed in Phase 1 (commit `dd93f6a`):** `F-02` (offline auto-save wipe), `F-03` (`themeId`/`hitl`/`isIntake` persistence), `F-04` (validation/auth/rate limits), `F-10` (Floor 3 wipe, GLB persistence/validation, ID collisions, HITL duplicate bubble) — see [`docs/review/decision-ledger.md`](./docs/review/decision-ledger.md).

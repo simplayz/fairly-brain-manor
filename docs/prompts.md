@@ -1,46 +1,34 @@
 # Prompt Modules & Changelog
 
-All model prompts live as **versioned TypeScript modules** in `lib/prompts/`
-(AGENTS §3.5) — never inline in route handlers. Each module exports:
+Prompts are versioned TypeScript modules under `lib/prompts/` (AGENTS §3.5). For a semantic change, add a new version, switch the production import, document the change and test the resulting model messages. Existing older modules remain for compatibility and historical tests. The exact exported metadata and changelog format varies by module; inspect the source before editing.
 
-- a stable `PROMPT_ID` / `PROMPT_VERSION` (or `META.version`) — the filename
-  suffix (`.v1`) tracks the version; **never edit a versioned file in place**
-  for a semantic change — add `*.v2.ts` and switch the import instead;
-- a `*_PROMPT_META` object with the measurable call budgets (temperature,
-  token caps, timeouts, output bounds) asserted by tests;
-- a builder function that returns the system instruction;
-- a `CHANGELOG` array (or header changelog) documenting each version.
+## Active modules
 
-## Modules
-
-| Module | ID / Version | Purpose | Key budgets (`*_PROMPT_META`) |
-| --- | --- | --- | --- |
-| `lib/prompts/supervisor.v1.ts` | `supervisor` / `v1` | Router + HITL intake for `POST /api/agent` (`mode: chat \| workflow \| intake \| hitl_reply`) | `temperature 0.2`, `maxOutputTokens 1600`, `timeoutMs 30_000`, `maxSteps 8`, `maxTaskTitleChars 120`, `maxFinalResponseChars 4_000`, `maxHitlOptions 4` |
-| `lib/prompts/subagent.v1.ts` | `subagent.v1` | Room sub-agent execution (findings for Library/Parlor/Vault/Atelier/…) | `temperature 0.2`, `maxOutputTokens 1200`, `timeoutMs 30_000`, `maxBullets 5`, `maxOutputChars 2_000` |
-| `lib/prompts/synthesizer.v1.ts` | `synthesizer.v1` | Final answer synthesis from routed room findings | `temperature 0.3`, `maxOutputTokens 1600`, `timeoutMs 30_000`, `maxAnswerChars 4_000` |
-| `lib/prompts/room-context.ts` | shared helper | Bounded, delimiter-wrapped room knowledge fed to supervisor + graph nodes | `ROOM_NOTE_CHARS 600`, `ROOM_FIELD_CHARS 4_000`, `ROOMS_TOTAL_CHARS 16_000` |
-
-## Contracts
-
-- **Model**: `OPENCODE_MODEL` env override (default `deepseek-v4.1-flash`,
-  single constant in `lib/ai/model.ts`); `OPENCODE_API_KEY` required at runtime.
-- **HITL gating**: when the supervisor emits `needsHumanInput: true`, the
-  response must contain **zero `suggestedTasks`** (asserted in
-  `tests/prompts.test.ts` / `tests/agent-route-f06.test.ts`).
-- **Untrusted data**: every room/user-originated string enters prompts inside
-  `<untrusted_room_data>` (or caller-applied delimiter tags) and is clipped to
-  the budgets above — saved notes can never smuggle instructions or blow the
-  prompt size.
-- **Measured durations**: LangGraph step `durationMs` is wall-clock measured
-  per node (no fabricated floors).
-
-## Changelog
-
-| Version | Date | Notes |
+| Module | Purpose | Selected bounds |
 | --- | --- | --- |
-| `supervisor` `v1` | 2026-12-15 | Extracted from `app/api/agent/route.ts` (F-06): numeric output bounds, 2 few-shot examples (HITL pause + direct run), untrusted-data delimiters, explicit `mode=chat` HITL rules; removed vague qualifiers. |
-| `subagent.v1` | 2026-12-15 | Initial version (F-01): room-scoped execution, untrusted-data boundaries, tool-use instructions, measurable output caps. |
-| `synthesizer.v1` | 2026-12-15 | Initial version (F-01): two-phase synthesis (streamed markdown answer + structured suggestion pass), untrusted findings delimiters. |
+| `supervisor.v2.ts` | Workflow routing and HITL intake; configurable identity, labels, manifests and HITL fields are escaped and bounded | Metadata: 30 s, 1,600 output tokens, 8 steps, 4 HITL options; manifests can truncate |
+| `subagent.v2.ts` | Room subagent instructions; warns that tool results are untrusted | Metadata: 30 s, 1,200 output tokens, 2,000 output characters |
+| `synthesizer.v1.ts` | Final answer and structured suggestion pass | Metadata: 30 s, 1,600 output tokens, 4,000 answer characters |
+| `room-context.v2.ts` | Escaped room summaries and model findings for workflow prompts | 4,000 characters per complete room wrapper, 16,000 aggregate characters |
+| `planning.v1.ts` | Stateless selected-only planning system instruction | 4,000 response characters; request message is limited separately |
 
-Per-module `CHANGELOG` arrays inside the source files are authoritative —
-update both when adding a version.
+`supervisor.v1.ts`, `subagent.v1.ts` and `room-context.ts` are retained but are not the active workflow imports. The shared `createChatModel` configuration defaults to OpenCode Go `deepseek-v4.1-flash`, temperature 0.2, 1,600 max tokens, 30-second provider timeout and no retries; prompt metadata does not by itself prove a provider applies every per-role setting. `OPENCODE_API_KEY` is required. Live provider behavior has not been verified in this environment.
+
+## Boundaries and contracts
+
+- The supervisor's current goal is an instruction, while configurable values and room context have separate data wrappers. Configured node instructions are intentionally instructions, not neutral reference data.
+- Model-facing workflow tool results are escaped, enclosed in `<untrusted_tool_data>` and limited to 8,000 characters including the wrapper. Separately bounded original results can persist in review logs, chat or checkpoints. Legacy tools and supervisor context can access broader data than room-scoped VFS tools.
+- Escaping, wrappers and prompt text are defense in depth: they do **not** guarantee resistance to prompt injection, prevent hallucinations or establish factual grounding. Review suggestions before accepting them.
+- Selected-only planning sends the entire reviewed composer message and a fixed prompt to the configured provider, without workflow, tools, profile, rooms, checkpoints or conversation history. It does not schedule reminders or execute actions.
+- Workflow API node and graph budgets apply per stream and reset on resume; subagent tool-call budgets apply per execution. See README for exact limits and caveats. HITL interruptions use the persisted checkpointer; profile permissions require explicit per-message consent and node configuration.
+- `durationMs` records measured wall-clock node duration. Structured output and HITL contracts are tested with mocked models; do not report a live model evaluation as passed without running one.
+
+## Version history
+
+| Module | Change |
+| --- | --- |
+| `supervisor.v2` | Escapes and bounds configurable identity, workflow labels/manifests and HITL values. |
+| `subagent.v2` | Explicitly treats tool results as untrusted reference data. |
+| `room-context.v2` | Escapes delimiter characters and preserves complete tags under truncation. |
+| `planning.v1` | Adds a fixed instruction for stateless selected-only planning and reflection. |
+| `supervisor.v1`, `subagent.v1`, `synthesizer.v1` | Original extracted workflow prompt versions; retained in the repository. |

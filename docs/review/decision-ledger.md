@@ -1,3 +1,5 @@
+> **Historical record:** This document describes the repository and decisions at the time it was written. Later work may supersede its status, tests, provider or implementation details. For current behavior and limitations, see [README](../../README.md) and [prompt documentation](../prompts.md).
+
 # Decision Ledger — Autonomous Execution
 
 > Append-only. One line per non-trivial decision (review doc §7). The human reviews asynchronously — silence is never a gate.
