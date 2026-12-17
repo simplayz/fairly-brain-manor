@@ -23,7 +23,7 @@ import {
   buildSupervisorSystemInstruction,
   buildSupervisorUserPrompt,
   SUPERVISOR_PROMPT_META,
-} from '@/lib/prompts/supervisor.v1';
+} from '@/lib/prompts/supervisor.v2';
 import {
   buildSubagentSystemInstruction,
   buildSubagentUserPrompt,
