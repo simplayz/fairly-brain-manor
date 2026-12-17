@@ -2,6 +2,7 @@
 
 import React from 'react';
 
+import { safeExternalUrl } from '@/lib/application/child-links';
 import { parseMarkdown, type InlineSpan } from '../lib/markdown';
 import { MermaidDiagram } from './MermaidDiagram';
 import { SvgDiagram } from './SvgDiagram';
@@ -15,7 +16,12 @@ export interface GraphEditContext {
   onApply: (messageId: string, originalSource: string, newSource: string) => void;
 }
 
-function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
+function renderSpans(
+  spans: InlineSpan[],
+  isDark: boolean,
+  childMode: boolean,
+  onExternalLink?: (href: string) => void,
+): React.ReactNode[] {
   return spans.map((span, idx) => {
     switch (span.kind) {
       case 'strong':
@@ -46,18 +52,34 @@ function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
             {span.text}
           </code>
         );
-      case 'link':
+      case 'link': {
+        const href = safeExternalUrl(span.href);
+        if (!href) return <span key={idx}>{span.text}</span>;
+        if (childMode) {
+          return (
+            <button
+              key={idx}
+              type="button"
+              className="underline underline-offset-2 break-all"
+              onClick={() => onExternalLink?.(href)}
+              aria-label={`Ask a grown-up before opening ${span.text}`}
+            >
+              {span.text}
+            </button>
+          );
+        }
         return (
           <a
             key={idx}
-            href={span.href}
+            href={href}
             target="_blank"
-            rel="noreferrer noopener"
+            rel="noopener noreferrer"
             className="underline underline-offset-2 break-all"
           >
             {span.text}
           </a>
         );
+      }
       default:
         return <React.Fragment key={idx}>{span.text}</React.Fragment>;
     }
@@ -68,10 +90,14 @@ export function MarkdownText({
   content,
   isDark = false,
   graphEdit,
+  childMode = false,
+  onExternalLink,
 }: {
   content: string;
   isDark?: boolean;
   graphEdit?: GraphEditContext;
+  childMode?: boolean;
+  onExternalLink?: (href: string) => void;
 }) {
   const bodyColor = isDark ? 'text-[#e5dfda]' : 'text-[#3f342a]';
   const headingColor = isDark ? 'text-[#f7f1e7]' : 'text-[#2c231c]';
@@ -79,16 +105,18 @@ export function MarkdownText({
   const blocks = parseMarkdown(content).map((block, idx) => {
     if (block.kind === 'heading') {
       const cls = `font-semibold pt-1 ${headingColor} ${
-        block.level === 1
-          ? 'font-display text-[16px]'
-          : block.level === 2
-            ? 'font-display text-[15px]'
-            : 'text-[13px]'
+        childMode
+          ? 'font-display child-heading'
+          : block.level === 1
+            ? 'font-display text-[16px]'
+            : block.level === 2
+              ? 'font-display text-[15px]'
+              : 'text-[13px]'
       }`;
       const Tag = (`h${Math.min(block.level + 2, 6)}`) as keyof React.JSX.IntrinsicElements;
       return (
         <Tag key={idx} className={cls}>
-          {renderSpans(block.spans, isDark)}
+          {renderSpans(block.spans, isDark, childMode, onExternalLink)}
         </Tag>
       );
     }
@@ -97,7 +125,7 @@ export function MarkdownText({
         block.ordered ? 'list-decimal' : 'list-disc'
       } pl-5 space-y-1 text-[13px] leading-relaxed ${bodyColor}`;
       const items = block.items.map((item, i) => (
-        <li key={i}>{renderSpans(item, isDark)}</li>
+        <li key={i}>{renderSpans(item, isDark, childMode, onExternalLink)}</li>
       ));
       return block.ordered ? (
         <ol key={idx} className={listCls}>
@@ -126,7 +154,7 @@ export function MarkdownText({
     }
     return (
       <p key={idx} className={`text-[13px] leading-relaxed ${bodyColor}`}>
-        {renderSpans(block.spans, isDark)}
+        {renderSpans(block.spans, isDark, childMode, onExternalLink)}
       </p>
     );
   });

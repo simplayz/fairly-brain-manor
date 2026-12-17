@@ -472,6 +472,70 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(typeof interrupt.threadId).toBe('string');
   });
 
+  it('replaces unsafe child final/suggestion output and never forwards raw token text', async () => {
+    chatModelMock.stream.mockImplementation(async () =>
+      (async function* () {
+        yield { content: 'Email Pip at pip@example.com' };
+      })(),
+    );
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') {
+          return {
+            suggestedTasks: [
+              { title: 'Text Pip at 555-123-4567', priority: 'low', roomId: 'library' },
+            ],
+          };
+        }
+        return okRouterDecision;
+      },
+    );
+
+    const { events } = await postSse({ ...basePayload, kidMode: true });
+    const done = doneOf(events);
+    expect(done.finalResponse).toContain('something fun and safe');
+    expect(done.suggestedTasks).toEqual([]);
+    expect(done.steps).toEqual([]);
+    expect(events.some((event) => event.type === 'token')).toBe(false);
+    expect(JSON.stringify(events)).not.toContain('pip@example.com');
+    expect(JSON.stringify(events)).not.toContain('555-123-4567');
+  });
+
+  it('screens unsafe HITL fields before emitting an interrupt', async () => {
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') return { suggestedTasks: [] };
+        return {
+          ...pauseRouterDecision,
+          hitlRequest: {
+            ...pauseRouterDecision.hitlRequest,
+            title: 'Email me at pip@example.com',
+          },
+        };
+      },
+    );
+
+    const { events } = await postSse({ ...basePayload, kidMode: true });
+    expect(events.some((event) => event.type === 'interrupt')).toBe(false);
+    expect(doneOf(events).finalResponse).toContain('something fun and safe');
+    expect(JSON.stringify(events)).not.toContain('pip@example.com');
+  });
+
+  it('screens model-derived step summaries before streaming them to a child', async () => {
+    const payload = {
+      ...structuredClone(basePayload),
+      kidMode: true,
+      rooms: structuredClone(basePayload.rooms).map((room, index) =>
+        index === 0 ? { ...room, name: 'Call me at 555-123-4567' } : room,
+      ),
+    };
+
+    const { events } = await postSse(payload);
+    expect(events.some((event) => JSON.stringify(event).includes('555-123-4567'))).toBe(false);
+    expect(doneOf(events).finalResponse).toContain('something fun and safe');
+    expect(doneOf(events).steps).toEqual([]);
+  });
+
   it('resumes the persisted thread and completes the run', async () => {
     let routerCalls = 0;
     chatModelMock.structured.mockImplementation(

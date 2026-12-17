@@ -10,11 +10,60 @@ import { readFile } from 'node:fs/promises';
 
 const TWILIGHT_ACCENT = '#9c7eb8';
 
+async function waitForManorReady(page: Page) {
+  await expect(page.getByTestId('manor-app')).toHaveAttribute('data-db-hydrated', 'true', { timeout: 45_000 });
+}
+
+async function waitForManorSynced(page: Page) {
+  await expect(page.getByTestId('manor-app')).toHaveAttribute('data-save-label', 'Synced', { timeout: 20_000 });
+}
+
+async function acknowledgeFirstSend(page: Page) {
+  const preferences = await page.evaluate(() => {
+    try {
+      return JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean };
+    } catch {
+      return {};
+    }
+  });
+  if (preferences.privacyNoticeAcknowledged) return;
+  const notice = page.getByRole('dialog', { name: 'Before you send' });
+  await expect(notice).toBeVisible({ timeout: 10_000 });
+  await notice.getByRole('button', { name: 'I understand' }).click();
+  await expect.poll(async () => page.evaluate(() => {
+    try {
+      return (JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean }).privacyNoticeAcknowledged === true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
+}
+
+async function solveParentGate(page: Page) {
+  const dialog = page.getByRole('dialog', { name: 'Parent check' });
+  await expect(dialog).toBeVisible();
+  const question = await dialog.getByText(/What is \d+ \+ \d+\?/).innerText();
+  const [, left, right] = question.match(/(\d+) \+ (\d+)/) ?? [];
+  if (!left || !right) throw new Error(`Could not parse parent challenge: ${question}`);
+  await dialog.getByLabel('Answer to the parent check').fill(String(Number(left) + Number(right)));
+  await dialog.getByRole('button', { name: 'Unlock grown-up tools' }).click();
+}
+
+async function openParentTools(page: Page) {
+  await waitForManorReady(page);
+  const nav = page.getByRole('navigation', { name: 'Manor controls' });
+  if (await nav.isVisible().catch(() => false)) return;
+  await page.getByRole('button', { name: 'Open parent check' }).click();
+  await solveParentGate(page);
+  await expect(nav).toBeVisible({ timeout: 15_000 });
+}
+
 async function gotoManor(page: Page) {
+  await page.addInitScript(() => localStorage.setItem('manor.tourDone', '1'));
   await page.goto('/');
-  await expect(
-    page.getByRole('navigation', { name: 'Manor controls' }),
-  ).toBeVisible({ timeout: 45_000 });
+  await waitForManorReady(page);
+  await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
+  await openParentTools(page);
 }
 
 function rootAccent(page: Page) {
@@ -54,6 +103,8 @@ test('theme selection persists across reload (SQLite round-trip)', async ({
     .toBe('twilight');
 
   await page.reload();
+
+  await openParentTools(page);
   await expect(
     page.getByRole('navigation', { name: 'Manor controls' }),
   ).toBeVisible({ timeout: 45_000 });
@@ -105,6 +156,7 @@ test('Floor 3 toggle preserves Sky Observatory notes across saves and reloads', 
   // Reload: hydrated state still carries the room + note, and the UI
   // lists it (KnowledgeDrawer renders every room, including hidden ones).
   await page.reload();
+  await openParentTools(page);
   await expect(
     page.getByRole('navigation', { name: 'Manor controls' }),
   ).toBeVisible({ timeout: 45_000 });
@@ -187,8 +239,8 @@ test('concurrent tabs do not overwrite a newer manor snapshot', async ({ page, c
   const second = await context.newPage();
   await gotoManor(second);
   // Wait for hydration on both tabs before either changes the database.
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
-  await expect(second.getByText('Synced', { exact: true })).toBeVisible();
+  await waitForManorSynced(page);
+  await waitForManorSynced(second);
 
   await page.getByTitle('Change manor color theme').click();
   await page.getByRole('menu', { name: 'Color theme presets' })
@@ -201,14 +253,14 @@ test('concurrent tabs do not overwrite a newer manor snapshot', async ({ page, c
   await expect(second.getByText(/Auto-save is paused to protect both versions/)).toBeVisible({ timeout: 20_000 });
   expect((await fetchState(page)).themeId).toBe('autumn');
   await second.getByRole('button', { name: 'Reload saved manor' }).click();
-  await expect(second.getByText('Synced', { exact: true })).toBeVisible();
+  await waitForManorSynced(second);
   expect((await fetchState(second)).themeId).toBe('autumn');
   await second.close();
 });
 
 test('furniture edits persist and deleting a linked note unlinks it', async ({ page }) => {
   await gotoManor(page);
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await waitForManorSynced(page);
   await page.getByRole('button', { name: 'Customize' }).click();
   await page.getByRole('button', { name: 'Add Item', exact: true }).click();
   await page.getByRole('button', { name: /Studio Chair/ }).click();
@@ -225,7 +277,8 @@ test('furniture edits persist and deleting a linked note unlinks it', async ({ p
   await expect.poll(async () => (await getItem())?.linkedNoteId, { timeout: 20_000 }).toBe('note-lib-2');
   expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4 });
   await page.reload();
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await openParentTools(page);
+  await waitForManorSynced(page);
   expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4, linkedNoteId: 'note-lib-2' });
 
   await page.getByRole('button', { name: 'Knowledge' }).click();
@@ -235,7 +288,8 @@ test('furniture edits persist and deleting a linked note unlinks it', async ({ p
   await card.getByRole('button', { name: 'Delete note' }).click();
   await expect.poll(async () => (await getItem())?.linkedNoteId ?? null, { timeout: 20_000 }).toBeNull();
   await page.reload();
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await openParentTools(page);
+  await waitForManorSynced(page);
   expect(await getItem()).toMatchObject({ x: 1.25, scale: 1.4 });
   expect((await getItem())?.linkedNoteId).toBeUndefined();
 });
@@ -257,7 +311,7 @@ test('deleting a custom room clears links from furniture in other rooms', async 
   expect(seeded.ok()).toBe(true);
 
   await gotoManor(page);
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await waitForManorSynced(page);
   await page.getByRole('button', { name: 'Customize' }).click();
   await page.getByRole('button', { name: /Cross-room Annex · F/ }).click();
   await page.getByRole('button', { name: 'Remove custom room' }).click();
@@ -267,7 +321,8 @@ test('deleting a custom room clears links from furniture in other rooms', async 
   expect(after.items.find((i: { id: string }) => i.id === itemId)).toMatchObject({ id: itemId, roomId: item.roomId });
   expect(after.items.find((i: { id: string }) => i.id === itemId).linkedNoteId).toBeUndefined();
   await page.reload();
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await openParentTools(page);
+  await waitForManorSynced(page);
   expect((await getState()).items.find((i: { id: string }) => i.id === itemId).linkedNoteId).toBeUndefined();
 });
 
@@ -287,6 +342,7 @@ test('profile facts require review, survive reload, and can be forgotten', async
   await panel.getByRole('button', { name: 'Approve weekly_focus' }).click();
   await expect(panel.getByText('<img src=x onerror=alert(1)>', { exact: true })).toBeVisible();
   await page.reload();
+  await openParentTools(page);
   await page.getByRole('button', { name: 'Profile', exact: true }).click();
   await expect(panel.getByText('<img src=x onerror=alert(1)>', { exact: true })).toBeVisible();
 
@@ -300,6 +356,7 @@ test('profile facts require review, survive reload, and can be forgotten', async
   await panel.getByRole('button', { name: 'Forget weekly_focus', exact: true }).click();
   await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
   await page.reload();
+  await openParentTools(page);
   await page.getByRole('button', { name: 'Profile', exact: true }).click();
   await expect(panel.getByText('No confirmed facts yet.')).toBeVisible();
 });
@@ -329,14 +386,16 @@ test('profile access permission is opt-in and resets after a chat message', asyn
   const proposalPermission = page.getByRole('checkbox', { name: /Allow configured tools to propose profile changes/ });
   await expect(proposalPermission).not.toBeChecked();
   await proposalPermission.check();
-  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  const composer = page.getByPlaceholder(/Ask .* a question/);
   await composer.fill('Use approved profile');
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
   await expect.poll(() => permissions.length).toBe(2);
   await expect(permission).not.toBeChecked();
   await expect(proposalPermission).not.toBeChecked();
   await composer.fill('Do not use profile');
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
   await expect.poll(() => permissions.length).toBe(3);
   expect(permissions).toEqual([false, true, false]);
   expect(proposalPermissions).toEqual([false, true, false]);
@@ -357,12 +416,13 @@ test('Mermaid responses render on demand safely and survive reload', async ({ pa
     await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
     await page.getByPlaceholder('Run a goal through your second brain...').fill('Open chat');
     await page.getByRole('button', { name: 'Run', exact: true }).first().click();
-    await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+    await expect(page.getByPlaceholder(/Ask .* a question/)).toBeVisible();
   };
   await gotoManor(page);
   await openChat();
-  await page.getByPlaceholder(/Ask .* to orchestrate/).fill('Show a diagram');
+  await page.getByPlaceholder(/Ask .* a question/).fill('Show a diagram');
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
   await expect(page.getByText('Diagram not rendered: only simple flowcharts without directives, links or HTML are supported.')).toBeVisible();
   expect(await page.locator('a[href^="javascript:"]').count()).toBe(0);
   await page.getByRole('button', { name: 'Render diagram', exact: true }).click();
@@ -422,6 +482,7 @@ test('Mermaid responses render on demand safely and survive reload', async ({ pa
     return state.chatHistory.some((entry) => entry.content === response);
   }, { timeout: 20000 }).toBe(true);
   await page.reload();
+  await openParentTools(page);
   await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45000 });
   await openChat();
   await expect(page.getByText('  A[Start here] --> B[Next step]', { exact: false }).first()).toBeVisible();
@@ -443,12 +504,15 @@ test('XYFlow graph data renders read-only with viewport controls and survives re
     await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
     await page.getByPlaceholder('Run a goal through your second brain...').fill('Open graph chat');
     await page.getByRole('button', { name: 'Run', exact: true }).first().click();
-    await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+    const composer = page.getByPlaceholder(/Ask .* a question/);
+    await expect(composer).toBeVisible();
+    await expect(composer).toBeEnabled();
   };
   await gotoManor(page);
   await openChat();
-  await page.getByPlaceholder(/Ask .* to orchestrate/).fill('Show graph');
+  await page.getByPlaceholder(/Ask .* a question/).fill('Show graph');
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
   await expect(page.getByText('Graph not rendered: expected bounded nodes and edges with valid identifiers.')).toBeVisible();
   await page.getByRole('button', { name: 'Show graph', exact: true }).click();
   const canvas = page.getByRole('region', { name: /Interactive graph visualization/ });
@@ -469,6 +533,7 @@ test('XYFlow graph data renders read-only with viewport controls and survives re
     return state.chatHistory.some((entry) => entry.content === response);
   }, { timeout: 20000 }).toBe(true);
   await page.reload();
+  await openParentTools(page);
   await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45000 });
   await openChat();
   await expect(page.getByRole('button', { name: 'Show graph', exact: true }).first()).toBeVisible();
@@ -493,13 +558,14 @@ test('fairy suggestion actions persist receipts and remain idempotent after relo
     await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
     await page.getByPlaceholder('Run a goal through your second brain...').fill('Open action chat');
     await page.getByRole('button', { name: 'Run', exact: true }).first().click();
-    await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+    await expect(page.getByPlaceholder(/Ask .* a question/)).toBeVisible();
   };
   const read = async () => (await page.request.get('/api/manor')).json();
   await gotoManor(page);
   await openChat();
-  await page.getByPlaceholder(/Ask .* to orchestrate/).fill('Give me suggestions');
+  await page.getByPlaceholder(/Ask .* a question/).fill('Give me suggestions');
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
   const cards = page.getByRole('button', { name: /Fairy idempotent task/ });
   await expect(cards).toHaveCount(2);
   await expect(cards.first()).toBeEnabled();
@@ -520,7 +586,7 @@ test('fairy suggestion actions persist receipts and remain idempotent after relo
   const library = state.rooms.find((room: { id: string }) => room.id === 'library');
   expect(library.tasks.filter((task: { title: string }) => task.title === 'Fairy idempotent task')).toHaveLength(2);
   expect(library.notes.filter((note: { title: string }) => note.title === 'Fairy action note')).toHaveLength(1);
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  await waitForManorSynced(page);
   // Removing created items must not make their already-consumed actions runnable again.
   state = await read();
   const target = state.rooms.find((room: { id: string }) => room.id === 'library');
@@ -529,6 +595,7 @@ test('fairy suggestion actions persist receipts and remain idempotent after relo
   target.notes = target.notes.filter((note: { title: string }) => note.title !== 'Fairy action note');
   expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
   await page.reload();
+  await openParentTools(page);
   await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45000 });
   await openChat();
   await expect(cards).toHaveCount(2);
@@ -562,7 +629,7 @@ test('guided planning drafts selected context for review without sending or gran
   await page.getByLabel('Planning goal').fill('Finish the proposal');
   await page.getByLabel('Planning timeframe').fill('This month');
   await page.getByRole('checkbox', { name: /Planning selected note/ }).check();
-  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  const composer = page.getByPlaceholder(/Ask .* a question/);
   await composer.fill('Draft already written');
   await expect(page.getByRole('button', { name: 'Prepare planning draft' })).toBeDisabled();
   await composer.clear();
@@ -573,6 +640,7 @@ test('guided planning drafts selected context for review without sending or gran
   expect(requests).toHaveLength(1);
   await expect(page.getByRole('checkbox', { name: /Allow configured tools to send confirmed profile facts/ })).not.toBeChecked();
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
   await expect.poll(() => requests.length).toBe(2);
   expect(requests[1].goal).toContain('Finish the proposal');
   expect(requests[1].goal).toContain('Selected planning context');
@@ -608,6 +676,7 @@ test('selected-only planning sends only the reviewed message and displays the an
   const permission = page.getByRole('checkbox', { name: /Allow configured tools to send confirmed profile facts/ });
   await permission.check();
   await page.getByRole('button', { name: 'Send selected-only' }).click();
+  await acknowledgeFirstSend(page);
   await expect(page.getByText('Scoped plan ready for review.')).toBeVisible();
   expect(workflowRequests).toBe(1);
   expect(scopedRequests).toHaveLength(1);
@@ -650,7 +719,7 @@ test('reflection drafts require reported context and send selected-only after re
   await page.getByLabel('Reflection obstacles').fill('Need more time');
   await page.getByLabel('Reflection check-in timeframe').fill('Next week');
   await page.getByRole('checkbox', { name: /Reflection selected note/ }).check();
-  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  const composer = page.getByPlaceholder(/Ask .* a question/);
   await composer.fill('Existing message');
   await expect(prepare).toBeDisabled();
   await composer.clear();
@@ -660,6 +729,7 @@ test('reflection drafts require reported context and send selected-only after re
   await expect(composer).not.toHaveValue(/Unselected reflection secret/);
   expect(requests).toHaveLength(0);
   await page.getByRole('button', { name: 'Send selected-only' }).click();
+  await acknowledgeFirstSend(page);
   await expect(page.getByText('What will you try next?')).toBeVisible();
   expect(workflows).toBe(1);
   expect(requests).toHaveLength(1);
@@ -697,7 +767,7 @@ test('planning can select saved items across pages without including unselected 
   await page.getByRole('checkbox', { name: /Page selected later/ }).check();
   await expect(page.getByRole('list', { name: 'Selected saved items' })).toContainText('Page task 0');
   await page.getByRole('button', { name: 'Prepare planning draft' }).click();
-  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  const composer = page.getByPlaceholder(/Ask .* a question/);
   await expect(composer).toHaveValue(/Page task 0/);
   await expect(composer).toHaveValue(/Later approved fact/);
   await expect(composer).not.toHaveValue(/Later private fact/);
@@ -753,14 +823,14 @@ test('unavailable guided-planning selections block preparing until cleared', asy
   // A local change (validated SVG attach) arms the debounced autosave, which
   // hits the stale revision and surfaces the conflict banner — the reload path
   // that re-fetches server state while the planning panel stays open.
-  await page.setInputFiles('input[aria-label="Attach SVG file"]', {
+  await page.setInputFiles('input[aria-label="Attach a picture, drawing, or diagram"]', {
     name: 'conflict-trigger.svg',
     mimeType: 'image/svg+xml',
     buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 60"><rect width="150" height="50" rx="6" fill="#6e8a64"/></svg>'),
   });
   await expect(page.getByText(/Auto-save is paused to protect both versions/)).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Reload saved manor' }).click();
-  await expect(page.getByText('Synced', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await waitForManorSynced(page);
 
   // The vanished selection blocks preparing and says why; the surviving
   // selection remains listed and the panel stays open with the goal intact.
@@ -774,7 +844,7 @@ test('unavailable guided-planning selections block preparing until cleared', asy
   await expect(page.getByText('A selected item is no longer available.')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Prepare planning draft' })).toBeEnabled();
   await page.getByRole('button', { name: 'Prepare planning draft' }).click();
-  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  const composer = page.getByPlaceholder(/Ask .* a question/);
   await expect(composer).toHaveValue(/Recover the plan/);
   await expect(composer).toHaveValue(/Stable planning fact/);
   await expect(composer).toHaveValue(/Separate known facts from assumptions/);

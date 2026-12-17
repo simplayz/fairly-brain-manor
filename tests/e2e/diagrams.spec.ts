@@ -11,11 +11,56 @@ import { expect, test, type Page } from '@playwright/test';
  * - Mermaid renders on demand and exports a sanitized SVG download.
  */
 
+async function waitForManorReady(page: Page) {
+  await expect(page.getByTestId('manor-app')).toHaveAttribute('data-db-hydrated', 'true', { timeout: 45_000 });
+}
+
+async function solveParentGate(page: Page) {
+  const dialog = page.getByRole('dialog', { name: 'Parent check' });
+  await expect(dialog).toBeVisible();
+  const question = await dialog.getByText(/What is \d+ \+ \d+\?/).innerText();
+  const [, left, right] = question.match(/(\d+) \+ (\d+)/) ?? [];
+  if (!left || !right) throw new Error(`Could not parse parent challenge: ${question}`);
+  await dialog.getByLabel('Answer to the parent check').fill(String(Number(left) + Number(right)));
+  await dialog.getByRole('button', { name: 'Unlock grown-up tools' }).click();
+}
+
+async function openParentTools(page: Page) {
+  await waitForManorReady(page);
+  const nav = page.getByRole('navigation', { name: 'Manor controls' });
+  if (await nav.isVisible().catch(() => false)) return;
+  await page.getByRole('button', { name: 'Open parent check' }).click();
+  await solveParentGate(page);
+  await expect(nav).toBeVisible({ timeout: 15_000 });
+}
+
+async function acknowledgeFirstSend(page: Page) {
+  const preferences = await page.evaluate(() => {
+    try {
+      return JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean };
+    } catch {
+      return {};
+    }
+  });
+  if (preferences.privacyNoticeAcknowledged) return;
+  const notice = page.getByRole('dialog', { name: 'Before you send' });
+  await expect(notice).toBeVisible({ timeout: 10_000 });
+  await notice.getByRole('button', { name: 'I understand' }).click();
+  await expect.poll(async () => page.evaluate(() => {
+    try {
+      return (JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean }).privacyNoticeAcknowledged === true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
+}
+
 async function gotoManor(page: Page) {
+  await page.addInitScript(() => localStorage.setItem('manor.tourDone', '1'));
   await page.goto('/');
-  await expect(
-    page.getByRole('navigation', { name: 'Manor controls' }),
-  ).toBeVisible({ timeout: 45_000 });
+  await waitForManorReady(page);
+  await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
+  await openParentTools(page);
 }
 
 /**
@@ -45,12 +90,17 @@ async function openChat(page: Page, openGoal: string) {
   await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
   await page.getByPlaceholder('Run a goal through your second brain...').fill(openGoal);
   await page.getByRole('button', { name: 'Run', exact: true }).first().click();
-  await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+  const composer = page.getByPlaceholder(/Ask .* a question/);
+  await expect(composer).toBeVisible();
+  // The send controls stay disabled until the 300 ms duplicate-submit lock is
+  // released after an interrupt; don't race the lock and silently drop input.
+  await expect(composer).toBeEnabled();
 }
 
 async function sendChat(page: Page, message: string) {
-  await page.getByPlaceholder(/Ask .* to orchestrate/).fill(message);
+  await page.getByPlaceholder(/Ask .* a question/).fill(message);
   await page.getByRole('button', { name: 'Send message' }).click();
+  await acknowledgeFirstSend(page);
 }
 
 test('local SVG upload renders inert, exports, and survives reload', async ({ page }) => {
@@ -60,7 +110,7 @@ test('local SVG upload renders inert, exports, and survives reload', async ({ pa
   await openChat(page, 'Open svg chat');
 
   const hostile = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" onload="window.__pwned=1"><script>window.__pwned=1</script><rect width="100" height="40" fill="#6e8a64"/></svg>';
-  await page.setInputFiles('input[aria-label="Attach SVG file"]', {
+  await page.setInputFiles('input[aria-label="Attach a picture, drawing, or diagram"]', {
     name: 'hostile.svg',
     mimeType: 'image/svg+xml',
     buffer: Buffer.from(hostile),
@@ -69,7 +119,7 @@ test('local SVG upload renders inert, exports, and survives reload', async ({ pa
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
 
   const clean = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 60"><rect width="150" height="50" rx="6" fill="#6e8a64"/><text x="12" y="32" fill="#ffffff" font-size="14">SVG upload works</text></svg>';
-  await page.setInputFiles('input[aria-label="Attach SVG file"]', {
+  await page.setInputFiles('input[aria-label="Attach a picture, drawing, or diagram"]', {
     name: 'diagram.svg',
     mimeType: 'image/svg+xml',
     buffer: Buffer.from(clean),
@@ -103,7 +153,7 @@ test('local SVG upload renders inert, exports, and survives reload', async ({ pa
   }, { timeout: 20_000 }).toBe(true);
 
   await page.reload();
-  await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45_000 });
+  await openParentTools(page);
   await openChat(page, 'Open svg chat');
   await expect(page.getByRole('img', { name: 'Rendered SVG diagram' })).toBeVisible({ timeout: 15_000 });
   await resetChatHistory(page);
@@ -153,7 +203,7 @@ test('xyflow edit mode rewrites the fence only after diff review and persists', 
   }, { timeout: 20_000 }).toBe(true);
 
   await page.reload();
-  await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45_000 });
+  await openParentTools(page);
   await openChat(page, 'Open edit chat');
   await expect(page.getByText('"Alpha edited"', { exact: false }).first()).toBeVisible();
   await resetChatHistory(page);
@@ -223,7 +273,7 @@ test('task/note update suggestions review before/after and apply once with recei
   }, { timeout: 20_000 }).toBe(true);
 
   await page.reload();
-  await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45_000 });
+  await openParentTools(page);
   await openChat(page, 'Open update chat');
   await expect(page.getByRole('button', { name: 'Applied', exact: true })).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'Ambiguous target' })).toBeDisabled();

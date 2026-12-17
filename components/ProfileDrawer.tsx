@@ -55,7 +55,7 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <aside aria-label="Profile review" className="fixed top-4 right-4 bottom-24 w-[min(430px,calc(100vw-2rem))] bg-[var(--m-surface)] text-[var(--m-text)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30">
+    <aside aria-label="Profile review" className="fixed top-4 right-4 bottom-24 w-[min(430px,calc(100vw-2rem))] bg-[var(--m-surface)] text-[var(--m-text)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-40">
       <div className="px-5 py-4 border-b border-[var(--m-border)] flex items-center justify-between">
         <div><p className="text-xs text-[var(--m-text-muted)]">Personal context</p><h2 className="font-display text-xl font-semibold">Your profile</h2></div>
         <button onClick={onClose} aria-label="Close profile" className="p-2 rounded-lg hover:bg-[var(--m-surface-muted)]"><X className="w-4 h-4" /></button>

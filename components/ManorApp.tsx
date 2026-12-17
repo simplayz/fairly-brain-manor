@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Eye,
   GitBranch,
+  Home,
   Moon,
   Paintbrush,
   Palette,
@@ -18,6 +19,9 @@ import {
   Sunrise,
   Type,
   UserRound,
+  Volume2,
+  VolumeX,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   DEFAULT_MANOR_STATE,
@@ -48,6 +52,8 @@ import {
   saveCustomGlb,
 } from '@/lib/adapters/glb-storage';
 import { CustomizeDrawer } from './CustomizeDrawer';
+import { ChildLauncher, nextChildAvatar } from './ChildLauncher';
+import { ParentalGate } from './ParentalGate';
 import { FairyChatBox } from './FairyChatBox';
 import { FairyDrawer } from './FairyDrawer';
 import { KnowledgeDrawer } from './KnowledgeDrawer';
@@ -60,6 +66,15 @@ import {
 import { WorkflowDrawer } from './WorkflowDrawer';
 import { applySuggestedAction, applySuggestedUpdate } from '@/lib/application/actions/suggestions';
 import { applyGraphEdit } from '@/lib/application/actions/graph-edit';
+import { safeExternalUrl } from '@/lib/application/child-links';
+import { childAccentTextColor } from '@/lib/application/child-appearance';
+import {
+  CHILD_PREFERENCES_KEY,
+  DEFAULT_CHILD_PREFERENCES,
+  parseChildPreferences,
+  type ChildActivityId,
+  type ChildPreferences,
+} from '@/lib/application/child-preferences';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 
@@ -85,6 +100,8 @@ export function ManorApp() {
   const [saveLabel, setSaveLabel] = useState<'Synced' | 'Saving' | 'Offline' | 'Conflict'>('Synced');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [saveConflict, setSaveConflict] = useState(false);
+  const [childPreferences, setChildPreferences] = useState<ChildPreferences>(DEFAULT_CHILD_PREFERENCES);
+  const [childPreferencesLoaded, setChildPreferencesLoaded] = useState(false);
 
   const [activeRoomId, setActiveRoomId] = useState<string>('atelier');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -93,6 +110,7 @@ export function ManorApp() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('diorama');
   const [openDrawer, setOpenDrawer] = useState<OpenDrawer>(null);
   const [fairyChatOpen, setFairyChatOpen] = useState(false);
+  const [roomPickerOpen, setRoomPickerOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(true);
   const [customGlbBuffer, setCustomGlbBuffer] = useState<ArrayBuffer | null>(null);
@@ -100,13 +118,33 @@ export function ManorApp() {
   const [isRunningAgent, setIsRunningAgent] = useState(false);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [parentAccessOpen, setParentAccessOpen] = useState(false);
+  const [parentGateOpen, setParentGateOpen] = useState(false);
+  const parentGateSuccessRef = useRef<(() => void) | null>(null);
+  const parentGateCancelRef = useRef<(() => void) | null>(null);
+  const [launcherPrompt, setLauncherPrompt] = useState<{ id: number; text: string } | null>(null);
+  const launcherPromptIdRef = useRef(0);
+  const agentRunLockRef = useRef(false);
+  const agentCooldownTimerRef = useRef<number | null>(null);
 
-  // MVP child-friendliness: kid mode is on by default; a one-time tour helps
-  // first-time (child) users discover the fairy + rooms.
-  const [kidMode, setKidMode] = useState(true);
+  const scheduleAgentRunUnlock = useCallback(() => {
+    if (agentCooldownTimerRef.current !== null) window.clearTimeout(agentCooldownTimerRef.current);
+    agentCooldownTimerRef.current = window.setTimeout(() => {
+      agentRunLockRef.current = false;
+      agentCooldownTimerRef.current = null;
+      setIsRunningAgent(false);
+    }, 300);
+  }, []);
+
+  useEffect(() => () => {
+    if (agentCooldownTimerRef.current !== null) window.clearTimeout(agentCooldownTimerRef.current);
+  }, []);
+
+  // Child mode remains enabled; a parental challenge only reveals adult tools.
+  const kidMode = true;
   const [showTour, setShowTour] = useState(false);
-  // P8: larger, more readable text for children / touch devices (default off).
-  const [comfortableText, setComfortableText] = useState(false);
+  const comfortableText = childPreferences.bigText;
+  const soundEnabled = childPreferences.soundEnabled;
   // P7: transient celebration state drives the fairy's existing 'happy' expression.
   const [celebrating, setCelebrating] = useState(false);
   const celebrateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -119,6 +157,24 @@ export function ManorApp() {
       setShowTour(true);
     }
   }, []);
+
+  useEffect(() => {
+    try {
+      setChildPreferences(parseChildPreferences(localStorage.getItem(CHILD_PREFERENCES_KEY)));
+    } catch {
+      setChildPreferences(DEFAULT_CHILD_PREFERENCES);
+    }
+    setChildPreferencesLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!childPreferencesLoaded) return;
+    try {
+      localStorage.setItem(CHILD_PREFERENCES_KEY, JSON.stringify(childPreferences));
+    } catch {
+      // Child preferences are optional if browser storage is unavailable.
+    }
+  }, [childPreferences, childPreferencesLoaded]);
 
   // P7: briefly show the happy/celebration expression + sparkle burst on kid wins.
   const celebrate = useCallback(() => {
@@ -421,14 +477,105 @@ export function ManorApp() {
     }
   }, []);
 
-  const handleSelectItem = useCallback((itemId: string | null, roomId?: string) => {
-    setSelectedItemId(itemId);
-    if (roomId) setActiveRoomId(roomId);
-    if (itemId) {
-      setFairyChatOpen(false);
-      setOpenDrawer((prev) => (prev === null ? 'customize' : prev));
+  const requestParentGate = useCallback(
+    (onApprove?: () => void, onCancel?: () => void) => {
+      parentGateSuccessRef.current = onApprove ?? null;
+      parentGateCancelRef.current = onCancel ?? null;
+      setParentGateOpen(true);
+    },
+    [],
+  );
+
+  const handleParentGateSuccess = useCallback(() => {
+    setParentGateOpen(false);
+    const action = parentGateSuccessRef.current;
+    parentGateSuccessRef.current = null;
+    parentGateCancelRef.current = null;
+    if (action) action();
+    else {
+      setParentAccessOpen(true);
+      setDockOpen(true);
     }
   }, []);
+
+  const handleParentGateCancel = useCallback(() => {
+    setParentGateOpen(false);
+    const cancel = parentGateCancelRef.current;
+    parentGateSuccessRef.current = null;
+    parentGateCancelRef.current = null;
+    cancel?.();
+  }, []);
+
+  const closeParentAccess = useCallback(() => {
+    setParentAccessOpen(false);
+    setOpenDrawer(null);
+    setSelectedItemId(null);
+    setThemeMenuOpen(false);
+    setConfirmReset(false);
+    setDockOpen(false);
+  }, []);
+
+  const openParentTool = useCallback((drawer: Exclude<OpenDrawer, null>) => {
+    const open = () => {
+      setParentAccessOpen(true);
+      setDockOpen(true);
+      setFairyChatOpen(false);
+      setThemeMenuOpen(false);
+      setOpenDrawer(drawer);
+    };
+    if (kidMode && !parentAccessOpen) requestParentGate(open);
+    else open();
+  }, [kidMode, parentAccessOpen, requestParentGate]);
+
+  const openParentPanel = useCallback(() => {
+    const open = () => {
+      setParentAccessOpen(true);
+      setDockOpen(true);
+    };
+    if (kidMode && !parentAccessOpen) requestParentGate(open);
+    else open();
+  }, [kidMode, parentAccessOpen, requestParentGate]);
+
+  const handleRequestReset = useCallback(() => {
+    const open = () => {
+      setParentAccessOpen(true);
+      setDockOpen(true);
+      setConfirmReset(true);
+    };
+    if (kidMode && !parentAccessOpen) requestParentGate(open);
+    else open();
+  }, [kidMode, parentAccessOpen, requestParentGate]);
+
+  const handleOpenExternalLink = useCallback((href: string) => {
+    const safeUrl = safeExternalUrl(href);
+    if (!safeUrl) return;
+    const open = () => {
+      const opened = window.open(safeUrl, '_blank', 'noopener,noreferrer');
+      if (opened) opened.opener = null;
+    };
+    if (kidMode && !parentAccessOpen) requestParentGate(open);
+    else open();
+  }, [kidMode, parentAccessOpen, requestParentGate]);
+
+  const handleSelectItem = useCallback((itemId: string | null, roomId?: string) => {
+    const select = () => {
+      setSelectedItemId(itemId);
+      if (roomId) setActiveRoomId(roomId);
+      if (itemId) {
+        setFairyChatOpen(false);
+        setOpenDrawer('customize');
+      }
+    };
+    if (itemId && kidMode && !parentAccessOpen) {
+      requestParentGate(() => {
+        setParentAccessOpen(true);
+        setDockOpen(true);
+        select();
+      });
+      return;
+    }
+    select();
+  }, [kidMode, parentAccessOpen, requestParentGate]);
 
   const handleApplyTheme = useCallback((themeId: ManorThemeId) => {
     const preset = getManorTheme(themeId);
@@ -448,7 +595,7 @@ export function ManorApp() {
         role: 'assistant',
         content:
           prev.fairy.greeting ||
-          `Hi! I'm **${prev.fairy.name}**, your manor supervisor. Tell me what you'd like to tackle and I'll coordinate your room sub-agents—or pause to ask you first if anything needs your input.`,
+          `Hi! I'm **${prev.fairy.name}**, your learning friend. What would you like to learn today?`,
         timestamp: new Date().toISOString(),
         isIntake: true,
       };
@@ -457,6 +604,71 @@ export function ManorApp() {
         chatHistory: [...prev.chatHistory, intakeMsg],
       };
     });
+  }, []);
+
+  const handleStartChildActivity = useCallback((prompt: string, activityId: ChildActivityId) => {
+    launcherPromptIdRef.current += 1;
+    setLauncherPrompt({ id: launcherPromptIdRef.current, text: prompt });
+    setChildPreferences((previous) => ({
+      ...previous,
+      activityCounts: {
+        ...previous.activityCounts,
+        [activityId]: (previous.activityCounts[activityId] ?? 0) + 1,
+      },
+    }));
+    setRoomPickerOpen(false);
+    handleClickFairy();
+  }, [handleClickFairy]);
+
+  const handleAskPip = useCallback(() => {
+    setLauncherPrompt(null);
+    setRoomPickerOpen(false);
+    handleClickFairy();
+  }, [handleClickFairy]);
+
+  const handleChildSelectRoom = useCallback((roomId: string) => {
+    handleSelectRoom(roomId);
+    setRoomPickerOpen(false);
+    setFairyChatOpen(false);
+    setOpenDrawer('knowledge');
+  }, [handleSelectRoom]);
+
+  const handleHomeBack = useCallback(() => {
+    if (parentAccessOpen) {
+      closeParentAccess();
+      return;
+    }
+    if (fairyChatOpen) {
+      setFairyChatOpen(false);
+      setLauncherPrompt(null);
+      return;
+    }
+    if (openDrawer) {
+      setOpenDrawer(null);
+      return;
+    }
+    if (roomPickerOpen) {
+      setRoomPickerOpen(false);
+      return;
+    }
+    setCameraPreset('diorama');
+    viewportRef.current?.focusCameraPreset('diorama');
+  }, [parentAccessOpen, closeParentAccess, fairyChatOpen, openDrawer, roomPickerOpen]);
+
+  const handleToggleSound = useCallback(() => {
+    setChildPreferences((previous) => ({ ...previous, soundEnabled: !previous.soundEnabled }));
+  }, []);
+
+  const handleToggleBigText = useCallback(() => {
+    setChildPreferences((previous) => ({ ...previous, bigText: !previous.bigText }));
+  }, []);
+
+  const handleCycleChildAvatar = useCallback(() => {
+    setChildPreferences((previous) => ({ ...previous, avatar: nextChildAvatar(previous.avatar) }));
+  }, []);
+
+  const handleAcknowledgePrivacyNotice = useCallback(() => {
+    setChildPreferences((previous) => ({ ...previous, privacyNoticeAcknowledged: true }));
   }, []);
 
   const handleAddItem = useCallback(
@@ -693,6 +905,8 @@ export function ManorApp() {
         image?: { dataUrl: string; name: string } | null;
       },
     ) => {
+      if (agentRunLockRef.current) return;
+      agentRunLockRef.current = true;
       setIsRunningAgent(true);
       setErrorBanner(null);
 
@@ -919,13 +1133,15 @@ export function ManorApp() {
         setErrorBanner(msg);
       } finally {
         setActiveNodeId(null);
-        setIsRunningAgent(false);
+        scheduleAgentRunUnlock();
       }
     },
-    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode, celebrate],
+    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode, celebrate, scheduleAgentRunUnlock],
   );
 
   const handleScopedPlanning = useCallback(async (message: string) => {
+    if (agentRunLockRef.current) return;
+    agentRunLockRef.current = true;
     setIsRunningAgent(true);
     setErrorBanner(null);
     setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
@@ -943,9 +1159,9 @@ export function ManorApp() {
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Planning request failed.');
     } finally {
-      setIsRunningAgent(false);
+      scheduleAgentRunUnlock();
     }
-  }, []);
+  }, [scheduleAgentRunUnlock]);
 
   const handleResolveHitl = useCallback(
     (messageId: string, replyText: string, selectedOption?: string) => {
@@ -1087,6 +1303,11 @@ export function ManorApp() {
   }, [dbHydrated, saveLabel]);
 
   const handleResetManor = useCallback(async () => {
+    if (kidMode && !parentAccessOpen) {
+      handleRequestReset();
+      return;
+    }
+    if (!confirmReset) return;
     try {
       const res = await fetch('/api/manor', {
         method: 'POST',
@@ -1113,7 +1334,7 @@ export function ManorApp() {
     } catch {
       setErrorBanner('Failed to reset manor database.');
     }
-  }, []);
+  }, [kidMode, parentAccessOpen, handleRequestReset, confirmReset]);
 
   const totalOpenTasks = state.rooms.reduce(
     (acc, r) => acc + r.tasks.filter((t) => !t.completed).length,
@@ -1124,7 +1345,10 @@ export function ManorApp() {
   const ui = activeTheme.ui;
   return (
     <div
-      className={`relative w-screen h-screen overflow-hidden${comfortableText ? ' text-comfortable' : ''}`}
+      data-testid="manor-app"
+      data-db-hydrated={dbHydrated ? 'true' : 'false'}
+      data-save-label={saveLabel}
+      className={`relative w-full h-[100dvh] min-h-[100dvh] overflow-hidden${comfortableText ? ' text-comfortable' : ''}`}
       style={
         {
           // Theme tokens as CSS variables so every fixed-position drawer can
@@ -1165,37 +1389,101 @@ export function ManorApp() {
         onCustomGlbError={(msg) => setErrorBanner(msg)}
       />
 
-      {/* Minimal Top-Left Wordmark & Quiet Metadata */}
-      <header className="fixed top-4 left-5 z-20 pointer-events-auto">
-        <div
-          className="px-4 py-2.5 rounded-2xl border shadow-sm transition-colors"
-          style={{
-            backgroundColor: activeTheme.ui.surface,
-            borderColor: activeTheme.ui.border,
-            color: activeTheme.ui.text,
-          }}
-        >
-          <h1 className="font-display text-lg font-semibold leading-tight tracking-tight">
-            {state.manorName}
-          </h1>
+      {/* Adult workspace metadata is hidden on the default child surface. */}
+      {!kidMode && (
+        <header className="fixed top-4 left-5 z-20 pointer-events-auto">
           <div
-            className="flex items-center gap-1.5 text-[11px] tabular-nums"
-            style={{ color: activeTheme.ui.textMuted }}
+            className="px-4 py-2.5 rounded-2xl border shadow-sm transition-colors"
+            style={{
+              backgroundColor: activeTheme.ui.surface,
+              borderColor: activeTheme.ui.border,
+              color: activeTheme.ui.text,
+            }}
           >
-            <span>{state.rooms.length} rooms</span>
-            <span aria-hidden="true">·</span>
-            <span>{totalNotes} notes</span>
-            <span aria-hidden="true">·</span>
-            <span>{totalOpenTasks} tasks</span>
-            <span aria-hidden="true">·</span>
-            <span>{saveLabel}</span>
+            <h1 className="font-display text-lg font-semibold leading-tight tracking-tight">
+              {state.manorName}
+            </h1>
+            <div
+              className="flex items-center gap-1.5 text-[11px] tabular-nums"
+              style={{ color: activeTheme.ui.textMuted }}
+            >
+              <span>{state.rooms.length} rooms</span>
+              <span aria-hidden="true">·</span>
+              <span>{totalNotes} notes</span>
+              <span aria-hidden="true">·</span>
+              <span>{totalOpenTasks} tasks</span>
+              <span aria-hidden="true">·</span>
+              <span>{saveLabel}</span>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
+
+      {kidMode && (
+        <header
+          aria-label="Child navigation and sound controls"
+          className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between gap-2 px-4 pt-[max(12px,env(safe-area-inset-top))] pointer-events-none"
+          style={{ paddingLeft: 'max(16px, env(safe-area-inset-left))', paddingRight: 'max(16px, env(safe-area-inset-right))' }}
+        >
+          <button
+            type="button"
+            onClick={handleHomeBack}
+            aria-label={fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}
+            className="child-secondary pointer-events-auto inline-flex items-center justify-center gap-2 rounded-xl border px-3 font-bold shadow-md"
+            style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+          >
+            <Home aria-hidden="true" size={22} />
+            <span>{fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}</span>
+          </button>
+          <div className="flex items-center gap-4 pointer-events-auto">
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              aria-label={soundEnabled ? 'Mute sound' : 'Turn sound on'}
+              title={soundEnabled ? 'Sound on' : 'Sound muted'}
+              aria-pressed={soundEnabled}
+              className="child-secondary inline-flex items-center justify-center gap-2 rounded-xl border px-3 font-bold shadow-md"
+              style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+            >
+              {soundEnabled ? <Volume2 aria-hidden="true" size={22} /> : <VolumeX aria-hidden="true" size={22} />}
+              <span>{soundEnabled ? 'Sound' : 'Mute'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={parentAccessOpen ? closeParentAccess : openParentPanel}
+              aria-label={parentAccessOpen ? 'Close parent tools' : 'Open parent check'}
+              className="child-secondary inline-flex items-center justify-center gap-2 rounded-xl border px-3 font-bold shadow-md"
+              style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+            >
+              <ShieldCheck aria-hidden="true" size={22} />
+              <span>{parentAccessOpen ? 'Close' : 'Parent'}</span>
+            </button>
+          </div>
+        </header>
+      )}
+
+      {kidMode && childPreferencesLoaded && !parentAccessOpen && !fairyChatOpen && openDrawer === null && !showTour && (
+        <ChildLauncher
+          rooms={state.rooms.filter((room) => !room.hidden)}
+          activeRoomId={activeRoomId}
+          roomPickerOpen={roomPickerOpen}
+          avatar={childPreferences.avatar}
+          activityCount={Object.values(childPreferences.activityCounts).reduce((sum, count) => sum + (count ?? 0), 0)}
+          comfortableText={comfortableText}
+          theme={activeTheme}
+          onStartActivity={handleStartChildActivity}
+          onAskPip={handleAskPip}
+          onSelectRoom={handleChildSelectRoom}
+          onOpenRoomPicker={() => setRoomPickerOpen(true)}
+          onBackToActivities={() => setRoomPickerOpen(false)}
+          onCycleAvatar={handleCycleChildAvatar}
+          onToggleBigText={handleToggleBigText}
+        />
+      )}
 
       {/* Error Notice — Retry re-runs hydration while auto-save is disarmed */}
       {errorBanner && (
-        <div className="fixed top-20 left-5 max-w-sm z-40 px-4 py-2.5 rounded-xl bg-[#f5e1e0] border border-[#d6a5a3] text-[#6e2d2b] text-xs shadow-md flex items-center justify-between gap-3">
+        <div className={`fixed top-20 left-5 max-w-sm z-40 px-4 py-2.5 rounded-xl bg-[#f5e1e0] border border-[#d6a5a3] text-[#6e2d2b] text-xs shadow-md flex items-center justify-between gap-3${kidMode ? ' child-mode-surface' : ''}`}>
           <span>{errorBanner}</span>
           <span className="flex items-center gap-2 shrink-0">
             {!dbHydrated && (
@@ -1225,13 +1513,22 @@ export function ManorApp() {
           activeRoomId={activeRoomId}
           onSelectRoom={handleSelectRoom}
           onUpdateRoom={updateRoom}
-          onClose={() => setOpenDrawer(null)}
+          onClose={() => {
+            if (parentAccessOpen) closeParentAccess();
+            else setOpenDrawer(null);
+          }}
+          kidMode={kidMode}
+          parentAccessOpen={parentAccessOpen}
+          onRequestParentalApproval={requestParentGate}
+          onExternalLink={handleOpenExternalLink}
         />
       )}
 
-      {openDrawer === 'profile' && <ProfileDrawer onClose={() => setOpenDrawer(null)} />}
+      {(!kidMode || parentAccessOpen) && openDrawer === 'profile' && (
+        <ProfileDrawer onClose={closeParentAccess} />
+      )}
 
-      {openDrawer === 'customize' && (
+      {(!kidMode || parentAccessOpen) && openDrawer === 'customize' && (
         <CustomizeDrawer
           state={state}
           activeRoomId={activeRoomId}
@@ -1247,11 +1544,11 @@ export function ManorApp() {
           onAddCustomRoom={handleAddCustomRoom}
           onDeleteCustomRoom={handleDeleteCustomRoom}
           onApplyTheme={handleApplyTheme}
-          onClose={() => setOpenDrawer(null)}
+          onClose={closeParentAccess}
         />
       )}
 
-      {openDrawer === 'fairy' && (
+      {(!kidMode || parentAccessOpen) && openDrawer === 'fairy' && (
         <FairyDrawer
           fairy={state.fairy}
           onUpdateFairy={(updater) =>
@@ -1260,11 +1557,11 @@ export function ManorApp() {
           onExportGlb={handleExportFairyGlb}
           onUploadGlb={handleUploadFairyGlb}
           onResetGlb={handleResetFairyGlb}
-          onClose={() => setOpenDrawer(null)}
+          onClose={closeParentAccess}
         />
       )}
 
-      {openDrawer === 'workflow' && (
+      {(!kidMode || parentAccessOpen) && openDrawer === 'workflow' && (
         <WorkflowDrawer
           workflow={state.workflow}
           rooms={state.rooms}
@@ -1281,7 +1578,7 @@ export function ManorApp() {
           onAcceptNoteUpdate={handleAcceptNoteUpdate}
           actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
-          onClose={() => setOpenDrawer(null)}
+          onClose={closeParentAccess}
         />
       )}
 
@@ -1306,12 +1603,18 @@ export function ManorApp() {
           onAttachSvg={handleAttachSvg}
           actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
-          onOpenWorkflow={() => {
-            setFairyChatOpen(false);
-            setOpenDrawer('workflow');
-          }}
+          onOpenWorkflow={() => openParentTool('workflow')}
           onClose={() => setFairyChatOpen(false)}
           kidMode={kidMode}
+          parentAccessOpen={parentAccessOpen}
+          soundEnabled={soundEnabled}
+          privacyNoticeAcknowledged={childPreferences.privacyNoticeAcknowledged}
+          onAcknowledgePrivacyNotice={handleAcknowledgePrivacyNotice}
+          onRequestParentAccess={openParentPanel}
+          onRequestParentalApproval={requestParentGate}
+          onExternalLink={handleOpenExternalLink}
+          initialPrompt={launcherPrompt}
+          onInitialPromptHandled={() => setLauncherPrompt(null)}
         />
       )}
 
@@ -1319,6 +1622,7 @@ export function ManorApp() {
       {showTour && (
         <div
           role="dialog"
+          aria-modal="true"
           aria-label="Welcome tour"
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ backgroundColor: 'rgba(40,30,40,0.55)' }}
@@ -1332,7 +1636,7 @@ export function ManorApp() {
           }}
         >
           <div
-            className="w-[min(420px,calc(100vw-2rem))] rounded-2xl border shadow-2xl p-5 space-y-3"
+            className="child-mode-surface w-[min(420px,calc(100vw-2rem))] rounded-2xl border shadow-2xl p-5 space-y-3"
             style={{
               backgroundColor: activeTheme.ui.surface,
               borderColor: activeTheme.ui.border,
@@ -1340,11 +1644,11 @@ export function ManorApp() {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="font-display text-lg font-semibold">Welcome to Storybook Manor! 👋</h2>
-            <ul className="space-y-2 text-[13px] leading-relaxed">
-              <li>🌟 <strong>Tap me (the fairy)</strong> to ask anything and get help.</li>
-              <li>🏠 <strong>Tap a room</strong> to open its notes, tasks, and treasures.</li>
-              <li>📚 Ask for homework help, fun facts, or a story — I&apos;m here to learn with you!</li>
+            <h2 className="child-heading font-bold">Welcome to Storybook Manor! 👋</h2>
+            <ul className="space-y-3 child-copy leading-relaxed">
+              <li>🌟 <strong>Pick Homework, Facts, Stories, or Riddles.</strong></li>
+              <li>💬 <strong>Tap Ask Pip</strong> to write or talk.</li>
+              <li>🏠 <strong>Choose Rooms</strong> to see notes and tasks.</li>
             </ul>
             <button
               type="button"
@@ -1356,16 +1660,17 @@ export function ManorApp() {
                   /* ignore */
                 }
               }}
-              className="w-full py-2.5 rounded-xl text-[13px] font-semibold tap-target"
-              style={{ backgroundColor: activeTheme.ui.accent, color: activeTheme.ui.accentText }}
+              className="child-primary w-full rounded-xl font-bold tap-target"
+              style={{ backgroundColor: activeTheme.ui.accent, color: childAccentTextColor(activeTheme.ui.accent) }}
             >
-              Got it! Let&apos;s explore
+              Let&apos;s go
             </button>
           </div>
         </div>
       )}
 
-      {/* Unified Collapsible Bottom Control Dock (zero backdrop-filter over WebGL) */}
+      {/* Adult workspace controls remain entirely behind the in-memory parent gate. */}
+      {(!kidMode || parentAccessOpen) && (
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 max-w-[95vw]">
         {/* Upward Color Theme Popover (positioned outside overflow-x-auto nav) */}
         {themeMenuOpen && dockOpen && (
@@ -1397,7 +1702,7 @@ export function ManorApp() {
                     backgroundColor: active
                       ? activeTheme.ui.accent
                       : activeTheme.ui.surfaceMuted,
-                    color: active ? activeTheme.ui.accentText : activeTheme.ui.text,
+                    color: active ? childAccentTextColor(activeTheme.ui.accent) : activeTheme.ui.text,
                   }}
                 >
                   <div className="min-w-0">
@@ -1451,14 +1756,14 @@ export function ManorApp() {
 
         <button
           type="button"
-          onClick={() => setComfortableText((v) => !v)}
+          onClick={handleToggleBigText}
           aria-pressed={comfortableText}
           title="Bigger, easier-to-read text (P8)"
           className="px-3 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1 shadow-sm transition-opacity hover:opacity-90 tap-target"
           style={{
             backgroundColor: comfortableText ? activeTheme.ui.accent : activeTheme.ui.dockBg,
             borderColor: activeTheme.ui.border,
-            color: comfortableText ? activeTheme.ui.accentText : activeTheme.ui.textMuted,
+            color: comfortableText ? childAccentTextColor(activeTheme.ui.accent) : activeTheme.ui.textMuted,
           }}
         >
           <Type className="w-3.5 h-3.5" />
@@ -1493,7 +1798,7 @@ export function ManorApp() {
                     floorView === fv.id
                       ? {
                           backgroundColor: activeTheme.ui.accent,
-                          color: activeTheme.ui.accentText,
+                          color: childAccentTextColor(activeTheme.ui.accent),
                         }
                       : undefined
                   }
@@ -1513,7 +1818,7 @@ export function ManorApp() {
                 themeMenuOpen
                   ? {
                       backgroundColor: activeTheme.ui.accent,
-                      color: activeTheme.ui.accentText,
+                      color: childAccentTextColor(activeTheme.ui.accent),
                     }
                   : { backgroundColor: activeTheme.ui.chipBg }
               }
@@ -1587,11 +1892,7 @@ export function ManorApp() {
               Knowledge
             </button>
             <button
-              onClick={() => {
-                setFairyChatOpen(false);
-                setThemeMenuOpen(false);
-                setOpenDrawer((d) => (d === 'profile' ? null : 'profile'));
-              }}
+              onClick={() => openParentTool('profile')}
               className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-current/10"
               aria-pressed={openDrawer === 'profile'}
             >
@@ -1599,11 +1900,7 @@ export function ManorApp() {
               Profile
             </button>
             <button
-              onClick={() => {
-                setFairyChatOpen(false);
-                setThemeMenuOpen(false);
-                setOpenDrawer((d) => (d === 'customize' ? null : 'customize'));
-              }}
+              onClick={() => openParentTool('customize')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 openDrawer === 'customize' ? '' : 'hover:bg-current/10'
               }`}
@@ -1620,11 +1917,7 @@ export function ManorApp() {
               Customize
             </button>
             <button
-              onClick={() => {
-                setFairyChatOpen(false);
-                setThemeMenuOpen(false);
-                setOpenDrawer((d) => (d === 'fairy' ? null : 'fairy'));
-              }}
+              onClick={() => openParentTool('fairy')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 openDrawer === 'fairy' ? '' : 'hover:bg-current/10'
               }`}
@@ -1641,17 +1934,13 @@ export function ManorApp() {
               Fairy
             </button>
             <button
-              onClick={() => {
-                setFairyChatOpen(false);
-                setThemeMenuOpen(false);
-                setOpenDrawer((d) => (d === 'workflow' ? null : 'workflow'));
-              }}
+              onClick={() => openParentTool('workflow')}
               className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-opacity hover:opacity-90"
               style={
                 openDrawer === 'workflow'
                   ? {
                       backgroundColor: activeTheme.ui.accent,
-                      color: activeTheme.ui.accentText,
+                      color: childAccentTextColor(activeTheme.ui.accent),
                     }
                   : {
                       backgroundColor: activeTheme.ui.chipBg,
@@ -1683,7 +1972,7 @@ export function ManorApp() {
               </div>
             ) : (
               <button
-                onClick={() => setConfirmReset(true)}
+                onClick={handleRequestReset}
                 title="Reset manor to defaults"
                 aria-label="Reset manor"
                 className="p-2 rounded-lg opacity-70 hover:opacity-100 hover:bg-current/10 shrink-0"
@@ -1694,13 +1983,14 @@ export function ManorApp() {
           </nav>
         )}
       </div>
+      )}
 
       {/* P10 — ambient idle fairy nudge: gentle, dismissible, kid-only. */}
       {nudge && (
         <div
           role="status"
           aria-live="polite"
-          className="fairy-nudge fixed bottom-24 left-5 z-30 max-w-xs rounded-2xl px-4 py-3 shadow-lg text-[13px] leading-snug flex items-start gap-2 animate-nudge-in"
+          className={`fairy-nudge fixed bottom-24 left-5 z-30 max-w-xs rounded-2xl px-4 py-3 shadow-lg text-[13px] leading-snug flex items-start gap-2 animate-nudge-in${kidMode ? ' child-mode-surface' : ''}`}
           style={{ backgroundColor: ui.surface, color: ui.text, border: `1px solid ${ui.border}` }}
         >
           <span aria-hidden className="text-base leading-none">🧚</span>
@@ -1724,11 +2014,19 @@ export function ManorApp() {
           celebrate() 2s window, so it fades automatically with the sparkles). */}
       {celebrating && kidMode && (
         <div
-          className="fixed bottom-28 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 shadow-lg text-[13px] font-semibold animate-praise-pop"
-          style={{ backgroundColor: ui.accent, color: ui.accentText }}
+          className="child-mode-surface fixed bottom-28 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 shadow-lg text-[13px] font-semibold animate-praise-pop"
+          style={{ backgroundColor: ui.accent, color: childAccentTextColor(ui.accent) }}
         >
           Nice job! ✨
         </div>
+      )}
+
+      {parentGateOpen && (
+        <ParentalGate
+          accent={ui.accent}
+          onCancel={handleParentGateCancel}
+          onSuccess={handleParentGateSuccess}
+        />
       )}
     </div>
   );

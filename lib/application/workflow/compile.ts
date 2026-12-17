@@ -30,7 +30,7 @@ import {
   buildSupervisorSystemInstruction,
   buildSupervisorUserPrompt,
   SUPERVISOR_PROMPT_META,
-} from '@/lib/prompts/supervisor.v2';
+} from '@/lib/prompts/supervisor.v3';
 import {
   buildSubagentSystemInstruction,
   buildSubagentUserPrompt,

@@ -14,7 +14,8 @@ import {
 } from '@/lib/application/dto/schemas';
 import { agentOutputSchema } from '@/lib/application/dto/agent-output';
 import { createChatModel } from '@/lib/ai/model';
-import { CHILD_MODE_SAFE_REPLY } from '@/lib/prompts/child-mode.v1';
+import { CHILD_MODE_SAFE_REPLY } from '@/lib/prompts/child-mode.v2';
+import { containsUnsafeChildContent } from '@/lib/application/child-safety';
 import {
   CHILD_VISION_FALLBACK,
   buildChildVisionInstruction,
@@ -61,23 +62,6 @@ const NODE_TYPES: GraphNodeType[] = [
   'end',
 ];
 
-/**
- * Lightweight child-safety backstop for kid-mode runs (P6). The child-mode
- * prompt already instructs the model to refuse unsafe requests; this scans the
- * final answer for a small set of clearly unsafe patterns and, on a match,
- * replaces it with a safe canned reply. Conservative on purpose to avoid
- * blocking legitimate learning content (e.g. history lessons).
- */
-const UNSAFE_CHILD_PATTERNS: RegExp[] = [
-  /\b(kill yourself|self[- ]?harm|suicid\w*)\b/i,
-  /\bhow to make (a |an )?(bomb|explosive|weapon)\b/i,
-  /\b(porn|nsfw|sexual\w* content)\b/i,
-];
-
-function containsUnsafeChildContent(text: string): boolean {
-  return UNSAFE_CHILD_PATTERNS.some((pattern) => pattern.test(text));
-}
-
 interface AgentRequestPayload {
   goal: string;
   activeRoomId?: string;
@@ -123,6 +107,17 @@ function toAgentRunStep(entry: RunLogEntry): AgentRunStep {
     ...(entry.toolCalls && entry.toolCalls.length > 0
       ? { toolCalls: entry.toolCalls }
       : {}),
+  };
+}
+
+function childSafeFallback(threadId: string) {
+  return {
+    needsHumanInput: false,
+    finalResponse: CHILD_MODE_SAFE_REPLY,
+    steps: [] as AgentRunStep[],
+    visitedRooms: [] as string[],
+    suggestedTasks: [],
+    threadId,
   };
 }
 
@@ -242,6 +237,7 @@ async function handlePost(req: NextRequest) {
 
       try {
         const executionBudget = new WorkflowExecutionBudget();
+        let childOutputBlocked = false;
         const graph = compileManorWorkflow({
           workflow: body.workflow,
           rooms: body.rooms,
@@ -272,6 +268,13 @@ async function handlePost(req: NextRequest) {
           },
           onEvent: (event: WorkflowEvent) => {
             if (event.type === 'node_start') executionBudget.claimNode();
+            // Tokens are unvalidated partial model text. Never stream them to
+            // child mode; validate complete summaries before forwarding too.
+            if (body.kidMode && event.type === 'token') return;
+            if (body.kidMode && containsUnsafeChildContent(event)) {
+              childOutputBlocked = true;
+              return;
+            }
             send(event.type, event);
           },
         });
@@ -291,6 +294,7 @@ async function handlePost(req: NextRequest) {
         });
 
         let interrupted = false;
+        const pendingInterrupts: { id: string; value: unknown }[] = [];
         for await (const chunk of iterator) {
           const interruptItems = (
             chunk as {
@@ -299,7 +303,19 @@ async function handlePost(req: NextRequest) {
           ).__interrupt__;
           if (interruptItems && interruptItems.length > 0) {
             interrupted = true;
-            for (const item of interruptItems) {
+            pendingInterrupts.push(...interruptItems);
+          }
+        }
+
+        // Inspect the complete HITL payload before exposing any of its fields.
+        if (interrupted) {
+          const unsafeInterrupt = pendingInterrupts.some((item) =>
+            containsUnsafeChildContent(item.value),
+          );
+          if (body.kidMode && (childOutputBlocked || unsafeInterrupt)) {
+            send('done', childSafeFallback(threadId));
+          } else {
+            for (const item of pendingInterrupts) {
               send('interrupt', {
                 threadId,
                 interruptId: item.id,
@@ -307,10 +323,6 @@ async function handlePost(req: NextRequest) {
               });
             }
           }
-        }
-
-        // Paused run: no `done` — the client waits for a resume POST.
-        if (interrupted) {
           close();
           return;
         }
@@ -358,23 +370,18 @@ async function handlePost(req: NextRequest) {
           threadId,
         };
 
-        // Child-safety output guard (P6): when kid mode is on, replace any
-        // clearly unsafe final answer with a safe canned reply and drop
-        // suggestions. The prompt layer is the primary defense; this is the
-        // backstop before anything reaches the client.
-        if (body.kidMode && containsUnsafeChildContent(donePayload.finalResponse)) {
-          donePayload.finalResponse = CHILD_MODE_SAFE_REPLY;
-          donePayload.suggestedTasks = [];
-          delete (donePayload as { suggestedNote?: unknown }).suggestedNote;
-          delete (donePayload as { suggestedTaskUpdates?: unknown })
-            .suggestedTaskUpdates;
-          delete (donePayload as { suggestedNoteUpdates?: unknown })
-            .suggestedNoteUpdates;
-        }
+        // Defense-in-depth child screening covers every returned text field,
+        // not only the final answer. If any step or suggestion is unsafe,
+        // replace the entire child-visible result and discard related data.
+        const outputPayload =
+          body.kidMode &&
+          (childOutputBlocked || containsUnsafeChildContent(donePayload))
+            ? childSafeFallback(threadId)
+            : donePayload;
 
         // Final contract validation (F-06 DTO) before anything reaches the
         // client — graph state is already clamped, so this must hold.
-        const validated = agentOutputSchema.safeParse(donePayload);
+        const validated = agentOutputSchema.safeParse(outputPayload);
         if (!validated.success) {
           span.setStatus({ code: SpanStatusCode.ERROR });
           logEvent('ERROR', 'agent.output.invalid');
@@ -383,7 +390,7 @@ async function handlePost(req: NextRequest) {
           return;
         }
 
-        send('done', donePayload);
+        send('done', outputPayload);
         close();
       } catch (err) {
         span.setStatus({ code: SpanStatusCode.ERROR });
