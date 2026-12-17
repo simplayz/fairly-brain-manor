@@ -67,7 +67,7 @@ describe('exportStateGraphToTypeScript (F-05)', () => {
     compileTs('default-workflow', code);
     expect(code).toContain('messagesStateReducer');
     expect(code).toContain('import type { BaseMessage }');
-    expect(code).toContain('process.env.GEMINI_MODEL');
+    expect(code).toContain('process.env.OPENCODE_MODEL');
     // Fallback uses a key that exists in the branch map (no 'next' mismatch):
     expect(code).not.toMatch(/route \|\| "next"/);
     expect(code).toMatch(/return route && keys\.has\(route\) \? route : "research"/);
@@ -190,8 +190,8 @@ describe('exportStateGraphToPython (F-05)', () => {
     compilePy('default_workflow', code);
     expect(code).toContain('operator.or_');
     expect(code).toContain('add_messages');
-    expect(code).toContain('os.environ.get("GEMINI_MODEL"');
-    expect(code).toContain('google_api_key=os.environ.get("GEMINI_API_KEY")');
+    expect(code).toContain('os.environ.get("OPENCODE_MODEL"');
+    expect(code).toContain('api_key=os.environ.get("OPENCODE_API_KEY")');
   });
 
   it('synthesizer reads room_findings into final_plan', () => {

@@ -122,3 +122,32 @@ export const chatMessages = sqliteTable('chat_messages', {
   sortOrder: integer('sort_order').notNull().default(0),
 },
 (t) => [index('idx_chat_messages_sort').on(t.sortOrder)]);
+
+/** Confirmed user profile facts; tombstones retain revisions for safe CAS. */
+export const profileEntries = sqliteTable('profile_entries', {
+  key: text('key').primaryKey(),
+  value: text('value'),
+  revision: integer('revision').notNull(),
+  updatedAt: text('updated_at').notNull(),
+  sourceProposalId: text('source_proposal_id').notNull(),
+});
+
+/** User-reviewed proposals are retained separately from confirmed facts. */
+export const profileProposals = sqliteTable('profile_proposals', {
+  id: text('id').primaryKey(),
+  key: text('key').notNull(),
+  operation: text('operation').notNull(),
+  proposedValue: text('proposed_value'),
+  reason: text('reason').notNull(),
+  source: text('source').notNull(),
+  baseRevision: integer('base_revision').notNull(),
+  status: text('status').notNull(),
+  createdAt: text('created_at').notNull(),
+  decidedAt: text('decided_at'),
+}, (t) => [index('idx_profile_proposals_status').on(t.status)]);
+
+/** Replay protection retained independently of forgettable profile data. */
+export const profileProposalOperations = sqliteTable('profile_proposal_operations', {
+  operationHash: text('operation_hash').primaryKey(),
+  proposalId: text('proposal_id').notNull(),
+});

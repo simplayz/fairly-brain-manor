@@ -248,7 +248,7 @@ export function selectTools(
   const selected: AnyTool[] = [];
   const missing: string[] = [];
   for (const name of names) {
-    const t = registry[name];
+    const t = Object.hasOwn(registry, name) ? registry[name] : undefined;
     if (t) selected.push(t);
     else missing.push(name);
   }

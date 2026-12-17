@@ -10,6 +10,8 @@ role: "Prompt Technical Artist (AI Prompt Engineering & 3D/Rendering Pipeline)"
 scope: "Full static audit (~13,794 LOC across 26 source files, configs, and public/assets)"
 ---
 
+> **Historical record:** This document describes the repository and decisions at the time it was written. Later work may supersede its status, tests, provider or implementation details. For current behavior and limitations, see [README](../../README.md) and [prompt documentation](../prompts.md).
+
 # Repository Review: `simplayz/fairly-brain-manor` (v0.1.0)
 
 ## 1. Executive Summary

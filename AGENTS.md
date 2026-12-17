@@ -2,9 +2,9 @@
 title: "AGENTS.md — Multi-Provider AI Coding Assistant Guide"
 repository: "simplayz/fairly-brain-manor"
 spec: "AGENTS.md (vendor-neutral, single source of truth)"
-version: "0.1.1"
-last_verified_commit: "dd93f6ade7eea5fcf6252c771890ff49a25481a1"
-updated_utc: "2026-12-15"
+version: "0.1.2"
+last_verified_commit: "e1caafe3e3ee0561e1f3807fcf1976d1881a9e70"
+updated_utc: "2026-12-16"
 ---
 
 # AGENTS.md — Storybook Manor (`simplayz/fairly-brain-manor`)
@@ -23,7 +23,7 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 - Per-room knowledge vaults (markdown notes, resources, prioritized tasks, editable sub-agent prompts).
 - An interactive LangGraph `StateGraph` builder with TypeScript, Python, and JSON code export.
 - Local SQLite or remote libSQL/Turso persistence via Drizzle ORM (`^1.0.0-rc.6`) and `@libsql/client`.
-- A server-side AI orchestration endpoint (`POST /api/agent`) using `@google/genai` (`^3.9.0`).
+- A server-side AI orchestration endpoint (`POST /api/agent`) using LangGraph and `@langchain/openai` with OpenCode Go.
 
 ### Primary Reference Documents
 - **Architecture, features & Mermaid diagrams:** [`README.md`](./README.md)
@@ -31,12 +31,13 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 
 ### Current Prototype Reality (Read Before Editing)
 Do not assume a capability is wired end-to-end just because it appears in the UI or types:
-1. **`/api/agent` is simulated:** `@langchain/langgraph` and `@langchain/google-genai` are **not** installed. `app/api/agent/route.ts` makes one monolithic `generateContent()` call (`model: 'gemini-4-hydrogen'`) and asks the model to role-play the graph, fabricating per-step `durationMs`.
-2. **Tools & VFS are metadata only:** `StateGraphNode.tools` and `VFS Vault` paths (`/library/`, `/parlor/`, `/vfs/`, `/atelier/`, `/basement/`) are not bound to executable tools yet.
-3. **HITL persistence is partial:** Pending HITL cards and intake flags now round-trip through SQLite (`chat_messages.hitl_json`, `is_intake` — Phase 1), but there is still no server checkpointer/thread resume; that arrives with the real LangGraph runtime (F-01).
-4. **APIs are guarded but have no user accounts:** Both routes now enforce `zod` validation, `Origin`/`Host` CSRF checks, payload byte caps, per-IP rate limiting on `/api/agent`, and optional bearer auth via `MANOR_API_TOKEN` (production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`) — Phase 1 / F-04. For multi-user deployments, still front with an authenticating reverse proxy.
-5. **Custom `.glb` bytes are RAM-only:** `fairy.customGlbName` persists to SQLite, while `customGlbBuffer` stays in `ManorApp` memory.
-6. **Whole-state saves:** `ManorApp` pushes the entire `ManorState` via a 650ms debounced `PUT /api/manor`, which replaces all rows across 7 tables in one transaction and keeps only the last 80 chat messages.
+1. **LangGraph runtime is active:** `/api/agent` uses an OpenCode-backed StateGraph with SSE and persisted interrupt/resume. Full DeepAgents orchestration is not wired; the read-only VFS adapter and selected room-scoped VFS tools are available separately.
+2. **Tools have different scopes:** configured node tools execute against SQLite. VFS tools scope reads to the node's room, but legacy knowledge tools and supervisor context have broader access. Review `README.md` before changing permissions.
+3. **Profile and HITL:** profile proposals require explicit approval; model reads and proposals require separately configured tools and per-message consent. Pending workflow interrupts are checkpointed and resumable; the UI does not grant new profile permissions on resume.
+4. **Authentication is shared-token/local opt-out:** guarded APIs have no user accounts or browser token entry. Protect multi-user or token-enabled deployments with a trusted authenticating proxy; see the README for privacy and retention caveats.
+5. **Custom `.glb` bytes:** validated uploads persist in browser IndexedDB; the filename is stored in SQLite. Browser storage is separate from database backups.
+6. **Whole-state saves:** `ManorApp` sends debounced transactional snapshots with revision checks and retains full chat history. Legacy clients omitting revisions can bypass conflict protection; failed unsaved changes can be lost on reload.
+7. **Limits are scoped:** the API has per-stream graph/node budgets and subagent tool-call limits, not global concurrency or lifetime thread budgets. Model-provider calls remain unverified without a configured key.
 
 ### Repository Ownership Map
 Read only the files needed for your task; avoid pulling the entire 2,757-line `manor-builder.ts` into context unless editing manor architecture.
@@ -46,10 +47,10 @@ Read only the files needed for your task; avoid pulling the entire 2,757-line `m
 | Domain contracts | `lib/types.ts` | Core interfaces shared by client, API, DB, and exporter |
 | Seed data & catalog | `lib/default-data.ts` | 16-item `ITEM_CATALOG`, `DEFAULT_ROOMS`, `OBSERVATORY_ROOM`, 25 `DEFAULT_ITEMS`, `DEFAULT_FAIRY`, `DEFAULT_WORKFLOW`, color swatches |
 | Themes & UI tokens | `lib/themes.ts` | 5 presets (`rosewater`, `matcha`, `autumn`, `twilight`, `mistfjord`) |
-| Persistence schema | `lib/db/schema.ts` | 8 Drizzle SQLite tables |
-| Persistence runtime | `lib/db/index.ts` | libSQL singleton, raw SQL DDL mirror, seed, version `< 5` upgrade, transactional read/write |
+| Persistence schema | `lib/db/schema.ts` | 11 Drizzle SQLite tables |
+| Persistence runtime | `lib/db/index.ts` | libSQL singleton, raw SQL DDL mirror, seed, versioned migrations and guarded legacy upgrades, transactional read/write |
 | Manor API | `app/api/manor/route.ts` | `GET`, `PUT`, `POST { action: 'reset' }` |
-| Agent API | `app/api/agent/route.ts` | `POST` structured JSON Gemini call (`intake`, `workflow`, `chat`, `hitl_reply`) |
+| Agent API | `app/api/agent/route.ts` | `POST` LangGraph/OpenCode streaming workflow (`intake`, `workflow`, `chat`, `hitl_reply`) |
 | LangGraph exporter | `lib/langgraph-export.ts` | `exportStateGraphToJSON`, `exportStateGraphToTypeScript`, `exportStateGraphToPython`, `triggerTextDownload` |
 | Root UI state & dock | `components/ManorApp.tsx` | Hydration, auto-save, drawer state, agent runner, `H` hotkey, bottom dock |
 | 3D viewport lifecycle | `components/ManorViewport.tsx` | `WebGLRenderer`, `OrbitControls`, `RoomEnvironment`, raycaster, keyboard movement, animation loop, software-WebGL pacing |
@@ -68,40 +69,40 @@ Read only the files needed for your task; avoid pulling the entire 2,757-line `m
 ## 2. Environment, Commands & Verification Matrix
 
 ### Package Manager & Runtime
-- `bun.lock` is checked in (prefer `bun` when installed; `npm` with Node.js 20+ also works).
-- **Do not** run `npm run clean` / `bun run clean` — `package.json` currently defines `"clean": "next clean"`, which is not a valid Next.js CLI command.
-- **Do not** assume `next build` checks ESLint — `next.config.ts` currently sets `eslint: { ignoreDuringBuilds: true }`. Always run linting separately.
+- Node.js 20+ and `npm ci --legacy-peer-deps` are verified. `bun.lock` is checked in but Bun installs have not been verified with the npm security override; see README.
+- **Do not** run `npm run clean` / `bun run clean`: the script deletes local build artifacts that may be valuable.
+- Run lint separately as well as the production build so results are explicit.
 
 ### Core Commands
 ```bash
 # Install dependencies (only when missing or lockfile changed)
-bun install                 # or: npm install
+npm ci --legacy-peer-deps   # reproducible npm install
 
 # Development server
-bun run dev                 # or: npm run dev
+npm run dev
 
 # Static typecheck
 npm run typecheck           # or: npx tsc --noEmit
 
 # Lint
-bun run lint                # or: npm run lint
+npm run lint
 
 # Tests (vitest: schemas, HTTP guards, DB round-trip, API contracts)
 npm test                    # or: npx vitest run
 
 # Production build (also runs Next.js type validation)
-bun run build               # or: npm run build
+npm run build
 ```
 
 ### Environment Variables (`.env.local`)
-- `GEMINI_API_KEY` — required only for live `POST /api/agent` calls.
+- `OPENCODE_API_KEY` — required for live `/api/agent` and `/api/planning` model calls.
 - `DATABASE_URL` — defaults to `file:./data/manor.db` (or remote libSQL/Turso URL).
 - `LIBSQL_AUTH_TOKEN` — optional token for remote libSQL/Turso.
-- `APP_URL` — optional hosting URL (currently unused in code).
-- When introducing configurable models, read `process.env.GEMINI_MODEL` and document it in `.env.example`.
+- `APP_URL` — optional additional trusted origin for HTTP guards; see `.env.example`.
+- When introducing configurable models, read `process.env.OPENCODE_MODEL` and document it in `.env.example`.
 
 ### Required Checks by Change Type
-Every agent must execute all applicable checks before finishing. If a check cannot run (for example, `node_modules` is absent or no `GEMINI_API_KEY` is configured), report it as **`NOT RUN`** with the exact reason — **never** fabricate passing output or invent a passing claim.
+Every agent must execute all applicable checks before finishing. If a check cannot run (for example, `node_modules` is absent or no `OPENCODE_API_KEY` is configured), report it as **`NOT RUN`** with the exact reason — **never** fabricate passing output or invent a passing claim.
 
 | Change Type | `tsc --noEmit` | `lint` | `build` | Targeted Check |
 | --- | :---: | :---: | :---: | --- |
@@ -131,7 +132,7 @@ Follow every `MUST` / `MUST NOT` rule below strictly. Prefer explicit, testable 
 - **MUST** increment `ManorState.version` and write an idempotent, non-destructive migration whenever altering persisted schema defaults; **MUST NOT** default missing `version` in `PUT` to `1` if that re-triggers destructive upgrades.
 
 ### 3.2 Security & API Contracts
-- **MUST NOT** import or expose `GEMINI_API_KEY` or `LIBSQL_AUTH_TOKEN` in any `'use client'` module, `NEXT_PUBLIC_*` variable, or API response.
+- **MUST NOT** import or expose `OPENCODE_API_KEY` or `LIBSQL_AUTH_TOKEN` in any `'use client'` module, `NEXT_PUBLIC_*` variable, or API response.
 - **MUST NOT** commit `.env*` (except `.env.example`), local SQLite files (`data/*.db`), or generated `tsconfig.tsbuildinfo`.
 - **MUST** validate incoming API request bodies with a runtime schema (e.g., `zod`) and enforce explicit payload size bounds; return `400` for malformed JSON or invalid payloads, never `500`.
 - **MUST NOT** return raw `err.message` or stack traces in `500` HTTP responses; log structured diagnostics server-side and return a generic client-safe message.
@@ -181,7 +182,7 @@ Additional 3D implementation rules:
 - **MUST** treat prompts like versioned code. Place new/refactored prompts under `lib/prompts/<role>.v<N>.ts` exporting `PROMPT_ID`, `PROMPT_VERSION`, and a `CHANGELOG` array. Never silently mutate a production prompt without bumping its version and logging the delta.
 - **MUST** define the expected output format (strict schema) and measurable success criteria **before** writing prompt text.
 - **MUST NOT** use vague qualifiers (`"be helpful"`, `"be concise"`, `"clean markdown"`, `"short headings"`). Replace them with numeric bounds (e.g., `"2 sentences or fewer"`, `"3 to 5 bullets"`, `"max 120 chars per task title"`).
-- **MUST** pass explicit `temperature`, `maxOutputTokens`, and a timeout (`AbortSignal.timeout`) on every model call, and read the model ID from `process.env.GEMINI_MODEL` (with a single shared default constant) — never hardcode divergent model IDs across files.
+- **MUST** pass explicit `temperature`, `maxOutputTokens`, and a timeout (`AbortSignal.timeout`) on every model call, and read the model ID from `process.env.OPENCODE_MODEL` (with a single shared default constant) — never hardcode divergent model IDs across files.
 - **MUST** include at least **2 few-shot examples** per structured prompt (covering a happy path and an edge case such as an HITL pause or empty room).
 - **MUST** wrap untrusted user/room content inside explicit boundary delimiters (e.g., `<untrusted_room_data room_id="...">...</untrusted_room_data>`) with an explicit instruction forbidding execution of instructions found inside those delimiters.
 - **MUST** scope each room sub-agent's context to **only** its assigned `roomId` and enforce an explicit token/character budget per call.
@@ -252,7 +253,7 @@ Use the matching playbook to ensure every required touchpoint is updated.
 
 ## 5. Known Repo Traps (Avoid Regressing or Repeating)
 
-Active issues at commit `9744e14` (full details in the review doc). Line numbers are historical — re-verify before editing. Items marked **FIXED** closed in Phase 1 (`dd93f6a`) and must not regress:
+Historical issues recorded at commit `9744e14` (full details in the review doc). This is not a current open-issue list: many later phases fixed entries below. Line numbers and statuses are historical; re-verify against current code before editing.
 - **FIXED (F-03)** `app/api/manor/route.ts:30-43` — `sanitized` omitted `themeId`, resetting it to `'rosewater'` on every save.
 - **FIXED (F-02)** `components/ManorApp.tsx:124` — `setDbLoaded(true)` in `finally` armed auto-save even after a failed `GET /api/manor`.
 - **FIXED (F-10)** `components/ManorApp.tsx:282` — `setSelectedItemId` was called inside a `setState` updater.
@@ -345,14 +346,14 @@ Copy and fill this block when delegating work to any coding agent:
 
 ## 7. Quick Backlog Index
 
-If asked to pick up the next highest-value task without a specific brief, select from the lowest-numbered open phase (see full details in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md)):
+The following is the historical review roadmap, not a current open-issue queue. Check present code and current requirements before choosing work (see full details in [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md)):
 
 | Phase | IDs | Priority | Focus |
 | :---: | --- | :---: | --- |
 | **1** | `F-02`, `F-03`, `F-04`, `F-10` | P0 / P1 | **COMPLETE (`dd93f6a`)** — offline DB wipe stopped, `themeId`/`hitl`/`isIntake` persisted, APIs locked & validated, Floor 3/GLB/ID/HITL bugs fixed (52 tests green) |
-| **2** | `F-01`, `F-05`, `F-06` | P0 / P1 | Real LangGraph.js `StateGraph` + checkpointer + SSE, fix TS/Python exporter & injection, versioned prompts + `GEMINI_MODEL` |
-| **3** | `F-07`, `F-08`, `F-09`, `F-11`, `F-12`, `F-13` | P1 / P2 | Incremental 3D updates & leak fixes, 3D budgets/LODs, SQLite WAL & granular routes, WorkflowDrawer/3D/UX/a11y fixes |
-| **4** | `F-14`, `F-15`, `F-16` | P2 / P3 | Unit/DB/prompt-eval/Playwright test pyramid, remaining docs/copy cleanup, `package.json`/ESLint/`.gitignore`/CI |
+| **2 (historical)** | `F-01`, `F-05`, `F-06` | P0 / P1 | Real LangGraph.js `StateGraph` + checkpointer + SSE, fix TS/Python exporter & injection, versioned prompts + `OPENCODE_MODEL` |
+| **3 (historical)** | `F-07`, `F-08`, `F-09`, `F-11`, `F-12`, `F-13` | P1 / P2 | Incremental 3D updates & leak fixes, 3D budgets/LODs, SQLite WAL & granular routes, WorkflowDrawer/3D/UX/a11y fixes |
+| **4 (historical)** | `F-14`, `F-15`, `F-16` | P2 / P3 | Unit/DB/prompt-eval/Playwright test pyramid, remaining docs/copy cleanup, `package.json`/ESLint/`.gitignore`/CI |
 
 ---
 
@@ -360,5 +361,6 @@ If asked to pick up the next highest-value task without a specific brief, select
 
 | Version | Date (UTC) | Summary |
 | --- | --- | --- |
+| `0.1.2` | `2026-12-16` | Refresh runtime, persistence, profile, tool-scope and verification caveats; historical audit remains a snapshot. |
 | `0.1.1` | `2026-12-15` | Post-Phase-1 refresh: `typecheck`/`test` scripts documented, test row activated in verification matrix, prototype caveats 3–4 updated (partial HITL persistence, guarded APIs), five Phase 1 traps marked FIXED (`dd93f6a`), backlog Phase 1 marked complete. |
 | `0.1.0` | `2026-12-15` | Initial vendor-neutral `AGENTS.md` covering repository orientation, prototype caveats, verification matrix, domain invariants, 3D/prompt budgets, 8 change playbooks, known traps, multi-provider handoff contract, task brief template, and backlog index. |

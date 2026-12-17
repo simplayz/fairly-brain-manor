@@ -192,6 +192,13 @@ export const manorStatePayloadSchema = z.looseObject({
   chatHistory: z.array(chatEntrySchema).max(MAX_CHAT_MESSAGES),
   /** Optimistic-concurrency base revision (absent on first save). */
   revision: z.number().int().min(0).max(1_000_000_000).optional(),
+}).superRefine((state, ctx) => {
+  const roomIds = new Set(state.rooms.map((room) => room.id));
+  for (const [index, item] of state.items.entries()) {
+    if (!roomIds.has(item.roomId)) {
+      ctx.addIssue({ code: 'custom', path: ['items', index, 'roomId'], message: 'Item room does not exist.' });
+    }
+  }
 });
 
 export type ManorStatePayload = z.infer<typeof manorStatePayloadSchema>;
@@ -206,6 +213,8 @@ export const agentRequestPayloadSchema = z
   .looseObject({
     goal: z.string().min(1).max(MAX_GOAL_CHARS),
     activeRoomId: z.string().max(80).optional(),
+    allowConfirmedProfile: z.boolean().optional(),
+    allowProfileProposals: z.boolean().optional(),
     fairy: fairyEntrySchema,
     rooms: z.array(roomEntrySchema).min(1).max(MAX_ROOMS),
     workflow: workflowEntrySchema,
@@ -234,6 +243,10 @@ export const agentRequestPayloadSchema = z
         selectedOption: z.string().max(200).optional(),
       })
       .optional(),
+  })
+  .refine((v) => !v.allowProfileProposals || Boolean(v.threadId), {
+    message: 'A stable threadId is required when allowing profile proposals.',
+    path: ['threadId'],
   })
   .refine((v) => v.goal.trim().length > 0, {
     message: 'Goal must contain non-whitespace characters.',

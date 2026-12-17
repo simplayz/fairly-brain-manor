@@ -15,6 +15,7 @@ import {
   Sparkles,
   Sun,
   Sunrise,
+  UserRound,
 } from 'lucide-react';
 import {
   DEFAULT_MANOR_STATE,
@@ -48,14 +49,16 @@ import { CustomizeDrawer } from './CustomizeDrawer';
 import { FairyChatBox } from './FairyChatBox';
 import { FairyDrawer } from './FairyDrawer';
 import { KnowledgeDrawer } from './KnowledgeDrawer';
+import { ProfileDrawer } from './ProfileDrawer';
 import {
   FairyInteractionMode,
   ManorViewport,
   ManorViewportHandle,
 } from './ManorViewport';
 import { WorkflowDrawer } from './WorkflowDrawer';
+import { applySuggestedAction } from '@/lib/application/actions/suggestions';
 
-type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | null;
+type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 
 export function ManorApp() {
   const viewportRef = useRef<ManorViewportHandle | null>(null);
@@ -66,8 +69,9 @@ export function ManorApp() {
    * would overwrite SQLite with DEFAULT_MANOR_STATE.
    */
   const [dbHydrated, setDbHydrated] = useState(false);
-  const [saveLabel, setSaveLabel] = useState<'Synced' | 'Saving' | 'Offline'>('Synced');
+  const [saveLabel, setSaveLabel] = useState<'Synced' | 'Saving' | 'Offline' | 'Conflict'>('Synced');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = useState(false);
 
   const [activeRoomId, setActiveRoomId] = useState<string>('atelier');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -91,6 +95,7 @@ export function ManorApp() {
   /** Single-flight save queue: latest state wins, requests never overlap. */
   const saveInFlightRef = useRef(false);
   const pendingSaveRef = useRef<ManorState | null>(null);
+  const saveBlockedRef = useRef(false);
 
   const activeTheme = getManorTheme(state.themeId);
   const pendingHitlMessage =
@@ -126,6 +131,8 @@ export function ManorApp() {
         throw new Error('Saved manor state is empty or malformed.');
       }
       skipNextSaveRef.current = true;
+      saveBlockedRef.current = false;
+      setSaveConflict(false);
       setState(data);
       revisionRef.current = data.revision ?? 0;
       setActiveRoomId(data.rooms[0].id);
@@ -169,9 +176,8 @@ export function ManorApp() {
     };
   }, [hydrateManorState]);
 
-  // 2. Serialized, debounced auto-save (F-02): never overlaps, retries once
-  //    on 409 by refreshing the base revision, and stays disarmed while
-  //    hydration has not succeeded.
+  // 2. Serialized, debounced auto-save: pause on conflict rather than
+  //    overwriting a newer whole-state snapshot from another client.
   // Latest-ref indirection so the queue can chain without a direct
   // self-reference inside the memoized callback (React Compiler rule).
   const flushSaveRef = useRef<(payload: ManorState) => Promise<void>>(
@@ -188,15 +194,16 @@ export function ManorApp() {
 
     let failed = false;
     try {
-      let res = await putOnce();
+      const res = await putOnce();
       if (res.status === 409) {
-        // Stale base revision: refresh it and retry exactly once.
-        const fresh = await fetch('/api/manor', { cache: 'no-store' });
-        if (fresh.ok) {
-          const freshState = (await fresh.json()) as ManorState;
-          revisionRef.current = freshState.revision ?? revisionRef.current + 1;
-          res = await putOnce();
-        }
+        failed = true;
+        saveBlockedRef.current = true;
+        pendingSaveRef.current = null;
+        setDbHydrated(false);
+        setSaveConflict(true);
+        setSaveLabel('Conflict');
+        setErrorBanner('The manor changed elsewhere. Auto-save is paused to protect both versions. Reloading discards your unsaved local changes.');
+        return;
       }
       if (!res.ok) throw new Error('Failed to save manor changes.');
       const data = (await res.json()) as { revision?: number };
@@ -209,7 +216,7 @@ export function ManorApp() {
       saveInFlightRef.current = false;
       const next = pendingSaveRef.current;
       pendingSaveRef.current = null;
-      if (next) {
+      if (next && !saveBlockedRef.current) {
         setSaveLabel('Saving');
         void flushSaveRef.current(next);
       } else if (!failed) {
@@ -231,6 +238,7 @@ export function ManorApp() {
     setSaveLabel('Saving');
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
+      if (saveBlockedRef.current) return;
       if (saveInFlightRef.current) {
         pendingSaveRef.current = state;
         return;
@@ -245,14 +253,14 @@ export function ManorApp() {
 
   // Warn before unloading while a save is still in flight.
   useEffect(() => {
-    if (saveLabel !== 'Saving') return;
+    if (saveLabel !== 'Saving' && saveLabel !== 'Conflict' && !(saveLabel === 'Offline' && dbHydrated)) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [saveLabel]);
+  }, [saveLabel, dbHydrated]);
 
   // Keyboard shortcut 'H' to toggle HUD dock (cinema mode) — never while
   // typing (inputs, textareas, selects) or editing rich text
@@ -275,10 +283,26 @@ export function ManorApp() {
 
   const updateRoom = useCallback(
     (roomId: string, updater: (room: ManorRoom) => ManorRoom) => {
-      setState((prev) => ({
-        ...prev,
-        rooms: prev.rooms.map((r) => (r.id === roomId ? updater(r) : r)),
-      }));
+      setState((prev) => {
+        const oldRoom = prev.rooms.find((room) => room.id === roomId);
+        if (!oldRoom) return prev;
+        const updatedRoom = updater(oldRoom);
+        const remainingNotes = new Set(updatedRoom.notes.map((note) => note.id));
+        const deletedNotes = new Set(
+          oldRoom.notes.filter((note) => !remainingNotes.has(note.id)).map((note) => note.id),
+        );
+        return {
+          ...prev,
+          rooms: prev.rooms.map((room) => (room.id === roomId ? updatedRoom : room)),
+          items: deletedNotes.size
+            ? prev.items.map((item) => {
+                if (!item.linkedNoteId || !deletedNotes.has(item.linkedNoteId)) return item;
+                const { linkedNoteId: _deleted, ...unlinked } = item;
+                return unlinked;
+              })
+            : prev.items,
+        };
+      });
     },
     [],
   );
@@ -464,18 +488,27 @@ export function ManorApp() {
   const handleDeleteCustomRoom = useCallback(
     (roomId: string) => {
       const selectedItem = state.items.find((i) => i.id === selectedItemId);
-      setState((prev) => ({
-        ...prev,
-        rooms: prev.rooms.filter((r) => r.id !== roomId),
-        items: prev.items.filter((i) => i.roomId !== roomId),
-        // Drop dangling workflow references to the deleted room (F-10).
-        workflow: {
-          ...prev.workflow,
-          nodes: prev.workflow.nodes.map((n) =>
-            n.roomId === roomId ? { ...n, roomId: undefined } : n,
-          ),
-        },
-      }));
+      setState((prev) => {
+        const removedNotes = new Set(
+          prev.rooms.find((room) => room.id === roomId)?.notes.map((note) => note.id) ?? [],
+        );
+        return {
+          ...prev,
+          rooms: prev.rooms.filter((r) => r.id !== roomId),
+          items: prev.items.filter((item) => item.roomId !== roomId).map((item) => {
+            if (!item.linkedNoteId || !removedNotes.has(item.linkedNoteId)) return item;
+            const { linkedNoteId: _deleted, ...unlinked } = item;
+            return unlinked;
+          }),
+          // Drop dangling workflow references to the deleted room (F-10).
+          workflow: {
+            ...prev.workflow,
+            nodes: prev.workflow.nodes.map((n) =>
+              n.roomId === roomId ? { ...n, roomId: undefined } : n,
+            ),
+          },
+        };
+      });
       if (selectedItem?.roomId === roomId) setSelectedItemId(null);
       if (activeRoomId === roomId) setActiveRoomId('atelier');
     },
@@ -556,6 +589,8 @@ export function ManorApp() {
           note?: string;
         };
         skipUserBubble?: boolean;
+        allowConfirmedProfile?: boolean;
+        allowProfileProposals?: boolean;
       },
     ) => {
       setIsRunningAgent(true);
@@ -581,11 +616,13 @@ export function ManorApp() {
           body: JSON.stringify({
             goal,
             activeRoomId,
+            allowConfirmedProfile: opts?.allowConfirmedProfile === true,
+            allowProfileProposals: opts?.allowProfileProposals === true,
             fairy: state.fairy,
             rooms: state.rooms,
             workflow: state.workflow,
             mode: opts?.mode ?? 'intake',
-            ...(opts?.threadId ? { threadId: opts.threadId } : {}),
+            ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
             ...(opts?.resume ? { resume: opts.resume } : {}),
             ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
           }),
@@ -757,8 +794,8 @@ export function ManorApp() {
             timestamp: new Date().toISOString(),
             steps: data.steps,
             visitedRooms: data.visitedRooms,
-            suggestedTasks: data.suggestedTasks,
-            suggestedNote: data.suggestedNote,
+            suggestedTasks: data.suggestedTasks?.map((task) => ({ ...task, accepted: false })),
+            suggestedNote: data.suggestedNote ? { ...data.suggestedNote, accepted: false } : undefined,
             ...(data.threadId ? { threadId: data.threadId } : {}),
           };
           setState((prev) => ({
@@ -779,6 +816,28 @@ export function ManorApp() {
     },
     [activeRoomId, state.fairy, state.rooms, state.workflow],
   );
+
+  const handleScopedPlanning = useCallback(async (message: string) => {
+    setIsRunningAgent(true);
+    setErrorBanner(null);
+    setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
+      id: `msg-${crypto.randomUUID()}`, role: 'user', content: message, timestamp: new Date().toISOString(),
+    }] }));
+    try {
+      const res = await fetch('/api/planning', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message }),
+      });
+      const data = await res.json();
+      if (!res.ok || typeof data.response !== 'string') throw new Error(typeof data.error === 'string' ? data.error : 'Planning request failed.');
+      setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
+        id: `msg-${crypto.randomUUID()}`, role: 'assistant', content: data.response, timestamp: new Date().toISOString(),
+      }] }));
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Planning request failed.');
+    } finally {
+      setIsRunningAgent(false);
+    }
+  }, []);
 
   const handleResolveHitl = useCallback(
     (messageId: string, replyText: string, selectedOption?: string) => {
@@ -868,47 +927,19 @@ export function ManorApp() {
     }));
   }, []);
 
-  const handleAcceptTask = useCallback(
-    (task: {
-      title: string;
-      priority: 'low' | 'medium' | 'high';
-      roomId: string;
-    }) => {
-      updateRoom(task.roomId, (r) => ({
-        ...r,
-        tasks: [
-          {
-            id: `task-${crypto.randomUUID()}`,
-            title: task.title,
-            priority: task.priority,
-            completed: false,
-          },
-          ...r.tasks,
-        ],
-      }));
-    },
-    [updateRoom],
-  );
+  const handleAcceptTask = useCallback((messageId: string, index: number) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const id = `task-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    setState((prev) => applySuggestedAction(prev, { type: 'task', messageId, index }, id, now));
+  }, [dbHydrated, saveLabel]);
 
-  const handleAcceptNote = useCallback(
-    (note: { title: string; content: string; roomId: string }) => {
-      updateRoom(note.roomId, (r) => ({
-        ...r,
-        notes: [
-          {
-            id: `note-${crypto.randomUUID()}`,
-            title: note.title,
-            content: note.content,
-            tags: ['agent'],
-            pinned: false,
-            updatedAt: new Date().toISOString(),
-          },
-          ...r.notes,
-        ],
-      }));
-    },
-    [updateRoom],
-  );
+  const handleAcceptNote = useCallback((messageId: string) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const id = `note-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
+  }, [dbHydrated, saveLabel]);
 
   const handleResetManor = useCallback(async () => {
     try {
@@ -1027,15 +1058,17 @@ export function ManorApp() {
                 onClick={() => void hydrateManorState()}
                 className="font-medium underline"
               >
-                Retry
+                {saveConflict ? 'Reload saved manor' : 'Retry'}
               </button>
             )}
-            <button
-              onClick={() => setErrorBanner(null)}
-              className="font-medium underline"
-            >
-              Dismiss
-            </button>
+            {!saveConflict && (
+              <button
+                onClick={() => setErrorBanner(null)}
+                className="font-medium underline"
+              >
+                Dismiss
+              </button>
+            )}
           </span>
         </div>
       )}
@@ -1050,6 +1083,8 @@ export function ManorApp() {
           onClose={() => setOpenDrawer(null)}
         />
       )}
+
+      {openDrawer === 'profile' && <ProfileDrawer onClose={() => setOpenDrawer(null)} />}
 
       {openDrawer === 'customize' && (
         <CustomizeDrawer
@@ -1097,6 +1132,7 @@ export function ManorApp() {
           onRunAgent={handleRunAgent}
           onAcceptTask={handleAcceptTask}
           onAcceptNote={handleAcceptNote}
+          actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
           onClose={() => setOpenDrawer(null)}
         />
@@ -1111,11 +1147,13 @@ export function ManorApp() {
           isRunning={isRunningAgent}
           theme={activeTheme}
           hasPendingHitl={hasPendingHitl}
-          onSendMessage={(goal) => void handleRunAgent(goal, { mode: 'intake' })}
+          onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals })}
+          onSendScopedPlanning={(message) => void handleScopedPlanning(message)}
           onResolveHitl={handleResolveHitl}
           onDismissHitl={handleDismissHitl}
           onAcceptTask={handleAcceptTask}
           onAcceptNote={handleAcceptNote}
+          actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
           onOpenWorkflow={() => {
             setFairyChatOpen(false);
@@ -1329,6 +1367,18 @@ export function ManorApp() {
             >
               <BookOpen className="w-3.5 h-3.5" />
               Knowledge
+            </button>
+            <button
+              onClick={() => {
+                setFairyChatOpen(false);
+                setThemeMenuOpen(false);
+                setOpenDrawer((d) => (d === 'profile' ? null : 'profile'));
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-current/10"
+              aria-pressed={openDrawer === 'profile'}
+            >
+              <UserRound className="w-3.5 h-3.5" />
+              Profile
             </button>
             <button
               onClick={() => {

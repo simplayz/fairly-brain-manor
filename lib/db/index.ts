@@ -239,15 +239,10 @@ export async function readManorStateFromDb(): Promise<ManorState> {
   }
 
   const storedVersion = settingsRow.version ?? 1;
-  const needsV2LayoutUpgrade = storedVersion < 2;
-  const needsV3ParlorUpgrade = storedVersion < 3;
+  // Earlier layout upgrades replaced saved room bounds and item transforms
+  // with defaults. Preserve user data for all versions instead; version
+  // advancement below remains transactional and does not alter the layout.
   const needsV4FloorAlignment = storedVersion < 5;
-  const defaultRoomBoundsById = new Map(
-    DEFAULT_MANOR_STATE.rooms.map((r) => [r.id, r.bounds]),
-  );
-  const defaultItemsById = new Map(
-    DEFAULT_MANOR_STATE.items.map((it) => [it.id, it]),
-  );
 
   const parsedRooms: ManorRoom[] = roomRows.map((row) => {
     const storedBounds = safeJsonParse(row.boundsJson, {
@@ -258,27 +253,18 @@ export async function readManorStateFromDb(): Promise<ManorState> {
       depth: 4.2,
       height: 3.4,
     });
-    const upgradedBounds =
-      (needsV2LayoutUpgrade || needsV4FloorAlignment) && row.isCustom === 0
-        ? defaultRoomBoundsById.get(row.id) ?? storedBounds
-        : storedBounds;
-    const isOldTurretName =
-      needsV4FloorAlignment && row.id === 'turret' && row.name === 'Garden Turret';
     return {
       id: row.id,
-      name: isOldTurretName ? 'VFS Vault' : row.name,
+      name: row.name,
       floor: (row.floor === 3 ? 3 : row.floor === 2 ? 2 : 1) as 1 | 2 | 3,
-      description: isOldTurretName
-        ? DEFAULT_MANOR_STATE.rooms.find((r) => r.id === 'turret')?.description ??
-          row.description
-        : row.description,
-      bounds: upgradedBounds,
+      description: row.description,
+      bounds: storedBounds,
       wallColor: row.wallColor,
       trimColor: row.trimColor,
       rugColor: row.rugColor,
       floorMaterial: row.floorMaterial as FloorMaterialId,
       lampIntensity: row.lampIntensity,
-      subAgentName: isOldTurretName ? 'VFS Curator' : row.subAgentName,
+      subAgentName: row.subAgentName,
       subAgentRole: row.subAgentRole,
       systemPrompt: row.systemPrompt,
       notes: notesByRoom.get(row.id) ?? [],
@@ -290,22 +276,16 @@ export async function readManorStateFromDb(): Promise<ManorState> {
   });
 
   const parsedItems: RoomItem[] = itemRows.map((row) => {
-    const isParlorDefault = needsV3ParlorUpgrade && row.roomId === 'parlor';
-    const isTurretV4Default = needsV4FloorAlignment && row.roomId === 'turret';
-    const def =
-      needsV2LayoutUpgrade || isParlorDefault || isTurretV4Default
-        ? defaultItemsById.get(row.id)
-        : undefined;
     return {
       id: row.id,
       roomId: row.roomId,
       type: row.type as RoomItem['type'],
       label: row.label,
-      x: def ? def.x : row.x,
-      y: def ? def.y : row.y,
-      z: def ? def.z : row.z,
-      rotationY: def ? def.rotationY : row.rotationY,
-      scale: def ? def.scale : row.scale,
+      x: row.x,
+      y: row.y,
+      z: row.z,
+      rotationY: row.rotationY,
+      scale: row.scale,
       primaryColor: row.primaryColor,
       accentColor: row.accentColor,
       ...(row.linkedNoteId ? { linkedNoteId: row.linkedNoteId } : {}),
@@ -543,7 +523,9 @@ export async function writeManorStateToDb(
     }
 
     for (const item of state.items) {
-      if (!validRoomIds.has(item.roomId)) continue;
+      if (!validRoomIds.has(item.roomId)) {
+        throw new Error('Cannot save an item whose room does not exist.');
+      }
       await tx.insert(schema.roomItems).values({
         id: item.id,
         roomId: item.roomId,

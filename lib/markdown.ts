@@ -35,11 +35,14 @@ export function parseInline(text: string): InlineSpan[] {
     else if (strongA || strongB) spans.push({ kind: 'strong', text: full.slice(2, -2) });
     else if (link) {
       const close = full.indexOf(']');
-      spans.push({
-        kind: 'link',
-        text: full.slice(1, close),
-        href: full.slice(full.indexOf('(') + 1, -1),
-      });
+      const label = full.slice(1, close);
+      const href = full.slice(full.indexOf('(') + 1, -1);
+      // No relative, protocol-relative, javascript, data or control-character URLs.
+      try {
+        const url = new URL(href);
+        if ((url.protocol === 'http:' || url.protocol === 'https:') && !/[\x00-\x20\x7f]/.test(href)) spans.push({ kind: 'link', text: label, href });
+        else spans.push({ kind: 'text', text: full });
+      } catch { spans.push({ kind: 'text', text: full }); }
     } else if (emA || emB) spans.push({ kind: 'em', text: full.slice(1, -1) });
     last = idx + full.length;
   }
@@ -82,7 +85,7 @@ export function parseMarkdown(src: string): MarkdownBlock[] {
     const line = raw.trim();
     if (code) {
       if (line.startsWith('```')) flushCode();
-      else code.lines.push(line);
+      else code.lines.push(raw.replace(/\r$/, ''));
       continue;
     }
     if (line.startsWith('```')) {

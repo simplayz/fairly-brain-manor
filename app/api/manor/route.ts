@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readBoundedJson, RequestBodyTooLargeError } from '@/lib/adapters/bounded-json';
 import { hydrateManor, resetManor, saveManor } from '@/lib/application/manor-use-cases';
 import {
   manorStatePayloadSchema,
@@ -16,6 +17,7 @@ import { RevisionConflictError } from '@/lib/domain/errors';
 import { readManorStateFromDb, writeManorStateToDb } from '@/lib/db';
 import { ManorState } from '@/lib/types';
 import { MANOR_THEMES } from '@/lib/themes';
+import { withHttpTrace } from '@/lib/observability/tracing';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -30,7 +32,9 @@ const THEME_IDS = new Set<string>(MANOR_THEMES.map((t) => t.id));
 
 const VALID_STATE_VERSION_FLOOR = 5;
 
-export async function GET() {
+async function handleGet(req: NextRequest) {
+  const auth = checkAuth(req);
+  if (!auth.ok) return auth.response;
   try {
     const state = await hydrateManor(manorRepository);
     return NextResponse.json(state, { status: 200 });
@@ -39,7 +43,7 @@ export async function GET() {
   }
 }
 
-export async function PUT(req: NextRequest) {
+async function handlePut(req: NextRequest) {
   try {
     const origin = checkOrigin(req);
     if (!origin.ok) return origin.response;
@@ -50,8 +54,9 @@ export async function PUT(req: NextRequest) {
 
     let raw: unknown;
     try {
-      raw = await req.json();
-    } catch {
+      raw = await readBoundedJson(req, MAX_MANOR_PUT_BYTES);
+    } catch (err) {
+      if (err instanceof RequestBodyTooLargeError) return NextResponse.json({ error: 'Payload too large.' }, { status: 413 });
       return NextResponse.json(
         { error: 'Malformed JSON body.' },
         { status: 400 },
@@ -132,7 +137,7 @@ export async function PUT(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePost(req: NextRequest) {
   try {
     const origin = checkOrigin(req);
     if (!origin.ok) return origin.response;
@@ -143,8 +148,9 @@ export async function POST(req: NextRequest) {
 
     let raw: unknown;
     try {
-      raw = await req.json();
-    } catch {
+      raw = await readBoundedJson(req, 64_000);
+    } catch (err) {
+      if (err instanceof RequestBodyTooLargeError) return NextResponse.json({ error: 'Payload too large.' }, { status: 413 });
       raw = {};
     }
 
@@ -159,4 +165,22 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return serverError('api/manor POST', err, 'Database action failed.');
   }
+}
+
+export async function GET(req: NextRequest) {
+  const response = await withHttpTrace(req, 'GET', '/api/manor', () => handleGet(req));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+export async function PUT(req: NextRequest) {
+  const response = await withHttpTrace(req, 'PUT', '/api/manor', () => handlePut(req));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+export async function POST(req: NextRequest) {
+  const response = await withHttpTrace(req, 'POST', '/api/manor', () => handlePost(req));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }

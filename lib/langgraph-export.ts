@@ -27,7 +27,7 @@ const BASE_STATE_FIELDS = new Set([
   'final_plan',
 ]);
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'deepseek-v4.1-flash';
 
 /** Collapse line breaks and comment terminators so text cannot escape a comment. */
 function escapeComment(text: string): string {
@@ -386,7 +386,7 @@ ${mapping}
   return `${tsHeader(workflow)}${droppedNote}
 
 import { Annotation, END, START, StateGraph, messagesStateReducer, interrupt } from "@langchain/langgraph";
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { ChatOpenAI } from "@langchain/openai";
 import type { BaseMessage } from "@langchain/core/messages";
 
 const ManorBrainState = Annotation.Root({
@@ -407,9 +407,14 @@ const ManorBrainState = Annotation.Root({
   finalPlan: Annotation<string>(),
 ${extraStateFields ? `${extraStateFields}\n` : ''}});
 
-const model = new ChatGoogleGenerativeAI({
-  model: process.env.GEMINI_MODEL ?? ${JSON.stringify(DEFAULT_MODEL)},
-  apiKey: process.env.GEMINI_API_KEY,
+const model = new ChatOpenAI({
+  model: process.env.OPENCODE_MODEL ?? ${JSON.stringify(DEFAULT_MODEL)},
+  apiKey: process.env.OPENCODE_API_KEY,
+  temperature: 0.2,
+  maxTokens: 1600,
+  timeout: 30_000,
+  maxRetries: 0,
+  configuration: { baseURL: process.env.OPENCODE_BASE_URL ?? "https://opencode.ai/inference/go/openai/v1" },
 });
 
 ${nodeFunctions}
@@ -567,7 +572,7 @@ import os
 from typing import Annotated, Dict, List, TypedDict
 
 from langchain_core.messages import BaseMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
@@ -582,9 +587,14 @@ class ManorBrainState(TypedDict):
     final_plan: str
 ${extraStateFields ? `${extraStateFields}\n` : ''}
 
-llm = ChatGoogleGenerativeAI(
-    model=os.environ.get("GEMINI_MODEL", ${JSON.stringify(DEFAULT_MODEL)}),
-    google_api_key=os.environ.get("GEMINI_API_KEY"),
+llm = ChatOpenAI(
+    model=os.environ.get("OPENCODE_MODEL", ${JSON.stringify(DEFAULT_MODEL)}),
+    api_key=os.environ.get("OPENCODE_API_KEY"),
+    base_url=os.environ.get("OPENCODE_BASE_URL", "https://opencode.ai/inference/go/openai/v1"),
+    temperature=0.2,
+    max_tokens=1600,
+    timeout=30,
+    max_retries=0,
 )
 
 

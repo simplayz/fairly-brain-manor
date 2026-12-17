@@ -15,9 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
+import { buildPlanningDraft, buildReflectionDraft, planningPage, selectedPlanningItems, MAX_PLANNING_ITEMS, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS, REFLECTION_FIELD_CHARS } from '@/lib/application/planning/guided-draft';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
+import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone } from '@/lib/application/actions/suggestions';
 
 interface FairyChatBoxProps {
   fairy: FairyCustomization;
@@ -26,23 +28,17 @@ interface FairyChatBoxProps {
   isRunning: boolean;
   theme: ManorThemePreset;
   hasPendingHitl: boolean;
-  onSendMessage: (goal: string) => void;
+  onSendMessage: (goal: string, allowConfirmedProfile: boolean, allowProfileProposals: boolean) => void;
+  onSendScopedPlanning: (message: string) => void;
   onResolveHitl: (
     messageId: string,
     replyText: string,
     selectedOption?: string,
   ) => void;
   onDismissHitl: (messageId: string) => void;
-  onAcceptTask: (task: {
-    title: string;
-    priority: 'low' | 'medium' | 'high';
-    roomId: string;
-  }) => void;
-  onAcceptNote: (note: {
-    title: string;
-    content: string;
-    roomId: string;
-  }) => void;
+  onAcceptTask: (messageId: string, index: number) => void;
+  onAcceptNote: (messageId: string) => void;
+  actionsDisabled: boolean;
   onFocusRoom: (roomId: string) => void;
   onOpenWorkflow: () => void;
   onClose: () => void;
@@ -62,29 +58,39 @@ export function FairyChatBox({
   theme,
   hasPendingHitl,
   onSendMessage,
+  onSendScopedPlanning,
   onResolveHitl,
   onDismissHitl,
   onAcceptTask,
   onAcceptNote,
+  actionsDisabled,
   onFocusRoom,
   onOpenWorkflow,
   onClose,
 }: FairyChatBoxProps) {
   const ui = theme.ui;
   const [draft, setDraft] = useState('');
+  const [planningMode, setPlanningMode] = useState<'plan' | 'reflect'>('plan');
+  const [planningGoal, setPlanningGoal] = useState('');
+  const [reflectionProgress, setReflectionProgress] = useState('');
+  const [reflectionObstacles, setReflectionObstacles] = useState('');
+  const [reflectionCheckIn, setReflectionCheckIn] = useState('');
+  const [planningTimeframe, setPlanningTimeframe] = useState('');
+  const [planningSelection, setPlanningSelection] = useState<string[]>([]);
+  const [planningPageIndex, setPlanningPageIndex] = useState(0);
+  const { items: choices, hasMore } = planningPage(rooms, planningPageIndex);
+  const chosen = selectedPlanningItems(rooms, planningSelection);
+  const missingSelection = chosen.length !== planningSelection.length;
+  const planningDraft = missingSelection ? null : planningMode === 'plan'
+    ? buildPlanningDraft(planningGoal, planningTimeframe, chosen)
+    : buildReflectionDraft(planningGoal, reflectionProgress, reflectionObstacles, reflectionCheckIn, chosen);
+  const [allowConfirmedProfile, setAllowConfirmedProfile] = useState(false);
+  const [allowProfileProposals, setAllowProfileProposals] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [selectedHitlOptions, setSelectedHitlOptions] = useState<
     Record<string, string>
   >({});
   const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
-  const [addedTasks, setAddedTasks] = useState<Record<string, boolean>>({});
-  const [addedNotes, setAddedNotes] = useState<Record<string, boolean>>({});
-  // Accept state must survive re-opens and reloads: OR the local click map
-  // with what the rooms already hold (F-13).
-  const taskAlreadyInRooms = (t: { title: string }) =>
-    rooms.some((r) => r.tasks.some((x) => x.title === t.title));
-  const noteAlreadyInRooms = (n: { title: string }) =>
-    rooms.some((r) => r.notes.some((x) => x.title === n.title));
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -99,7 +105,9 @@ export function FairyChatBox({
     const trimmed = draft.trim();
     if (!trimmed || isRunning) return;
     setDraft('');
-    onSendMessage(trimmed);
+    onSendMessage(trimmed, allowConfirmedProfile, allowProfileProposals);
+    setAllowConfirmedProfile(false);
+    setAllowProfileProposals(false);
   };
 
   const statusText = hasPendingHitl
@@ -217,7 +225,7 @@ export function FairyChatBox({
                 key={starter}
                 type="button"
                 disabled={isRunning}
-                onClick={() => onSendMessage(starter)}
+                onClick={() => { onSendMessage(starter, allowConfirmedProfile, allowProfileProposals); setAllowConfirmedProfile(false); setAllowProfileProposals(false); }}
                 className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50"
                 style={{
                   backgroundColor: ui.chipBg,
@@ -513,37 +521,40 @@ export function FairyChatBox({
                 </div>
               )}
 
+              {!isUser && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote) ? (
+                <p role="status" className="text-xs">Actions unavailable while the manor is offline or saving is paused.</p>
+              ) : null}
               {/* Suggested Tasks */}
               {!isUser && msg.suggestedTasks && msg.suggestedTasks.length > 0 && (
                 <div className="w-full space-y-1">
                   {msg.suggestedTasks.map((t, idx) => {
                     const key = `${msg.id}-task-${idx}`;
-                    const done = Boolean(addedTasks[key]) || taskAlreadyInRooms(t);
+                    const parsed = parseSuggestedTask(t);
+                    if (!parsed.success) return null;
+                    const done = taskSuggestionDone({ rooms }, parsed.data);
+                    const unavailable = !rooms.some((room) => room.id === parsed.data.roomId);
                     const roomName =
                       rooms.find((r) => r.id === t.roomId)?.name ?? t.roomId;
                     return (
                       <button
                         key={key}
                         type="button"
-                        disabled={done}
-                        onClick={() => {
-                          onAcceptTask(t);
-                          setAddedTasks((prev) => ({ ...prev, [key]: true }));
-                        }}
+                        disabled={done || unavailable || actionsDisabled}
+                        onClick={() => onAcceptTask(msg.id, idx)}
                         className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
                         style={{
                           backgroundColor: ui.surfaceMuted,
                           borderColor: ui.border,
                         }}
                       >
-                        <span className="truncate">
-                          <strong>{roomName}:</strong> {t.title}
+                        <span className="break-words">
+                          <strong>{roomName}:</strong> {parsed.data.title} · {parsed.data.priority}
                         </span>
                         <span
                           className="shrink-0 flex items-center gap-0.5 font-semibold"
                           style={{ color: ui.accent }}
                         >
-                          {done ? (
+                          {unavailable ? 'Room unavailable' : done ? (
                             <>
                               <Check className="w-3 h-3" /> Added
                             </>
@@ -560,44 +571,22 @@ export function FairyChatBox({
               )}
 
               {/* Suggested Note */}
-              {!isUser && msg.suggestedNote && (
-                <button
-                  type="button"
-                  disabled={
-                    Boolean(addedNotes[msg.id]) ||
-                    noteAlreadyInRooms(msg.suggestedNote)
-                  }
-                  onClick={() => {
-                    if (!msg.suggestedNote) return;
-                    onAcceptNote(msg.suggestedNote);
-                    setAddedNotes((prev) => ({ ...prev, [msg.id]: true }));
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
-                  style={{
-                    backgroundColor: ui.surfaceMuted,
-                    borderColor: ui.border,
-                  }}
-                >
-                  <span className="truncate">
-                    Save note: <strong>{msg.suggestedNote.title}</strong>
-                  </span>
-                  <span
-                    className="shrink-0 flex items-center gap-0.5 font-semibold"
-                    style={{ color: ui.accent }}
-                  >
-                    {addedNotes[msg.id] ||
-                    noteAlreadyInRooms(msg.suggestedNote) ? (
-                      <>
-                        <Check className="w-3 h-3" /> Saved
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3 h-3" /> Save
-                      </>
-                    )}
-                  </span>
-                </button>
-              )}
+              {!isUser && msg.suggestedNote && (() => {
+                const parsed = parseSuggestedNote(msg.suggestedNote);
+                if (!parsed.success) return null;
+                const note = parsed.data;
+                const done = noteSuggestionDone({ rooms }, note);
+                const room = rooms.find((entry) => entry.id === note.roomId);
+                return (
+                  <div className="w-full p-2.5 rounded-lg border text-left text-[11px] space-y-2" style={{ backgroundColor: ui.surfaceMuted, borderColor: ui.border }}>
+                    <p>Proposed note for <strong>{room?.name ?? note.roomId}</strong>: <strong>{note.title}</strong></p>
+                    <p className="whitespace-pre-wrap break-words">{note.content}</p>
+                    <button type="button" disabled={done || !room || actionsDisabled} onClick={() => onAcceptNote(msg.id)} className="font-semibold underline disabled:opacity-65" style={{ color: ui.accent }}>
+                      {!room ? 'Room unavailable' : done ? 'Saved' : 'Save note'}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           );
         })}
@@ -617,6 +606,70 @@ export function FairyChatBox({
         )}
       </div>
 
+      <details className="shrink-0 border-t" style={{ borderColor: ui.border, backgroundColor: ui.surfaceMuted }}>
+        <summary className="px-4 py-2 cursor-pointer text-xs font-semibold">Guided goal planning</summary>
+        <div className="px-4 pb-3 space-y-2 max-h-64 overflow-y-auto text-xs">
+          <p>Choose saved items to include as excerpts, then review the draft. “Send selected-only” sends the entire current message, including anything you typed or pasted, but no other room data, profile, tools or conversation history. Changing selections does not update a prepared draft. The regular Send message button uses the broader workflow.</p>
+          <label className="block">Activity
+            <select aria-label="Planning activity" value={planningMode} onChange={(event) => setPlanningMode(event.target.value === 'reflect' ? 'reflect' : 'plan')} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}>
+              <option value="plan">Make a plan</option>
+              <option value="reflect">Reflect and follow up</option>
+            </select>
+          </label>
+          <label className="block">Goal
+            <input aria-label="Planning goal" value={planningGoal} maxLength={PLANNING_GOAL_CHARS} onChange={(event) => setPlanningGoal(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+          </label>
+          {planningMode === 'plan' ? (
+            <label className="block">Timeframe (optional)
+              <input aria-label="Planning timeframe" value={planningTimeframe} maxLength={PLANNING_TIMEFRAME_CHARS} onChange={(event) => setPlanningTimeframe(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+            </label>
+          ) : (
+            <div className="space-y-2">
+              <p>Describe progress or obstacles. This prepares a question; it does not schedule a reminder.</p>
+              <label className="block">Progress
+                <textarea aria-label="Reflection progress" value={reflectionProgress} maxLength={REFLECTION_FIELD_CHARS} onChange={(event) => setReflectionProgress(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+              </label>
+              <label className="block">Obstacles
+                <textarea aria-label="Reflection obstacles" value={reflectionObstacles} maxLength={REFLECTION_FIELD_CHARS} onChange={(event) => setReflectionObstacles(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+              </label>
+              <label className="block">Preferred check-in timeframe (optional)
+                <input aria-label="Reflection check-in timeframe" value={reflectionCheckIn} maxLength={PLANNING_TIMEFRAME_CHARS} onChange={(event) => setReflectionCheckIn(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+              </label>
+            </div>
+          )}
+          <fieldset>
+            <legend>Saved tasks and notes ({chosen.length}/{MAX_PLANNING_ITEMS})</legend>
+            <p>Selected text is copied into the message and may be saved in chat and checkpoints. Long items are truncated.</p>
+            {chosen.length > 0 && <ul aria-label="Selected saved items">{chosen.map((item) => <li key={item.key}>{item.room} · {item.kind} · {item.title} <button type="button" className="underline" aria-label={`Remove ${item.title} from planning selection`} onClick={() => setPlanningSelection((previous) => previous.filter((key) => key !== item.key))}>Remove</button></li>)}</ul>}
+            {missingSelection && <p>A selected item is no longer available. <button type="button" className="underline" onClick={() => setPlanningSelection(chosen.map((item) => item.key))}>Clear unavailable selections</button> before preparing a draft.</p>}
+            {choices.length === 0 && <p>{planningPageIndex === 0 ? 'No saved tasks or notes.' : 'No items on this page; return to a previous page.'}</p>}
+            <div className="max-h-28 overflow-y-auto space-y-1">
+              {choices.map((item) => (
+                <label key={item.key} className="flex items-start gap-1.5 break-all">
+                  <input type="checkbox" checked={planningSelection.includes(item.key)} disabled={!planningSelection.includes(item.key) && planningSelection.length >= MAX_PLANNING_ITEMS} onChange={(event) => setPlanningSelection((previous) => event.target.checked ? [...previous, item.key] : previous.filter((key) => key !== item.key))} />
+                  <span>{item.room} · {item.kind} · {item.title}</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex items-center gap-3 mt-2">
+              <button type="button" disabled={planningPageIndex === 0} onClick={() => setPlanningPageIndex((page) => Math.max(0, page - 1))} className="underline disabled:opacity-50">Previous items</button>
+              <span>Page {planningPageIndex + 1}</span>
+              <button type="button" disabled={!hasMore} onClick={() => setPlanningPageIndex((page) => page + 1)} className="underline disabled:opacity-50">Next items</button>
+            </div>
+          </fieldset>
+          <button type="button" disabled={!planningDraft || Boolean(draft.trim()) || isRunning} onClick={() => { if (planningDraft) setDraft(planningDraft); }} className="underline font-semibold disabled:opacity-50">{planningMode === 'plan' ? 'Prepare planning draft' : 'Prepare reflection draft'}</button>
+          {draft.trim() && <p>Clear the current message before preparing a draft; it will not be overwritten.</p>}
+        </div>
+      </details>
+      {/* Permission is per message and is not persisted or carried into resumed runs. */}
+      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+        <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
+        Allow configured tools to send confirmed profile facts to the model for this message. Results may persist in chat and checkpoints. New reads are disabled on resumed runs.
+      </label>
+      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+        <input type="checkbox" checked={allowProfileProposals} disabled={isRunning} onChange={(event) => setAllowProfileProposals(event.target.checked)} />
+        Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
+      </label>
       {/* Composer */}
       <form
         onSubmit={handleSubmit}
@@ -626,8 +679,9 @@ export function FairyChatBox({
           borderColor: ui.border,
         }}
       >
-        <input
-          type="text"
+        <textarea
+          rows={2}
+          maxLength={4000}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           disabled={isRunning}
@@ -640,9 +694,25 @@ export function FairyChatBox({
           }}
         />
         <button
+          type="button"
+          disabled={isRunning || !draft.trim()}
+          onClick={() => {
+            const message = draft.trim();
+            if (!message || isRunning) return;
+            setDraft('');
+            setAllowConfirmedProfile(false);
+            setAllowProfileProposals(false);
+            onSendScopedPlanning(message);
+          }}
+          className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
+          style={{ borderColor: ui.border, color: ui.text }}
+          title="Send only this message, without room data, profile, tools or chat history"
+        >Send selected-only</button>
+        <button
           type="submit"
           disabled={isRunning || !draft.trim()}
           aria-label="Send message"
+          title="Send with the broader workflow"
           className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
           style={{
             backgroundColor: ui.accent,

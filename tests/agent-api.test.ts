@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
 
 // Deterministic guard state for this isolated test worker.
-delete process.env.GEMINI_API_KEY;
+delete process.env.OPENCODE_API_KEY;
 delete process.env.MANOR_API_TOKEN;
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
@@ -63,7 +63,7 @@ describe('POST /api/agent (F-04)', () => {
     const res = await agentRoute.POST(post(validPayload));
     expect(res.status).toBe(500);
     const text = await res.text();
-    expect(text).toContain('GEMINI_API_KEY');
+    expect(text).toContain('OPENCODE_API_KEY');
     expect(text).not.toContain('at Object');
     expect(text).not.toContain(process.cwd());
   });

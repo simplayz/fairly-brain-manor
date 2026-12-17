@@ -32,6 +32,7 @@ import {
 } from '@/lib/types';
 import { parseWorkflowImport } from '@/lib/application/dto/schemas';
 import { MarkdownText } from './MarkdownText';
+import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone } from '@/lib/application/actions/suggestions';
 
 interface WorkflowDrawerProps {
   workflow: StateGraphWorkflow;
@@ -46,12 +47,9 @@ interface WorkflowDrawerProps {
     goal: string,
     opts?: { mode?: 'chat' | 'workflow' | 'intake' | 'hitl_reply' },
   ) => Promise<void>;
-  onAcceptTask: (task: {
-    title: string;
-    priority: 'low' | 'medium' | 'high';
-    roomId: string;
-  }) => void;
-  onAcceptNote: (note: { title: string; content: string; roomId: string }) => void;
+  onAcceptTask: (messageId: string, index: number) => void;
+  onAcceptNote: (messageId: string) => void;
+  actionsDisabled: boolean;
   onFocusRoom: (roomId: string) => void;
   onClose: () => void;
 }
@@ -78,6 +76,7 @@ export function WorkflowDrawer({
   onRunAgent,
   onAcceptTask,
   onAcceptNote,
+  actionsDisabled,
   onFocusRoom,
   onClose,
 }: WorkflowDrawerProps) {
@@ -108,7 +107,6 @@ export function WorkflowDrawer({
   const dragMovedRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const importRef = useRef<HTMLInputElement | null>(null);
-  const [addedKeys, setAddedKeys] = useState<Set<string>>(new Set());
 
   useEffect(
     () => () => {
@@ -118,12 +116,6 @@ export function WorkflowDrawer({
   );
 
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
-  // Add buttons must survive drawer re-opens and reloads: OR the local
-  // click set with what the rooms already hold (F-13).
-  const taskInRooms = (t: { title: string }) =>
-    rooms.some((r) => r.tasks.some((x) => x.title === t.title));
-  const noteInRooms = (n: { title: string }) =>
-    rooms.some((r) => r.notes.some((x) => x.title === n.title));
   const selectedNode = workflow.nodes.find((n) => n.id === selectedNodeId) ?? null;
 
   const exportedCode =
@@ -851,15 +843,20 @@ export function WorkflowDrawer({
                       </div>
                     )}
 
+                    {msg.role === 'assistant' && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote) ? (
+                      <p role="status" className="text-xs">Actions unavailable while the manor is offline or saving is paused.</p>
+                    ) : null}
                     {/* Suggested Tasks */}
-                    {msg.suggestedTasks && msg.suggestedTasks.length > 0 && (
+                    {msg.role === 'assistant' && msg.suggestedTasks && msg.suggestedTasks.length > 0 && (
                       <div className="pt-2 border-t border-[var(--m-border)] space-y-1.5">
                         <div className="text-[11px] font-medium text-[var(--m-text-muted)]">
                           Suggested Tasks
                         </div>
                         {msg.suggestedTasks.map((t, i) => {
                           const key = `${msg.id}-t-${i}`;
-                          const added = addedKeys.has(key) || taskInRooms(t);
+                          const parsed = parseSuggestedTask(t);
+                          if (!parsed.success) return null;
+                          const added = taskSuggestionDone({ rooms }, parsed.data);
                           const rm = roomMap.get(t.roomId);
                           return (
                             <div
@@ -867,22 +864,19 @@ export function WorkflowDrawer({
                               className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--m-surface-muted)] border border-[var(--m-border)]"
                             >
                               <div className="min-w-0">
-                                <p className="text-xs font-medium text-[var(--m-text)] truncate">
-                                  {t.title}
+                                <p className="text-xs font-medium text-[var(--m-text)] break-words">
+                                  {parsed.data.title}
                                 </p>
                                 <p className="text-[10px] text-[var(--m-text-muted)]">
                                   {rm?.name || t.roomId} · {t.priority}
                                 </p>
                               </div>
                               <button
-                                disabled={added}
-                                onClick={() => {
-                                  onAcceptTask(t);
-                                  setAddedKeys((prev) => new Set(prev).add(key));
-                                }}
+                                disabled={added || !rm || actionsDisabled}
+                                onClick={() => onAcceptTask(msg.id, i)}
                                 className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#6e8a64] text-white hover:bg-[#5e7855] disabled:bg-[#c8c0b4] shrink-0"
                               >
-                                {added ? 'Added' : 'Add Task'}
+                                {!rm ? 'Room unavailable' : added ? 'Added' : 'Add Task'}
                               </button>
                             </div>
                           );
@@ -891,10 +885,11 @@ export function WorkflowDrawer({
                     )}
 
                     {/* Suggested Note */}
-                    {msg.suggestedNote && (() => {
-                      const key = `${msg.id}-note`;
-                      const added = addedKeys.has(key) || noteInRooms(msg.suggestedNote);
-                      const rm = roomMap.get(msg.suggestedNote.roomId);
+                    {msg.role === 'assistant' && msg.suggestedNote && (() => {
+                      const parsed = parseSuggestedNote(msg.suggestedNote);
+                      if (!parsed.success) return null;
+                      const added = noteSuggestionDone({ rooms }, parsed.data);
+                      const rm = roomMap.get(parsed.data.roomId);
                       return (
                         <div className="pt-2 border-t border-[var(--m-border)]">
                           <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--m-surface-muted)] border border-[var(--m-border)]">
@@ -902,19 +897,17 @@ export function WorkflowDrawer({
                               <p className="text-[10px] text-[var(--m-text-muted)]">
                                 Save note to {rm?.name || msg.suggestedNote.roomId}
                               </p>
-                              <p className="text-xs font-medium text-[var(--m-text)] truncate">
-                                {msg.suggestedNote.title}
+                              <p className="text-xs font-medium text-[var(--m-text)] break-words">
+                                {parsed.data.title}
                               </p>
+                              <p className="text-xs whitespace-pre-wrap break-words">{parsed.data.content}</p>
                             </div>
                             <button
-                              disabled={added}
-                              onClick={() => {
-                                onAcceptNote(msg.suggestedNote!);
-                                setAddedKeys((prev) => new Set(prev).add(key));
-                              }}
+                              disabled={added || !rm || actionsDisabled}
+                              onClick={() => onAcceptNote(msg.id)}
                               className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#6e8a64] text-white hover:bg-[#5e7855] disabled:bg-[#c8c0b4] shrink-0"
                             >
-                              {added ? 'Saved' : 'Save Note'}
+                              {!rm ? 'Room unavailable' : added ? 'Saved' : 'Save Note'}
                             </button>
                           </div>
                         </div>
