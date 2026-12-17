@@ -14,6 +14,11 @@ import {
 } from '@/lib/application/dto/schemas';
 import { agentOutputSchema } from '@/lib/application/dto/agent-output';
 import { createChatModel } from '@/lib/ai/model';
+import { CHILD_MODE_SAFE_REPLY } from '@/lib/prompts/child-mode.v1';
+import {
+  CHILD_VISION_FALLBACK,
+  buildChildVisionInstruction,
+} from '@/lib/prompts/child-vision.v1';
 import { withHttpTrace, withSpan, logEvent } from '@/lib/observability/tracing';
 import { getManorCheckpointer } from '@/lib/ai/checkpointer';
 import {
@@ -56,11 +61,30 @@ const NODE_TYPES: GraphNodeType[] = [
   'end',
 ];
 
+/**
+ * Lightweight child-safety backstop for kid-mode runs (P6). The child-mode
+ * prompt already instructs the model to refuse unsafe requests; this scans the
+ * final answer for a small set of clearly unsafe patterns and, on a match,
+ * replaces it with a safe canned reply. Conservative on purpose to avoid
+ * blocking legitimate learning content (e.g. history lessons).
+ */
+const UNSAFE_CHILD_PATTERNS: RegExp[] = [
+  /\b(kill yourself|self[- ]?harm|suicid\w*)\b/i,
+  /\bhow to make (a |an )?(bomb|explosive|weapon)\b/i,
+  /\b(porn|nsfw|sexual\w* content)\b/i,
+];
+
+function containsUnsafeChildContent(text: string): boolean {
+  return UNSAFE_CHILD_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 interface AgentRequestPayload {
   goal: string;
   activeRoomId?: string;
   allowConfirmedProfile?: boolean;
   allowProfileProposals?: boolean;
+  /** When true, apply the child-friendly instruction layer + output guard. */
+  kidMode?: boolean;
   fairy: { name: string; persona: string };
   rooms: ManorRoom[];
   workflow: StateGraphWorkflow;
@@ -72,6 +96,13 @@ interface AgentRequestPayload {
     userReply?: string;
     selectedOption?: string;
   };
+  /**
+   * P9 — a drawing/photo the child shared (data-URL snapshot). Forwarded to a
+   * vision-capable model only when MULTIMODAL_MODEL is configured; otherwise a
+   * graceful, never-crash text fallback is used (the fairy asks the child to
+   * describe the picture in words).
+   */
+  image?: { dataUrl: string; name: string } | null;
 }
 
 function toAgentRunStep(entry: RunLogEntry): AgentRunStep {
@@ -150,7 +181,23 @@ async function handlePost(req: NextRequest) {
   // zod owns structural validation; the interface below is the handler's
   // internal contract for the (already validated) payload.
   const body = parsedPayload.data as unknown as AgentRequestPayload;
-  const goal = body.goal.trim();
+  let goal = body.goal.trim();
+
+  // ---- P9: child drawing / photo input (multimodal) -----------------------
+  // A vision-capable model is opt-in via MULTIMODAL_MODEL. When it is unset we
+  // NEVER try to "see" the picture and NEVER crash — we attach a gentle text
+  // fallback and ask the child to describe it in words. When it is set, the
+  // image is forwarded to the workflow so the synthesizer can include it.
+  const multimodalEnabled = Boolean(process.env.MULTIMODAL_MODEL);
+  let imageForModel: { dataUrl: string; name: string } | null = null;
+  if (body.image && body.kidMode) {
+    if (multimodalEnabled) {
+      imageForModel = body.image;
+      goal = buildChildVisionInstruction(goal, body.image.name);
+    } else {
+      goal = `${CHILD_VISION_FALLBACK}\n\n${buildChildVisionInstruction(goal, body.image.name)}`;
+    }
+  }
 
   const apiKey = process.env.OPENCODE_API_KEY;
   if (!apiKey) {
@@ -214,6 +261,13 @@ async function handlePost(req: NextRequest) {
             activeRoomLabel: activeRoom
               ? `${activeRoom.name} (${activeRoom.id})`
               : 'Manor overview',
+            ...(body.kidMode ? { kidMode: true } : {}),
+            ...(imageForModel && multimodalEnabled
+              ? {
+                  image: imageForModel,
+                  multimodalModel: process.env.MULTIMODAL_MODEL,
+                }
+              : {}),
             ...(body.hitlContext ? { hitlContext: body.hitlContext } : {}),
           },
           onEvent: (event: WorkflowEvent) => {
@@ -303,6 +357,20 @@ async function handlePost(req: NextRequest) {
             : {}),
           threadId,
         };
+
+        // Child-safety output guard (P6): when kid mode is on, replace any
+        // clearly unsafe final answer with a safe canned reply and drop
+        // suggestions. The prompt layer is the primary defense; this is the
+        // backstop before anything reaches the client.
+        if (body.kidMode && containsUnsafeChildContent(donePayload.finalResponse)) {
+          donePayload.finalResponse = CHILD_MODE_SAFE_REPLY;
+          donePayload.suggestedTasks = [];
+          delete (donePayload as { suggestedNote?: unknown }).suggestedNote;
+          delete (donePayload as { suggestedTaskUpdates?: unknown })
+            .suggestedTaskUpdates;
+          delete (donePayload as { suggestedNoteUpdates?: unknown })
+            .suggestedNoteUpdates;
+        }
 
         // Final contract validation (F-06 DTO) before anything reaches the
         // client — graph state is already clamped, so this must hold.

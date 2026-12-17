@@ -14,7 +14,9 @@ import {
   RotateCcw,
   Sparkles,
   Sun,
+  X,
   Sunrise,
+  Type,
   UserRound,
 } from 'lucide-react';
 import {
@@ -61,6 +63,16 @@ import { applyGraphEdit } from '@/lib/application/actions/graph-edit';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 
+/** P10 — gentle, kid-only ambient nudge lines shown when the child goes idle. */
+const IDLE_NUDGE_MS = 3 * 60_000;
+const FAIRY_NUDGES = [
+  "Hi friend! Want to tell me what you're working on? ✨",
+  "Tap the fairy if you'd like a little idea to try. 🌟",
+  "I'm right here whenever you want to explore something new!",
+  'Psst — you can draw me a picture and I can help with it! 🎨',
+  "What's one small thing you'd like to learn today? 📚",
+];
+
 export function ManorApp() {
   const viewportRef = useRef<ManorViewportHandle | null>(null);
   const [state, setState] = useState<ManorState>(DEFAULT_MANOR_STATE);
@@ -89,6 +101,89 @@ export function ManorApp() {
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  // MVP child-friendliness: kid mode is on by default; a one-time tour helps
+  // first-time (child) users discover the fairy + rooms.
+  const [kidMode, setKidMode] = useState(true);
+  const [showTour, setShowTour] = useState(false);
+  // P8: larger, more readable text for children / touch devices (default off).
+  const [comfortableText, setComfortableText] = useState(false);
+  // P7: transient celebration state drives the fairy's existing 'happy' expression.
+  const [celebrating, setCelebrating] = useState(false);
+  const celebrateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Show the first-run tour once, until the child dismisses it (localStorage flag).
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem('manor.tourDone')) setShowTour(true);
+    } catch {
+      setShowTour(true);
+    }
+  }, []);
+
+  // P7: briefly show the happy/celebration expression + sparkle burst on kid wins.
+  const celebrate = useCallback(() => {
+    if (!kidMode) return;
+    setCelebrating(true);
+    if (celebrateTimer.current) clearTimeout(celebrateTimer.current);
+    celebrateTimer.current = setTimeout(() => setCelebrating(false), 2000);
+  }, [kidMode]);
+
+  useEffect(() => {
+    return () => {
+      if (celebrateTimer.current) clearTimeout(celebrateTimer.current);
+    };
+  }, []);
+
+  // P10: ambient idle fairy nudges — gentle, kid-only, ≤1 every ~3 min, and
+  // always dismissible. Pure CSS float animation; JS only decides *when* to
+  // show one and advances the queue.
+  const [nudge, setNudge] = useState<string | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastNudgeAtRef = useRef<number>(0);
+  const nudgeSeedRef = useRef<number>(-1);
+
+  const markActivity = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    // Dismissing/re-engaging clears any current nudge.
+    setNudge((cur) => (cur ? null : cur));
+  }, []);
+
+  useEffect(() => {
+    if (!kidMode) {
+      setNudge(null);
+      return;
+    }
+    const onActivity = () => markActivity();
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity);
+    const tick = window.setInterval(() => {
+      const now = Date.now();
+      const idleFor = now - lastActivityRef.current;
+      const sinceLastNudge = now - lastNudgeAtRef.current;
+      // Only nudge when idle long enough AND enough cooldown since the last one,
+      // and never while the fairy is busy or celebrating.
+      if (
+        idleFor >= IDLE_NUDGE_MS &&
+        sinceLastNudge >= IDLE_NUDGE_MS &&
+        !isRunningAgent &&
+        !celebrating
+      ) {
+        let idx = Math.floor(Math.random() * FAIRY_NUDGES.length);
+        if (FAIRY_NUDGES.length > 1 && idx === nudgeSeedRef.current) {
+          idx = (idx + 1) % FAIRY_NUDGES.length;
+        }
+        nudgeSeedRef.current = idx;
+        lastNudgeAtRef.current = now;
+        setNudge(FAIRY_NUDGES[idx]);
+      }
+    }, 30_000);
+    return () => {
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.clearInterval(tick);
+    };
+  }, [kidMode, isRunningAgent, celebrating, markActivity]);
+
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
   /** Monotonic base revision from the last GET/PUT (optimistic concurrency). */
@@ -115,9 +210,11 @@ export function ManorApp() {
     ? 'curious'
     : isRunningAgent
       ? 'thinking'
-      : fairyChatOpen
+      : celebrating
         ? 'happy'
-        : 'normal';
+        : fairyChatOpen
+          ? 'happy'
+          : 'normal';
 
   // 1. Hydrate state from SQLite on mount (and on explicit Retry).
   //    Auto-save is armed ONLY by a successful 2xx parse (F-02).
@@ -592,6 +689,8 @@ export function ManorApp() {
         skipUserBubble?: boolean;
         allowConfirmedProfile?: boolean;
         allowProfileProposals?: boolean;
+        /** P9: a drawing/photo the child shared (data URL). */
+        image?: { dataUrl: string; name: string } | null;
       },
     ) => {
       setIsRunningAgent(true);
@@ -623,6 +722,8 @@ export function ManorApp() {
             rooms: state.rooms,
             workflow: state.workflow,
             mode: opts?.mode ?? 'intake',
+            kidMode,
+            ...(opts?.image ? { image: opts.image } : {}),
             ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
             ...(opts?.resume ? { resume: opts.resume } : {}),
             ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
@@ -748,6 +849,8 @@ export function ManorApp() {
           }
           if (eventType === 'done') {
             resultRef.done = data as typeof resultRef.done;
+            // P7: celebrate a finished run so learning feels rewarding.
+            celebrate();
             return;
           }
           if (eventType === 'error') {
@@ -819,7 +922,7 @@ export function ManorApp() {
         setIsRunningAgent(false);
       }
     },
-    [activeRoomId, state.fairy, state.rooms, state.workflow],
+    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode, celebrate],
   );
 
   const handleScopedPlanning = useCallback(async (message: string) => {
@@ -937,26 +1040,30 @@ export function ManorApp() {
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'task', messageId, index }, id, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   const handleAcceptNote = useCallback((messageId: string) => {
     if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const id = `note-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   const handleAcceptTaskUpdate = useCallback((messageId: string, index: number) => {
     if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedUpdate(prev, { type: 'taskUpdate', messageId, index }, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   const handleAcceptNoteUpdate = useCallback((messageId: string, index: number) => {
     if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedUpdate(prev, { type: 'noteUpdate', messageId, index }, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   /** Diff-reviewed xyflow fence rewrite; pure update + revision-checked autosave. */
   const handleApplyGraphEdit = useCallback((messageId: string, originalSource: string, newSource: string) => {
@@ -1017,7 +1124,7 @@ export function ManorApp() {
   const ui = activeTheme.ui;
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden"
+      className={`relative w-screen h-screen overflow-hidden${comfortableText ? ' text-comfortable' : ''}`}
       style={
         {
           // Theme tokens as CSS variables so every fixed-position drawer can
@@ -1187,7 +1294,7 @@ export function ManorApp() {
           isRunning={isRunningAgent}
           theme={activeTheme}
           hasPendingHitl={hasPendingHitl}
-          onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals })}
+          onSendMessage={(goal, allowConfirmedProfile, allowProfileProposals, image) => void handleRunAgent(goal, { mode: 'intake', allowConfirmedProfile, allowProfileProposals, image })}
           onSendScopedPlanning={(message) => void handleScopedPlanning(message)}
           onResolveHitl={handleResolveHitl}
           onDismissHitl={handleDismissHitl}
@@ -1204,7 +1311,58 @@ export function ManorApp() {
             setOpenDrawer('workflow');
           }}
           onClose={() => setFairyChatOpen(false)}
+          kidMode={kidMode}
         />
+      )}
+
+      {/* First-run tour (MVP child-friendliness): one-time, dismissible, CSS-only. */}
+      {showTour && (
+        <div
+          role="dialog"
+          aria-label="Welcome tour"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(40,30,40,0.55)' }}
+          onClick={() => {
+            setShowTour(false);
+            try {
+              localStorage.setItem('manor.tourDone', '1');
+            } catch {
+              /* ignore */
+            }
+          }}
+        >
+          <div
+            className="w-[min(420px,calc(100vw-2rem))] rounded-2xl border shadow-2xl p-5 space-y-3"
+            style={{
+              backgroundColor: activeTheme.ui.surface,
+              borderColor: activeTheme.ui.border,
+              color: activeTheme.ui.text,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="font-display text-lg font-semibold">Welcome to Storybook Manor! 👋</h2>
+            <ul className="space-y-2 text-[13px] leading-relaxed">
+              <li>🌟 <strong>Tap me (the fairy)</strong> to ask anything and get help.</li>
+              <li>🏠 <strong>Tap a room</strong> to open its notes, tasks, and treasures.</li>
+              <li>📚 Ask for homework help, fun facts, or a story — I&apos;m here to learn with you!</li>
+            </ul>
+            <button
+              type="button"
+              onClick={() => {
+                setShowTour(false);
+                try {
+                  localStorage.setItem('manor.tourDone', '1');
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="w-full py-2.5 rounded-xl text-[13px] font-semibold tap-target"
+              style={{ backgroundColor: activeTheme.ui.accent, color: activeTheme.ui.accentText }}
+            >
+              Got it! Let&apos;s explore
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Unified Collapsible Bottom Control Dock (zero backdrop-filter over WebGL) */}
@@ -1291,6 +1449,22 @@ export function ManorApp() {
           )}
         </button>
 
+        <button
+          type="button"
+          onClick={() => setComfortableText((v) => !v)}
+          aria-pressed={comfortableText}
+          title="Bigger, easier-to-read text (P8)"
+          className="px-3 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1 shadow-sm transition-opacity hover:opacity-90 tap-target"
+          style={{
+            backgroundColor: comfortableText ? activeTheme.ui.accent : activeTheme.ui.dockBg,
+            borderColor: activeTheme.ui.border,
+            color: comfortableText ? activeTheme.ui.accentText : activeTheme.ui.textMuted,
+          }}
+        >
+          <Type className="w-3.5 h-3.5" />
+          Big Text
+        </button>
+
         {dockOpen && (
           <nav
             aria-label="Manor controls"
@@ -1314,7 +1488,7 @@ export function ManorApp() {
                 <button
                   key={fv.id}
                   onClick={() => setFloorView(fv.id as FloorViewMode)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90 tap-target"
                   style={
                     floorView === fv.id
                       ? {
@@ -1520,6 +1694,42 @@ export function ManorApp() {
           </nav>
         )}
       </div>
+
+      {/* P10 — ambient idle fairy nudge: gentle, dismissible, kid-only. */}
+      {nudge && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fairy-nudge fixed bottom-24 left-5 z-30 max-w-xs rounded-2xl px-4 py-3 shadow-lg text-[13px] leading-snug flex items-start gap-2 animate-nudge-in"
+          style={{ backgroundColor: ui.surface, color: ui.text, border: `1px solid ${ui.border}` }}
+        >
+          <span aria-hidden className="text-base leading-none">🧚</span>
+          <span className="flex-1">{nudge}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setNudge(null);
+              markActivity();
+            }}
+            aria-label="Dismiss nudge"
+            className="tap-target -mr-1 -mt-1 p-1 rounded hover:bg-current/10"
+            style={{ color: ui.textMuted }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* P7 verify — brief praise micro-toast on a kid win (shares the
+          celebrate() 2s window, so it fades automatically with the sparkles). */}
+      {celebrating && kidMode && (
+        <div
+          className="fixed bottom-28 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 shadow-lg text-[13px] font-semibold animate-praise-pop"
+          style={{ backgroundColor: ui.accent, color: ui.accentText }}
+        >
+          Nice job! ✨
+        </div>
+      )}
     </div>
   );
 }

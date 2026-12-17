@@ -21,6 +21,8 @@ export const CHANGELOG: { version: string; date: string; notes: string }[] = [
   },
 ];
 
+import { buildChildModeInstruction } from './child-mode.v1';
+
 /** Escape prompt delimiter syntax; this is not a complete prompt-injection defense. */
 function untrustedText(value: string, max: number): string {
   const escaped = value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
@@ -46,6 +48,8 @@ export interface SupervisorPromptParams {
   mode: 'chat' | 'workflow' | 'intake' | 'hitl_reply';
   hasHitlReply: boolean;
   hasReviewNode: boolean;
+  /** When true, append the child-friendly instruction layer. */
+  kidMode?: boolean;
 }
 
 /**
@@ -94,7 +98,7 @@ No suggestedTasks or suggestedNote in this output.
 
 Few-shot example 2 — specific goal runs fully:
 Input: goal="Summarize my library notes about gardening", mode="intake".
-Output JSON: {"needsHumanInput":false,"finalResponse":"## Gardening notes\\n- **Compost ratios:** 3 parts browns to 1 green.\\n- **Watering:** early morning, 2x weekly.\\n- **Next task:** order seed trays before Friday.","steps":[{"nodeId":"router","nodeLabel":"Triage Router","summary":"Routed goal to the Research Librarian.","output":"route=research"},{"nodeId":"librarian","nodeLabel":"Research Librarian","summary":"Found 4 gardening notes in Library Hall.","output":"Cited compost and watering notes."}],"suggestedTasks":[{"title":"Order seed trays before Friday","priority":"medium","roomId":"library"}]}`;
+Output JSON: {"needsHumanInput":false,"finalResponse":"## Gardening notes\\n- **Compost ratios:** 3 parts browns to 1 green.\\n- **Watering:** early morning, 2x weekly.\\n- **Next task:** order seed trays before Friday.","steps":[{"nodeId":"router","nodeLabel":"Triage Router","summary":"Routed goal to the Research Librarian.","output":"route=research"},{"nodeId":"librarian","nodeLabel":"Research Librarian","summary":"Found 4 gardening notes in Library Hall.","output":"Cited compost and watering notes."}],"suggestedTasks":[{"title":"Order seed trays before Friday","priority":"medium","roomId":"library"}]}` + buildChildModeInstruction(p.kidMode);
 }
 
 export interface SupervisorUserPromptParams {

@@ -11,6 +11,8 @@ Prompts are versioned TypeScript modules under `lib/prompts/` (AGENTS §3.5). Fo
 | `synthesizer.v2.ts` | Final answer and structured suggestion pass; extracts edits to existing tasks/notes alongside new drafts, using bounded room context (ids + exact titles) | Metadata: 30 s, 1,600 output tokens, 4,000 answer characters; extraction room context capped at 6,000 characters |
 | `room-context.v2.ts` | Escaped room summaries and model findings for workflow prompts | 4,000 characters per complete room wrapper, 16,000 aggregate characters |
 | `planning.v1.ts` | Stateless selected-only planning system instruction | 4,000 response characters; request message is limited separately |
+| `child-mode.v1.ts` | Child-friendly instruction layer (P1–P6): kid-simplified voice, learning framing, and a safety output-guard hint; appended for kid-mode runs without altering `<untrusted_*>` room-data delimiters | Appended only when `kidMode` is set; pairs with the route-level `CHILD_MODE_SAFE_REPLY` backstop |
+| `child-vision.v1.ts` | Child vision instruction layer (P9): guidance when a child shares a drawing/photo, plus `CHILD_VISION_FALLBACK` text used when no vision model is configured | Appended only when `kidMode` and an `image` are present; image is forwarded to the model only when `MULTIMODAL_MODEL` is set |
 
 `supervisor.v1.ts`, `subagent.v1.ts`, `synthesizer.v1.ts` and `room-context.ts` are retained but are not the active workflow imports. The shared `createChatModel` configuration defaults to OpenCode Go `deepseek-v4.1-flash`, temperature 0.2, 1,600 max tokens, 30-second provider timeout and no retries; prompt metadata does not by itself prove a provider applies every per-role setting. `OPENCODE_API_KEY` is required. Live provider behavior has not been verified in this environment.
 
@@ -33,3 +35,5 @@ Prompts are versioned TypeScript modules under `lib/prompts/` (AGENTS §3.5). Fo
 | `synthesizer.v2` | Adds task/note update suggestions and bounded room context (room ids + exact existing titles) to the structured extraction pass; every entry is still re-validated server-side. |
 | `planning.v1` | Adds a fixed instruction for stateless selected-only planning and reflection. |
 | `supervisor.v1`, `subagent.v1`, `synthesizer.v1` | Original extracted workflow prompt versions; retained in the repository. |
+| `child-mode.v1` | Initial child-friendly layer: kid tone, learning framing, safety-guard hint, and `CHILD_MODE_SAFE_REPLY` backstop constant. |
+| `child-vision.v1` | Initial child vision layer: `CHILD_VISION_FALLBACK` plus `buildChildVisionInstruction()` for shared drawings/photos; paired with the `MULTIMODAL_MODEL` gate in `app/api/agent/route.ts`. |

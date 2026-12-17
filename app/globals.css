@@ -39,3 +39,72 @@ body {
 .manor-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(94, 76, 61, 0.4);
 }
+
+/* Accessibility (P8): comfortable text scale for children / early readers / touch.
+   Targets the exact Tailwind arbitrary-size utilities used across chat + drawers
+   and scales them up only when an ancestor carries .text-comfortable. */
+.text-comfortable .text-\[10px\] {
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+}
+.text-comfortable .text-\[11px\] {
+  font-size: 13px !important;
+  line-height: 1.5 !important;
+}
+.text-comfortable .text-\[12px\] {
+  font-size: 14px !important;
+  line-height: 1.55 !important;
+}
+.text-comfortable .text-\[13px\] {
+  font-size: 15px !important;
+  line-height: 1.55 !important;
+}
+
+/* Accessibility (P8): minimum 44px tap target for primary touch actions. */
+.tap-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* P10: ambient idle fairy nudge — gentle CSS-only float-in. The component
+   decides *when* to show; the animation is pure CSS so no JS frame loop runs. */
+@keyframes nudge-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-nudge-in {
+  animation: nudge-in 320ms ease-out both;
+}
+
+@keyframes praise-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.92);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-praise-pop {
+  animation: praise-pop 240ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-nudge-in,
+  .animate-praise-pop {
+    animation: none;
+  }
+}

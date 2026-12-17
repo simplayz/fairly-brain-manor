@@ -20,6 +20,7 @@ import type { FilesystemPermission } from 'deepagents';
 import type { AgentMiddleware } from 'langchain';
 import type { StructuredTool } from '@langchain/core/tools';
 import { ManorReadOnlyBackend } from '@/lib/adapters/vfs/manor-backend';
+import { createChatModel } from '@/lib/ai/model';
 import { z } from 'zod';
 import { withSpan, logEvent } from '@/lib/observability/tracing';
 import { wrapToolResult } from '@/lib/application/workflow/tool-result';
@@ -172,6 +173,12 @@ export interface CompileManorWorkflowOptions {
       userReply?: string;
       selectedOption?: string;
     };
+    /** When true, append the child-friendly instruction layer (MVP child mode). */
+    kidMode?: boolean;
+    /** P9 — child drawing/photo (data URL) forwarded to a vision-capable model. */
+    image?: { dataUrl: string; name: string };
+    /** P9 — model override used only when a vision model is enabled server-side. */
+    multimodalModel?: string;
   };
   /** Trusted server factory creates tools scoped to the executing node’s room. */
   roomTools?: (roomId: string) => Record<string, AnyTool>;
@@ -347,6 +354,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       mode: promptContext.mode,
       hasHitlReply: Boolean(hitlContext),
       hasReviewNode,
+      kidMode: promptContext.kidMode,
     });
     const prompt = buildSupervisorUserPrompt({
       goal,
@@ -681,21 +689,37 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         })
         .join('\n\n');
 
+      const userPrompt = buildSynthesizerUserPrompt({
+        goal: state.goal,
+        route: state.route,
+        findingsBlock,
+        roomNames: rooms.map((r) => r.name),
+      });
+      // P9 — when a child drawing/photo was shared and a vision model is
+      // enabled, attach the image as a content part so the model can see it.
+      // Text-only runs (the default) keep a plain string prompt.
+      const userContent = promptContext.image
+        ? [
+            { type: 'text', text: userPrompt },
+            {
+              type: 'image_url',
+              image_url: { url: promptContext.image.dataUrl },
+            },
+          ]
+        : userPrompt;
       const messages: BaseMessage[] = [
-        new SystemMessage(buildSynthesizerSystemInstruction()),
-        new HumanMessage(
-          buildSynthesizerUserPrompt({
-            goal: state.goal,
-            route: state.route,
-            findingsBlock,
-            roomNames: rooms.map((r) => r.name),
-          }),
-        ),
+        new SystemMessage(buildSynthesizerSystemInstruction(promptContext.kidMode)),
+        new HumanMessage(userContent),
       ];
 
       // Phase 1: stream the markdown answer — real `token` events (F-01).
+      // P9 — use the vision model override when one is configured for images.
+      const synthModel =
+        promptContext.multimodalModel && promptContext.image
+          ? createChatModel({ model: promptContext.multimodalModel })
+          : model;
       const signal = AbortSignal.timeout(SYNTHESIZER_PROMPT_META.timeoutMs);
-      const stream = await model.stream(messages, { signal });
+      const stream = await synthModel.stream(messages, { signal });
       let answer = '';
       for await (const chunk of stream) {
         const text = messageText((chunk as { content?: unknown }).content);

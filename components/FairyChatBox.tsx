@@ -12,6 +12,7 @@ import {
   Paperclip,
   Plus,
   Send,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -30,7 +31,12 @@ interface FairyChatBoxProps {
   isRunning: boolean;
   theme: ManorThemePreset;
   hasPendingHitl: boolean;
-  onSendMessage: (goal: string, allowConfirmedProfile: boolean, allowProfileProposals: boolean) => void;
+  onSendMessage: (
+    goal: string,
+    allowConfirmedProfile: boolean,
+    allowProfileProposals: boolean,
+    image?: { dataUrl: string; name: string } | null,
+  ) => void;
   onSendScopedPlanning: (message: string) => void;
   onResolveHitl: (
     messageId: string,
@@ -50,13 +56,28 @@ interface FairyChatBoxProps {
   onFocusRoom: (roomId: string) => void;
   onOpenWorkflow: () => void;
   onClose: () => void;
+  /** When true, advanced power-user controls start hidden (revealed via toggle). */
+  kidMode?: boolean;
 }
 
 const STARTER_PROMPTS = [
-  'Plan my week (ask me first)',
-  'Organize my Vault inbox links',
-  'Summarize Library notes into tasks',
+  'Help me with my homework',
+  'Tell me a fun fact about space',
+  'Make up a story with me',
+  'Teach me something new',
 ];
+
+/** Strip markdown down to speakable plain text for the read-aloud button. */
+function plainTextFromMarkdown(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_~|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export function FairyChatBox({
   fairy,
@@ -79,30 +100,56 @@ export function FairyChatBox({
   onFocusRoom,
   onOpenWorkflow,
   onClose,
+  kidMode = true,
 }: FairyChatBoxProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [svgError, setSvgError] = useState<string | null>(null);
-  const handleSvgFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const [pendingImage, setPendingImage] = useState<{ dataUrl: string; name: string } | null>(null);
+
+  // P9: accept a drawing/photo (png/jpg/webp) or a diagram (svg).
+  const handleFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
     input.value = '';
     setSvgError(null);
     if (!file) return;
-    if (file.size > 100_000) {
-      setSvgError('SVG file is too large; the limit is 16,000 characters.');
+    const isSvg =
+      file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
+    if (isSvg) {
+      if (file.size > 100_000) {
+        setSvgError('SVG file is too large; the limit is 16,000 characters.');
+        return;
+      }
+      void file
+        .text()
+        .then((text) => {
+          const validation = validateSvgSource(text);
+          if (!validation.ok) {
+            setSvgError(validation.reason);
+            return;
+          }
+          onAttachSvg(text.trimEnd());
+        })
+        .catch(() => setSvgError('Could not read this file.'));
       return;
     }
-    void file
-      .text()
-      .then((text) => {
-        const validation = validateSvgSource(text);
-        if (!validation.ok) {
-          setSvgError(validation.reason);
-          return;
-        }
-        onAttachSvg(text.trimEnd());
-      })
-      .catch(() => setSvgError('Could not read this file.'));
+    const okImage = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+    if (!okImage) {
+      setSvgError('Please attach a PNG, JPG, WebP, or SVG file.');
+      return;
+    }
+    if (file.size > 5_000_000) {
+      setSvgError('That picture is too big — please use one under 5 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPendingImage({ dataUrl: reader.result, name: file.name });
+      }
+    };
+    reader.onerror = () => setSvgError('Could not read this file.');
+    reader.readAsDataURL(file);
   };
   const ui = theme.ui;
   const [draft, setDraft] = useState('');
@@ -129,6 +176,40 @@ export function FairyChatBox({
   const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
+  // Advanced (grown-up) controls start hidden in kid mode; a toggle reveals them.
+  const [showAdvanced, setShowAdvanced] = useState(!kidMode);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const toggleSpeak = (id: string, text: string) => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    if (speakingId === id) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(plainTextFromMarkdown(text));
+    utter.rate = 0.95;
+    utter.pitch = 1.05;
+    const voices = window.speechSynthesis.getVoices();
+    const preferred = voices.find((v) =>
+      /child|kid|female|woman|samantha|google us english|en-US/i.test(v.name),
+    );
+    if (preferred) utter.voice = preferred;
+    utter.onend = () => setSpeakingId(null);
+    utter.onerror = () => setSpeakingId(null);
+    setSpeakingId(id);
+    window.speechSynthesis.speak(utter);
+  };
+
   useEffect(() => {
     const el = scrollRef.current;
     if (el) {
@@ -141,7 +222,8 @@ export function FairyChatBox({
     const trimmed = draft.trim();
     if (!trimmed || isRunning) return;
     setDraft('');
-    onSendMessage(trimmed, allowConfirmedProfile, allowProfileProposals);
+    onSendMessage(trimmed, allowConfirmedProfile, allowProfileProposals, pendingImage);
+    setPendingImage(null);
     setAllowConfirmedProfile(false);
     setAllowProfileProposals(false);
   };
@@ -208,15 +290,27 @@ export function FairyChatBox({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {showAdvanced && (
+            <button
+              type="button"
+              onClick={onOpenWorkflow}
+              title="Open workflow editor"
+              className="px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:opacity-80 transition-opacity"
+              style={{ backgroundColor: ui.chipBg, color: ui.text }}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              Graph
+            </button>
+          )}
           <button
             type="button"
-            onClick={onOpenWorkflow}
-            title="Open LangGraph workflow editor"
+            onClick={() => setShowAdvanced((v) => !v)}
+            title={showAdvanced ? 'Hide advanced controls' : 'Show advanced controls'}
             className="px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:opacity-80 transition-opacity"
             style={{ backgroundColor: ui.chipBg, color: ui.text }}
           >
-            <GitBranch className="w-3.5 h-3.5" />
-            Graph
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Grown-ups
           </button>
           <button
             type="button"
@@ -262,7 +356,7 @@ export function FairyChatBox({
                 type="button"
                 disabled={isRunning}
                 onClick={() => { onSendMessage(starter, allowConfirmedProfile, allowProfileProposals); setAllowConfirmedProfile(false); setAllowProfileProposals(false); }}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50"
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50 tap-target"
                 style={{
                   backgroundColor: ui.chipBg,
                   borderColor: ui.border,
@@ -301,11 +395,23 @@ export function FairyChatBox({
                     {msg.content}
                   </p>
                 ) : (
-                  <MarkdownText
-                    content={msg.content}
-                    isDark={ui.isDark}
-                    graphEdit={{ messageId: msg.id, disabled: actionsDisabled, onApply: onApplyGraphEdit }}
-                  />
+                  <>
+                    <MarkdownText
+                      content={msg.content}
+                      isDark={ui.isDark}
+                      graphEdit={{ messageId: msg.id, disabled: actionsDisabled, onApply: onApplyGraphEdit }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => toggleSpeak(msg.id, msg.content)}
+                      aria-label={speakingId === msg.id ? 'Stop reading aloud' : 'Read aloud'}
+                      title={speakingId === msg.id ? 'Stop' : 'Read aloud'}
+                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-1 hover:opacity-80 transition-opacity"
+                      style={{ backgroundColor: ui.chipBg, color: ui.textMuted }}
+                    >
+                      {speakingId === msg.id ? '🔇 Stop' : '🔊 Read'}
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -524,7 +630,7 @@ export function FairyChatBox({
                               chosenLabel,
                             );
                           }}
-                          className="flex-1 py-2 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                          className="flex-1 py-2 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50 tap-target"
                           style={{
                             backgroundColor: ui.hitlAccent,
                             color: ui.hitlAccentText,
@@ -537,7 +643,7 @@ export function FairyChatBox({
                           type="button"
                           disabled={isRunning}
                           onClick={() => onDismissHitl(msg.id)}
-                          className="py-2 px-3 rounded-lg text-[12px] font-medium border hover:opacity-80 disabled:opacity-50"
+                          className="py-2 px-3 rounded-lg text-[12px] font-medium border hover:opacity-80 disabled:opacity-50 tap-target"
                           style={{
                             backgroundColor: ui.surface,
                             borderColor: ui.border,
@@ -581,7 +687,7 @@ export function FairyChatBox({
                         type="button"
                         disabled={done || unavailable || actionsDisabled}
                         onClick={() => onAcceptTask(msg.id, idx)}
-                        className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
+                        className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65 tap-target"
                         style={{
                           backgroundColor: ui.surfaceMuted,
                           borderColor: ui.border,
@@ -621,7 +727,7 @@ export function FairyChatBox({
                   <div className="w-full p-2.5 rounded-lg border text-left text-[11px] space-y-2" style={{ backgroundColor: ui.surfaceMuted, borderColor: ui.border }}>
                     <p>Proposed note for <strong>{room?.name ?? note.roomId}</strong>: <strong>{note.title}</strong></p>
                     <p className="whitespace-pre-wrap break-words">{note.content}</p>
-                    <button type="button" disabled={done || !room || actionsDisabled} onClick={() => onAcceptNote(msg.id)} className="font-semibold underline disabled:opacity-65" style={{ color: ui.accent }}>
+                    <button type="button" disabled={done || !room || actionsDisabled} onClick={() => onAcceptNote(msg.id)} className="font-semibold underline disabled:opacity-65 tap-target" style={{ color: ui.accent }}>
                       {!room ? 'Room unavailable' : done ? 'Saved' : 'Save note'}
                     </button>
                   </div>
@@ -770,14 +876,18 @@ export function FairyChatBox({
         </div>
       </details>
       {/* Permission is per message and is not persisted or carried into resumed runs. */}
-      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
-        <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
-        Allow configured tools to send confirmed profile facts to the model for this message. Results may persist in chat and checkpoints. New reads are disabled on resumed runs.
-      </label>
-      <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
-        <input type="checkbox" checked={allowProfileProposals} disabled={isRunning} onChange={(event) => setAllowProfileProposals(event.target.checked)} />
-        Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
-      </label>
+      {showAdvanced && (
+        <>
+          <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+            <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
+            Allow configured tools to send confirmed profile facts to the model for this message. Results may persist in chat and checkpoints. New reads are disabled on resumed runs.
+          </label>
+          <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
+            <input type="checkbox" checked={allowProfileProposals} disabled={isRunning} onChange={(event) => setAllowProfileProposals(event.target.checked)} />
+            Allow configured tools to propose profile changes for this message. You must approve each change in Profile; new proposals are disabled on UI resumes.
+          </label>
+        </>
+      )}
       {/* Composer */}
       {svgError && (
         <p role="alert" className="px-4 py-1 text-xs" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
@@ -795,22 +905,42 @@ export function FairyChatBox({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".svg,image/svg+xml"
+          accept="image/png,image/jpeg,image/webp,image/svg+xml"
           className="hidden"
-          aria-label="Attach SVG file"
-          onChange={handleSvgFile}
+          aria-label="Attach a picture, drawing, or diagram"
+          onChange={handleFile}
         />
         <button
           type="button"
           disabled={isRunning || actionsDisabled}
           onClick={() => fileInputRef.current?.click()}
-          aria-label="Attach SVG file"
-          title="Attach a local .svg file to the chat"
+          aria-label="Attach a picture or drawing"
+          title="Attach a picture, drawing, or diagram (PNG, JPG, WebP, SVG)"
           className="p-2.5 rounded-xl border hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
           style={{ borderColor: ui.border, color: ui.text }}
         >
           <Paperclip className="w-4 h-4" />
         </button>
+        {pendingImage && (
+          <div className="flex items-center gap-2 px-2 py-1 shrink-0">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={pendingImage.dataUrl}
+              alt={pendingImage.name}
+              className="w-9 h-9 rounded-md object-cover border"
+              style={{ borderColor: ui.border }}
+            />
+            <button
+              type="button"
+              onClick={() => setPendingImage(null)}
+              aria-label="Remove attached picture"
+              className="p-1 rounded hover:opacity-80"
+              style={{ color: ui.textMuted }}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <textarea
           rows={2}
           maxLength={4000}
@@ -825,27 +955,29 @@ export function FairyChatBox({
             color: ui.text,
           }}
         />
-        <button
-          type="button"
-          disabled={isRunning || !draft.trim()}
-          onClick={() => {
-            const message = draft.trim();
-            if (!message || isRunning) return;
-            setDraft('');
-            setAllowConfirmedProfile(false);
-            setAllowProfileProposals(false);
-            onSendScopedPlanning(message);
-          }}
-          className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
-          style={{ borderColor: ui.border, color: ui.text }}
-          title="Send only this message, without room data, profile, tools or chat history"
-        >Send selected-only</button>
+          {showAdvanced && (
+            <button
+              type="button"
+              disabled={isRunning || !draft.trim()}
+              onClick={() => {
+                const message = draft.trim();
+                if (!message || isRunning) return;
+                setDraft('');
+                setAllowConfirmedProfile(false);
+                setAllowProfileProposals(false);
+                onSendScopedPlanning(message);
+              }}
+              className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
+              style={{ borderColor: ui.border, color: ui.text }}
+              title="Send only this message, without room data, profile, tools or chat history"
+            >Send selected-only</button>
+          )}
         <button
           type="submit"
           disabled={isRunning || !draft.trim()}
           aria-label="Send message"
           title="Send with the broader workflow"
-          className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+          className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 tap-target"
           style={{
             backgroundColor: ui.accent,
             color: ui.accentText,

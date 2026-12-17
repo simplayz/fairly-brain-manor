@@ -215,6 +215,8 @@ export const agentRequestPayloadSchema = z
     activeRoomId: z.string().max(80).optional(),
     allowConfirmedProfile: z.boolean().optional(),
     allowProfileProposals: z.boolean().optional(),
+    /** When true, apply the child-friendly instruction layer + output guard. */
+    kidMode: z.boolean().optional(),
     fairy: fairyEntrySchema,
     rooms: z.array(roomEntrySchema).min(1).max(MAX_ROOMS),
     workflow: workflowEntrySchema,
@@ -241,6 +243,21 @@ export const agentRequestPayloadSchema = z
         questionTitle: z.string().max(200),
         userReply: z.string().max(MAX_HITL_REPLY_CHARS).optional(),
         selectedOption: z.string().max(200).optional(),
+      })
+      .optional(),
+    /**
+     * P9 — child drawing/photo input. A data-URL snapshot of an image the
+     * child shared (PNG/JPG/WebP/SVG, client-bounded to 5 MB). The whole
+     * agent POST is already bounded by MAX_AGENT_POST_BYTES, so an oversized
+     * attachment fails fast as a 413 before this field is reached.
+     */
+    image: z
+      .looseObject({
+        dataUrl: z
+          .string()
+          .max(2_000_000)
+          .regex(/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/, 'image must be a base64 data URL'),
+        name: z.string().max(200),
       })
       .optional(),
   })
