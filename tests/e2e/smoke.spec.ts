@@ -457,7 +457,7 @@ test('XYFlow graph data renders read-only with viewport controls and survives re
   await expect(nodes).toHaveCount(2);
   await expect(nodes.first()).toContainText('<img src=x onerror=alert(1)>');
   expect(await nodes.locator('img, script, a').count()).toBe(0);
-  expect(await canvas.locator('.react-flow__edge').count()).toBe(1);
+  await expect(canvas.locator('.react-flow__edge')).toHaveCount(1);
   const firstPosition = await nodes.first().getAttribute('style');
   const viewport = canvas.locator('.react-flow__viewport');
   const beforeZoom = await viewport.getAttribute('style');
@@ -474,4 +474,68 @@ test('XYFlow graph data renders read-only with viewport controls and survives re
   await expect(page.getByRole('button', { name: 'Show graph', exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Show graph', exact: true }).first().click();
   await expect(page.getByRole('region', { name: /Interactive graph visualization/ }).locator('.react-flow__node')).toHaveCount(2);
+});
+
+test('fairy suggestion actions persist receipts and remain idempotent after reload', async ({ page }) => {
+  const seed = await (await page.request.get('/api/manor')).json();
+  seed.rooms.find((room: { id: string }) => room.id === 'parlor').tasks.push({ id: 'existing-action-task', title: 'Fairy idempotent task', priority: 'high', completed: false });
+  expect((await page.request.put('/api/manor', { data: seed })).ok()).toBe(true);
+  const suggestedTasks = [0, 1].map(() => ({ title: 'Fairy idempotent task', priority: 'high', roomId: 'library' }));
+  const suggestedNote = { title: 'Fairy action note', content: '<img src=x onerror=alert(1)>', roomId: 'library' };
+  await page.route('**/api/agent', async (route) => {
+    const body = route.request().postDataJSON() as { goal: string };
+    const event = body.goal === 'Open action chat'
+      ? `event: interrupt\ndata: ${JSON.stringify({ threadId: 'test-action-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n`
+      : `event: done\ndata: ${JSON.stringify({ finalResponse: 'Review these suggestions.', steps: [], visitedRooms: [], suggestedTasks, suggestedNote })}\n\n`;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: event });
+  });
+  const openChat = async () => {
+    await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+    await page.getByPlaceholder('Run a goal through your second brain...').fill('Open action chat');
+    await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+    await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+  };
+  const read = async () => (await page.request.get('/api/manor')).json();
+  await gotoManor(page);
+  await openChat();
+  await page.getByPlaceholder(/Ask .* to orchestrate/).fill('Give me suggestions');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  const cards = page.getByRole('button', { name: /Fairy idempotent task/ });
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toBeEnabled();
+  await cards.first().click();
+  await expect(cards.first()).toBeDisabled();
+  await expect(cards.nth(1)).toBeEnabled();
+  await cards.nth(1).click();
+  await expect(cards.nth(1)).toBeDisabled();
+  await expect(page.getByText('<img src=x onerror=alert(1)>', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Save note', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Saved', exact: true })).toBeDisabled();
+  await expect.poll(async () => {
+    const state = await read();
+    const message = state.chatHistory.find((entry: { content: string }) => entry.content === 'Review these suggestions.');
+    return message?.suggestedTasks?.every((task: { accepted?: boolean }) => task.accepted === true) && message?.suggestedNote?.accepted === true;
+  }, { timeout: 20000 }).toBe(true);
+  let state = await read();
+  const library = state.rooms.find((room: { id: string }) => room.id === 'library');
+  expect(library.tasks.filter((task: { title: string }) => task.title === 'Fairy idempotent task')).toHaveLength(2);
+  expect(library.notes.filter((note: { title: string }) => note.title === 'Fairy action note')).toHaveLength(1);
+  await expect(page.getByText('Synced', { exact: true })).toBeVisible();
+  // Removing created items must not make their already-consumed actions runnable again.
+  state = await read();
+  const target = state.rooms.find((room: { id: string }) => room.id === 'library');
+  const firstTask = target.tasks.find((task: { title: string }) => task.title === 'Fairy idempotent task');
+  target.tasks = target.tasks.filter((task: { id: string }) => task.id !== firstTask.id);
+  target.notes = target.notes.filter((note: { title: string }) => note.title !== 'Fairy action note');
+  expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45000 });
+  await openChat();
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toBeDisabled();
+  await expect(cards.nth(1)).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Saved', exact: true })).toBeDisabled();
+  state = await read();
+  expect(state.rooms.find((room: { id: string }) => room.id === 'library').tasks.filter((task: { title: string }) => task.title === 'Fairy idempotent task')).toHaveLength(1);
+  expect(state.rooms.find((room: { id: string }) => room.id === 'library').notes.filter((note: { title: string }) => note.title === 'Fairy action note')).toHaveLength(0);
 });

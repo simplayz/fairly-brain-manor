@@ -18,6 +18,7 @@ import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
+import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone } from '@/lib/application/actions/suggestions';
 
 interface FairyChatBoxProps {
   fairy: FairyCustomization;
@@ -33,16 +34,9 @@ interface FairyChatBoxProps {
     selectedOption?: string,
   ) => void;
   onDismissHitl: (messageId: string) => void;
-  onAcceptTask: (task: {
-    title: string;
-    priority: 'low' | 'medium' | 'high';
-    roomId: string;
-  }) => void;
-  onAcceptNote: (note: {
-    title: string;
-    content: string;
-    roomId: string;
-  }) => void;
+  onAcceptTask: (messageId: string, index: number) => void;
+  onAcceptNote: (messageId: string) => void;
+  actionsDisabled: boolean;
   onFocusRoom: (roomId: string) => void;
   onOpenWorkflow: () => void;
   onClose: () => void;
@@ -66,6 +60,7 @@ export function FairyChatBox({
   onDismissHitl,
   onAcceptTask,
   onAcceptNote,
+  actionsDisabled,
   onFocusRoom,
   onOpenWorkflow,
   onClose,
@@ -79,14 +74,6 @@ export function FairyChatBox({
     Record<string, string>
   >({});
   const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
-  const [addedTasks, setAddedTasks] = useState<Record<string, boolean>>({});
-  const [addedNotes, setAddedNotes] = useState<Record<string, boolean>>({});
-  // Accept state must survive re-opens and reloads: OR the local click map
-  // with what the rooms already hold (F-13).
-  const taskAlreadyInRooms = (t: { title: string }) =>
-    rooms.some((r) => r.tasks.some((x) => x.title === t.title));
-  const noteAlreadyInRooms = (n: { title: string }) =>
-    rooms.some((r) => r.notes.some((x) => x.title === n.title));
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -517,37 +504,40 @@ export function FairyChatBox({
                 </div>
               )}
 
+              {!isUser && actionsDisabled && (msg.suggestedTasks?.length || msg.suggestedNote) ? (
+                <p role="status" className="text-xs">Actions unavailable while the manor is offline or saving is paused.</p>
+              ) : null}
               {/* Suggested Tasks */}
               {!isUser && msg.suggestedTasks && msg.suggestedTasks.length > 0 && (
                 <div className="w-full space-y-1">
                   {msg.suggestedTasks.map((t, idx) => {
                     const key = `${msg.id}-task-${idx}`;
-                    const done = Boolean(addedTasks[key]) || taskAlreadyInRooms(t);
+                    const parsed = parseSuggestedTask(t);
+                    if (!parsed.success) return null;
+                    const done = taskSuggestionDone({ rooms }, parsed.data);
+                    const unavailable = !rooms.some((room) => room.id === parsed.data.roomId);
                     const roomName =
                       rooms.find((r) => r.id === t.roomId)?.name ?? t.roomId;
                     return (
                       <button
                         key={key}
                         type="button"
-                        disabled={done}
-                        onClick={() => {
-                          onAcceptTask(t);
-                          setAddedTasks((prev) => ({ ...prev, [key]: true }));
-                        }}
+                        disabled={done || unavailable || actionsDisabled}
+                        onClick={() => onAcceptTask(msg.id, idx)}
                         className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
                         style={{
                           backgroundColor: ui.surfaceMuted,
                           borderColor: ui.border,
                         }}
                       >
-                        <span className="truncate">
-                          <strong>{roomName}:</strong> {t.title}
+                        <span className="break-words">
+                          <strong>{roomName}:</strong> {parsed.data.title} · {parsed.data.priority}
                         </span>
                         <span
                           className="shrink-0 flex items-center gap-0.5 font-semibold"
                           style={{ color: ui.accent }}
                         >
-                          {done ? (
+                          {unavailable ? 'Room unavailable' : done ? (
                             <>
                               <Check className="w-3 h-3" /> Added
                             </>
@@ -564,44 +554,22 @@ export function FairyChatBox({
               )}
 
               {/* Suggested Note */}
-              {!isUser && msg.suggestedNote && (
-                <button
-                  type="button"
-                  disabled={
-                    Boolean(addedNotes[msg.id]) ||
-                    noteAlreadyInRooms(msg.suggestedNote)
-                  }
-                  onClick={() => {
-                    if (!msg.suggestedNote) return;
-                    onAcceptNote(msg.suggestedNote);
-                    setAddedNotes((prev) => ({ ...prev, [msg.id]: true }));
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
-                  style={{
-                    backgroundColor: ui.surfaceMuted,
-                    borderColor: ui.border,
-                  }}
-                >
-                  <span className="truncate">
-                    Save note: <strong>{msg.suggestedNote.title}</strong>
-                  </span>
-                  <span
-                    className="shrink-0 flex items-center gap-0.5 font-semibold"
-                    style={{ color: ui.accent }}
-                  >
-                    {addedNotes[msg.id] ||
-                    noteAlreadyInRooms(msg.suggestedNote) ? (
-                      <>
-                        <Check className="w-3 h-3" /> Saved
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3 h-3" /> Save
-                      </>
-                    )}
-                  </span>
-                </button>
-              )}
+              {!isUser && msg.suggestedNote && (() => {
+                const parsed = parseSuggestedNote(msg.suggestedNote);
+                if (!parsed.success) return null;
+                const note = parsed.data;
+                const done = noteSuggestionDone({ rooms }, note);
+                const room = rooms.find((entry) => entry.id === note.roomId);
+                return (
+                  <div className="w-full p-2.5 rounded-lg border text-left text-[11px] space-y-2" style={{ backgroundColor: ui.surfaceMuted, borderColor: ui.border }}>
+                    <p>Proposed note for <strong>{room?.name ?? note.roomId}</strong>: <strong>{note.title}</strong></p>
+                    <p className="whitespace-pre-wrap break-words">{note.content}</p>
+                    <button type="button" disabled={done || !room || actionsDisabled} onClick={() => onAcceptNote(msg.id)} className="font-semibold underline disabled:opacity-65" style={{ color: ui.accent }}>
+                      {!room ? 'Room unavailable' : done ? 'Saved' : 'Save note'}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

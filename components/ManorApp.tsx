@@ -56,6 +56,7 @@ import {
   ManorViewportHandle,
 } from './ManorViewport';
 import { WorkflowDrawer } from './WorkflowDrawer';
+import { applySuggestedAction } from '@/lib/application/actions/suggestions';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 
@@ -252,14 +253,14 @@ export function ManorApp() {
 
   // Warn before unloading while a save is still in flight.
   useEffect(() => {
-    if (saveLabel !== 'Saving' && saveLabel !== 'Conflict') return;
+    if (saveLabel !== 'Saving' && saveLabel !== 'Conflict' && !(saveLabel === 'Offline' && dbHydrated)) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [saveLabel]);
+  }, [saveLabel, dbHydrated]);
 
   // Keyboard shortcut 'H' to toggle HUD dock (cinema mode) — never while
   // typing (inputs, textareas, selects) or editing rich text
@@ -793,8 +794,8 @@ export function ManorApp() {
             timestamp: new Date().toISOString(),
             steps: data.steps,
             visitedRooms: data.visitedRooms,
-            suggestedTasks: data.suggestedTasks,
-            suggestedNote: data.suggestedNote,
+            suggestedTasks: data.suggestedTasks?.map((task) => ({ ...task, accepted: false })),
+            suggestedNote: data.suggestedNote ? { ...data.suggestedNote, accepted: false } : undefined,
             ...(data.threadId ? { threadId: data.threadId } : {}),
           };
           setState((prev) => ({
@@ -904,47 +905,19 @@ export function ManorApp() {
     }));
   }, []);
 
-  const handleAcceptTask = useCallback(
-    (task: {
-      title: string;
-      priority: 'low' | 'medium' | 'high';
-      roomId: string;
-    }) => {
-      updateRoom(task.roomId, (r) => ({
-        ...r,
-        tasks: [
-          {
-            id: `task-${crypto.randomUUID()}`,
-            title: task.title,
-            priority: task.priority,
-            completed: false,
-          },
-          ...r.tasks,
-        ],
-      }));
-    },
-    [updateRoom],
-  );
+  const handleAcceptTask = useCallback((messageId: string, index: number) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const id = `task-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    setState((prev) => applySuggestedAction(prev, { type: 'task', messageId, index }, id, now));
+  }, [dbHydrated, saveLabel]);
 
-  const handleAcceptNote = useCallback(
-    (note: { title: string; content: string; roomId: string }) => {
-      updateRoom(note.roomId, (r) => ({
-        ...r,
-        notes: [
-          {
-            id: `note-${crypto.randomUUID()}`,
-            title: note.title,
-            content: note.content,
-            tags: ['agent'],
-            pinned: false,
-            updatedAt: new Date().toISOString(),
-          },
-          ...r.notes,
-        ],
-      }));
-    },
-    [updateRoom],
-  );
+  const handleAcceptNote = useCallback((messageId: string) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const id = `note-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
+  }, [dbHydrated, saveLabel]);
 
   const handleResetManor = useCallback(async () => {
     try {
@@ -1137,6 +1110,7 @@ export function ManorApp() {
           onRunAgent={handleRunAgent}
           onAcceptTask={handleAcceptTask}
           onAcceptNote={handleAcceptNote}
+          actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
           onClose={() => setOpenDrawer(null)}
         />
@@ -1156,6 +1130,7 @@ export function ManorApp() {
           onDismissHitl={handleDismissHitl}
           onAcceptTask={handleAcceptTask}
           onAcceptNote={handleAcceptNote}
+          actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
           onOpenWorkflow={() => {
             setFairyChatOpen(false);

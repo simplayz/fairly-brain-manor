@@ -221,8 +221,8 @@ export interface ChatMessage {
   timestamp: string;
   steps?: AgentRunStep[];
   visitedRooms?: string[];
-  suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string }[];
-  suggestedNote?: { title: string; content: string; roomId: string };
+  suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string; accepted?: boolean }[];
+  suggestedNote?: { title: string; content: string; roomId: string; accepted?: boolean };
   hitl?: HitlRequirement;
   isIntake?: boolean;
   /** Server checkpointer / SSE session linkage (added with LangGraph runtime). */
