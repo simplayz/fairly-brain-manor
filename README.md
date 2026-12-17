@@ -575,7 +575,7 @@ API requests and workflow/tool/provider operations use W3C trace context. API ev
 The configured model must support named tool choice for structured output. Models restricted to `tool_choice: auto` are not currently supported.
 
 
-> **Security notice (updated — `F-04` landed):** The existing manor and agent API routes enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
+> **Security notice (updated — `F-04` landed):** The existing manor and agent API routes enforce `zod` payload validation (400 on malformed/invalid input), `Origin`/`Host` CSRF checks (403), per-IP rate limiting on `POST /api/agent` (429), payload byte caps (413, enforced on actual streamed bytes as well as declared Content-Length), and sanitized `500` responses. Optional bearer auth: set `MANOR_API_TOKEN` and send `Authorization: Bearer <token>`; production fails closed unless `ALLOW_LOCAL_NO_AUTH=true`. There are still **no user accounts** — for multi-user deployments keep the app behind an authenticating reverse proxy.
 
 ### 3. Run the development server
 ```bash

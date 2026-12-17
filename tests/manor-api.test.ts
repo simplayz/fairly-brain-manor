@@ -273,3 +273,23 @@ describe('GET /api/manor never leaks internals on failure', () => {
     expect(text).not.toContain('at Object');
   });
 });
+
+describe('actual request byte limits', () => {
+  it('rejects oversized saves and resets without or with a false Content-Length and leaves state untouched', async () => {
+    const before = await readManorStateFromDb();
+    for (const reportedLength of [undefined, '1']) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (reportedLength) headers['content-length'] = reportedLength;
+      const tooLargeSave = new NextRequest('http://localhost/api/manor', {
+        method: 'PUT', headers, body: JSON.stringify({ padding: 'x'.repeat(5_000_000) }),
+      });
+      const response = await manorRoute.PUT(tooLargeSave);
+      expect(response.status).toBe(413);
+      const tooLargeReset = new NextRequest('http://localhost/api/manor', {
+        method: 'POST', headers, body: JSON.stringify({ action: 'reset', padding: 'x'.repeat(64_000) }),
+      });
+      expect((await manorRoute.POST(tooLargeReset)).status).toBe(413);
+    }
+    expect(await readManorStateFromDb()).toEqual(before);
+  });
+});

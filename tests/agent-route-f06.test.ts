@@ -266,6 +266,22 @@ beforeEach(async () => {
     .onConflictDoNothing();
 });
 
+describe('agent actual request byte limit', () => {
+  it('rejects oversized body streams even without or with a false Content-Length, before model construction', async () => {
+    for (const length of [undefined, '1']) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (length) headers['content-length'] = length;
+      const request = new NextRequest('http://localhost/api/agent', {
+        method: 'POST', headers, body: JSON.stringify({ ...basePayload, padding: 'x'.repeat(2_000_000) }),
+      });
+      const response = await agentRoute.POST(request);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: 'Payload too large.' });
+    }
+    expect(chatModelMock.constructorArgs).toHaveLength(0);
+  });
+});
+
 describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', () => {
   it('keeps the inbound trace through the streamed graph and tool nodes', async () => {
     const { trace, context } = await import('@opentelemetry/api');

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readBoundedJson, RequestBodyTooLargeError } from '@/lib/adapters/bounded-json';
 import { hydrateManor, resetManor, saveManor } from '@/lib/application/manor-use-cases';
 import {
   manorStatePayloadSchema,
@@ -51,8 +52,9 @@ async function handlePut(req: NextRequest) {
 
     let raw: unknown;
     try {
-      raw = await req.json();
-    } catch {
+      raw = await readBoundedJson(req, MAX_MANOR_PUT_BYTES);
+    } catch (err) {
+      if (err instanceof RequestBodyTooLargeError) return NextResponse.json({ error: 'Payload too large.' }, { status: 413 });
       return NextResponse.json(
         { error: 'Malformed JSON body.' },
         { status: 400 },
@@ -144,8 +146,9 @@ async function handlePost(req: NextRequest) {
 
     let raw: unknown;
     try {
-      raw = await req.json();
-    } catch {
+      raw = await readBoundedJson(req, 64_000);
+    } catch (err) {
+      if (err instanceof RequestBodyTooLargeError) return NextResponse.json({ error: 'Payload too large.' }, { status: 413 });
       raw = {};
     }
 

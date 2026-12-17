@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readBoundedJson, RequestBodyTooLargeError } from '@/lib/adapters/bounded-json';
 import { Command } from '@langchain/langgraph';
 import { SpanStatusCode } from '@opentelemetry/api';
 import type {
@@ -126,8 +127,9 @@ async function handlePost(req: NextRequest) {
   // a client error (400) regardless of server key state (F-04 / D-007).
   let raw: unknown;
   try {
-    raw = await req.json();
-  } catch {
+    raw = await readBoundedJson(req, MAX_AGENT_POST_BYTES);
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) return NextResponse.json({ error: 'Payload too large.' }, { status: 413 });
     return NextResponse.json({ error: 'Malformed JSON body.' }, { status: 400 });
   }
 
