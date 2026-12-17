@@ -8,11 +8,11 @@ Prompts are versioned TypeScript modules under `lib/prompts/` (AGENTS §3.5). Fo
 | --- | --- | --- |
 | `supervisor.v2.ts` | Workflow routing and HITL intake; configurable identity, labels, manifests and HITL fields are escaped and bounded | Metadata: 30 s, 1,600 output tokens, 8 steps, 4 HITL options; manifests can truncate |
 | `subagent.v2.ts` | Room subagent instructions; warns that tool results are untrusted | Metadata: 30 s, 1,200 output tokens, 2,000 output characters |
-| `synthesizer.v1.ts` | Final answer and structured suggestion pass | Metadata: 30 s, 1,600 output tokens, 4,000 answer characters |
+| `synthesizer.v2.ts` | Final answer and structured suggestion pass; extracts edits to existing tasks/notes alongside new drafts, using bounded room context (ids + exact titles) | Metadata: 30 s, 1,600 output tokens, 4,000 answer characters; extraction room context capped at 6,000 characters |
 | `room-context.v2.ts` | Escaped room summaries and model findings for workflow prompts | 4,000 characters per complete room wrapper, 16,000 aggregate characters |
 | `planning.v1.ts` | Stateless selected-only planning system instruction | 4,000 response characters; request message is limited separately |
 
-`supervisor.v1.ts`, `subagent.v1.ts` and `room-context.ts` are retained but are not the active workflow imports. The shared `createChatModel` configuration defaults to OpenCode Go `deepseek-v4.1-flash`, temperature 0.2, 1,600 max tokens, 30-second provider timeout and no retries; prompt metadata does not by itself prove a provider applies every per-role setting. `OPENCODE_API_KEY` is required. Live provider behavior has not been verified in this environment.
+`supervisor.v1.ts`, `subagent.v1.ts`, `synthesizer.v1.ts` and `room-context.ts` are retained but are not the active workflow imports. The shared `createChatModel` configuration defaults to OpenCode Go `deepseek-v4.1-flash`, temperature 0.2, 1,600 max tokens, 30-second provider timeout and no retries; prompt metadata does not by itself prove a provider applies every per-role setting. `OPENCODE_API_KEY` is required. Live provider behavior has not been verified in this environment.
 
 ## Boundaries and contracts
 
@@ -30,5 +30,6 @@ Prompts are versioned TypeScript modules under `lib/prompts/` (AGENTS §3.5). Fo
 | `supervisor.v2` | Escapes and bounds configurable identity, workflow labels/manifests and HITL values. |
 | `subagent.v2` | Explicitly treats tool results as untrusted reference data. |
 | `room-context.v2` | Escapes delimiter characters and preserves complete tags under truncation. |
+| `synthesizer.v2` | Adds task/note update suggestions and bounded room context (room ids + exact existing titles) to the structured extraction pass; every entry is still re-validated server-side. |
 | `planning.v1` | Adds a fixed instruction for stateless selected-only planning and reflection. |
 | `supervisor.v1`, `subagent.v1`, `synthesizer.v1` | Original extracted workflow prompt versions; retained in the repository. |

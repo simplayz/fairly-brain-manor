@@ -56,6 +56,28 @@ export const agentOutputSchema = z.object({
       roomId: z.string().min(1).max(80),
     })
     .optional(),
+  suggestedTaskUpdates: z
+    .array(
+      z.object({
+        roomId: z.string().min(1).max(80),
+        title: z.string().min(1).max(200),
+        newTitle: z.string().min(1).max(200).optional(),
+        priority: z.enum(['low', 'medium', 'high']).optional(),
+      }),
+    )
+    .max(6)
+    .optional(),
+  suggestedNoteUpdates: z
+    .array(
+      z.object({
+        roomId: z.string().min(1).max(80),
+        title: z.string().min(1).max(200),
+        newTitle: z.string().min(1).max(200).optional(),
+        content: z.string().max(20_000).optional(),
+      }),
+    )
+    .max(4)
+    .optional(),
 });
 
 export type AgentOutput = z.infer<typeof agentOutputSchema>;

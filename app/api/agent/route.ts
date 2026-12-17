@@ -267,6 +267,8 @@ async function handlePost(req: NextRequest) {
           finalPlan?: string;
           suggestedTasks?: { title: string; priority: 'low' | 'medium' | 'high'; roomId: string }[];
           suggestedNote?: { title: string; content: string; roomId: string };
+          suggestedTaskUpdates?: { roomId: string; title: string; newTitle?: string; priority?: 'low' | 'medium' | 'high' }[];
+          suggestedNoteUpdates?: { roomId: string; title: string; newTitle?: string; content?: string }[];
         };
 
         const knownNodeIds = new Set(body.workflow.nodes.map((n) => n.id));
@@ -292,6 +294,12 @@ async function handlePost(req: NextRequest) {
           suggestedTasks: values.suggestedTasks ?? [],
           ...(values.suggestedNote
             ? { suggestedNote: values.suggestedNote }
+            : {}),
+          ...(values.suggestedTaskUpdates?.length
+            ? { suggestedTaskUpdates: values.suggestedTaskUpdates }
+            : {}),
+          ...(values.suggestedNoteUpdates?.length
+            ? { suggestedNoteUpdates: values.suggestedNoteUpdates }
             : {}),
           threadId,
         };

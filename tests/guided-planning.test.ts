@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
-import { buildPlanningDraft, buildReflectionDraft, MAX_PLANNING_CHOICES, MAX_PLANNING_ITEMS, planningItems, planningPage, selectedPlanningItems } from '@/lib/application/planning/guided-draft';
+import { buildPlanningDraft, buildReflectionDraft, MAX_PLANNING_CHOICES, MAX_PLANNING_DRAFT_CHARS, MAX_PLANNING_ITEMS, planningItems, planningPage, selectedPlanningItems } from '@/lib/application/planning/guided-draft';
 
 describe('guided planning draft', () => {
   it('uses only selected saved room items and creates no changes', () => {
@@ -15,6 +15,7 @@ describe('guided planning draft', () => {
     expect(result).toContain('Facts for my plan');
     expect(result).not.toContain('Secret unselected fact');
     expect(result).toContain('Separate known facts from assumptions');
+    expect(result).toContain('Suggest a small next step, a way to review progress, and a follow-up question');
     expect(result).toContain('Do not make changes without my approval');
     expect(rooms).toEqual(snapshot);
     expect(before[0].notes).not.toContainEqual(room.notes.at(-1));
@@ -30,6 +31,17 @@ describe('guided planning draft', () => {
     expect(buildPlanningDraft('goal', 't'.repeat(101), [])).toBeNull();
     expect(buildPlanningDraft('goal', '', Array(MAX_PLANNING_ITEMS + 1).fill(item))).toBeNull();
     expect(buildPlanningDraft('goal', '', [])).toContain('Timeframe: Not specified');
+  });
+
+  it('keeps worst-case legitimate drafts inside the shared composer bound', () => {
+    expect(MAX_PLANNING_DRAFT_CHARS).toBe(4000);
+    const item = { key: 'x', kind: 'note' as const, room: 'q'.repeat(1000), title: '\\'.repeat(1000), detail: 'q'.repeat(1000) };
+    const plan = buildPlanningDraft('g'.repeat(500), 't'.repeat(100), Array(MAX_PLANNING_ITEMS).fill(item));
+    expect(plan).not.toBeNull();
+    expect(plan!.length).toBeLessThanOrEqual(MAX_PLANNING_DRAFT_CHARS);
+    const reflection = buildReflectionDraft('g'.repeat(500), 'p'.repeat(350), 'o'.repeat(350), 't'.repeat(100), Array(MAX_PLANNING_ITEMS).fill(item));
+    expect(reflection).not.toBeNull();
+    expect(reflection!.length).toBeLessThanOrEqual(MAX_PLANNING_DRAFT_CHARS);
   });
 
   it('pages all rooms, resolves selections across pages and detects missing keys', () => {
@@ -78,6 +90,7 @@ describe('guided reflection draft', () => {
     expect(draft).toContain('Reported obstacles: Need feedback');
     expect(draft).toContain('Preferred check-in timeframe: Next Friday');
     expect(draft).toContain('Approved excerpt');
+    expect(draft).toContain('Summarize what I reported, suggest one manageable adjustment and a follow-up question');
     expect(draft).toContain('Do not make changes or claim to schedule a reminder');
     expect(items).toEqual(copy);
   });

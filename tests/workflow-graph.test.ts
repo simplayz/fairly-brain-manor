@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createClient } from '@libsql/client';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage } from '@langchain/core/messages';
 import { LibSqlCheckpointer } from '@/lib/ai/checkpointer';
 import {
   compileManorWorkflow,
@@ -99,10 +100,12 @@ function makeModel(overrides: {
         };
       },
     }),
+    getName: () => 'ChatOpenAI',
+    _streamResponseChunks: async function* () {},
     bindTools: () => ({
-      invoke: async () => ({ content: '- tool-backed findings' }),
+      invoke: async () => new AIMessage({ content: '- tool-backed findings' }),
     }),
-    invoke: async () => ({ content: '- direct findings' }),
+    invoke: async () => new AIMessage({ content: '- direct findings' }),
     stream: async () =>
       (async function* () {
         yield { content: '## Answer' };
@@ -378,6 +381,10 @@ describe('untrusted room prompt serialization', () => {
     let supervisorPrompt = '';
     let subagentPrompt = '';
     let synthPrompt = '';
+    const subagentInvoke = async (messages: { content: string }[]) => {
+      subagentPrompt = messages[1].content;
+      return new AIMessage({ content: attack });
+    };
     const model = {
       withStructuredOutput: (_schema: unknown, opts?: { name?: string }) => ({
         invoke: async (messages: { content: string }[]) => {
@@ -386,10 +393,10 @@ describe('untrusted room prompt serialization', () => {
           return { needsHumanInput: false, route: 'research' };
         },
       }),
-      invoke: async (messages: { content: string }[]) => {
-        subagentPrompt = messages[1].content;
-        return { content: attack };
-      },
+      getName: () => 'ChatOpenAI',
+      _streamResponseChunks: async function* () {},
+      bindTools: () => ({ invoke: subagentInvoke }),
+      invoke: subagentInvoke,
       stream: async (messages: { content: string }[]) => {
         synthPrompt = messages[1].content;
         return (async function* () { yield { content: 'Result' }; })();
@@ -415,16 +422,20 @@ describe('untrusted tool results in graph execution', () => {
     workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['search_room_notes'];
     let round = 0;
     let followup: { content: unknown; tool_call_id?: string }[] = [];
+    const untrustedToolInvoke = async (messages: { content: unknown; tool_call_id?: string }[]) => {
+      if (round++ === 0) return new AIMessage({ content: '', tool_calls: [
+        { name: 'search_room_notes', args: { roomId: 'library', query: '' }, id: 'read' },
+        { name: 'not_selected', args: {}, id: 'deny' },
+      ] });
+      followup = messages;
+      return new AIMessage({ content: '- Found a note' });
+    };
     const model = {
       withStructuredOutput: (_schema: unknown, opts?: { name?: string }) => ({ invoke: async () => opts?.name === 'suggestion_extract' ? { suggestedTasks: [] } : { needsHumanInput: false, route: 'research' } }),
-      bindTools: () => ({ invoke: async (messages: { content: unknown; tool_call_id?: string }[]) => {
-        if (round++ === 0) return { content: '', tool_calls: [
-          { name: 'search_room_notes', args: { roomId: 'library', query: '' }, id: 'read' },
-          { name: 'not_selected', args: {}, id: 'deny' },
-        ] };
-        followup = messages;
-        return { content: '- Found a note' };
-      } }),
+      getName: () => 'ChatOpenAI',
+      _streamResponseChunks: async function* () {},
+      invoke: untrustedToolInvoke,
+      bindTools: () => ({ invoke: untrustedToolInvoke }),
       stream: async () => (async function* () { yield { content: 'Answer' }; })(),
     } as unknown as BaseChatModel;
     const graph = compileManorWorkflow(options(workflow, { reader: hostileReader, model, checkpointer: new MemorySaver() }));
@@ -449,12 +460,16 @@ describe('subagent tool-call execution budgets', () => {
     const workflow = linearWorkflow();
     workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['search_room_notes'];
     let round = 0;
+    const budgetInvoke = async () => {
+      const batch = batches[round++];
+      return batch ? new AIMessage({ content: '', tool_calls: Array.from({ length: batch.count }, (_, i) => ({ name: batch.name ?? 'search_room_notes', args: { roomId: 'library', query: '' }, id: `call-${round}-${i}` })) }) : new AIMessage({ content: 'Done' });
+    };
     const model = {
       withStructuredOutput: (_schema: unknown, opts?: { name?: string }) => ({ invoke: async () => opts?.name === 'suggestion_extract' ? { suggestedTasks: [] } : { needsHumanInput: false, route: 'research' } }),
-      bindTools: () => ({ invoke: async () => {
-        const batch = batches[round++];
-        return batch ? { content: '', tool_calls: Array.from({ length: batch.count }, (_, i) => ({ name: batch.name ?? 'search_room_notes', args: { roomId: 'library', query: '' }, id: `call-${round}-${i}` })) } : { content: 'Done' };
-      } }),
+      getName: () => 'ChatOpenAI',
+      _streamResponseChunks: async function* () {},
+      invoke: budgetInvoke,
+      bindTools: () => ({ invoke: budgetInvoke }),
       stream: async () => (async function* () { yield { content: 'Answer' }; })(),
     } as unknown as BaseChatModel;
     const graph = compileManorWorkflow(options(workflow, { reader: countingReader, model, checkpointer: new MemorySaver() }));

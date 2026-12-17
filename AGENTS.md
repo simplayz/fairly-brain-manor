@@ -31,13 +31,14 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 
 ### Current Prototype Reality (Read Before Editing)
 Do not assume a capability is wired end-to-end just because it appears in the UI or types:
-1. **LangGraph runtime is active:** `/api/agent` uses an OpenCode-backed StateGraph with SSE and persisted interrupt/resume. Full DeepAgents orchestration is not wired; the read-only VFS adapter and selected room-scoped VFS tools are available separately.
+1. **LangGraph runtime is active:** `/api/agent` uses an OpenCode-backed StateGraph with SSE and persisted interrupt/resume. Subagent nodes execute through DeepAgents (`createDeepAgent`) with a room-scoped read-only backend, strict tool allowlists and tool budgets; the outer router, review and synthesizer nodes remain plain graph nodes. The read-only VFS adapter and selected room-scoped VFS tools remain available separately.
 2. **Tools have different scopes:** configured node tools execute against SQLite. VFS tools scope reads to the node's room, but legacy knowledge tools and supervisor context have broader access. Review `README.md` before changing permissions.
 3. **Profile and HITL:** profile proposals require explicit approval; model reads and proposals require separately configured tools and per-message consent. Pending workflow interrupts are checkpointed and resumable; the UI does not grant new profile permissions on resume.
 4. **Authentication is shared-token/local opt-out:** guarded APIs have no user accounts or browser token entry. Protect multi-user or token-enabled deployments with a trusted authenticating proxy; see the README for privacy and retention caveats.
 5. **Custom `.glb` bytes:** validated uploads persist in browser IndexedDB; the filename is stored in SQLite. Browser storage is separate from database backups.
 6. **Whole-state saves:** `ManorApp` sends debounced transactional snapshots with revision checks and retains full chat history. Legacy clients omitting revisions can bypass conflict protection; failed unsaved changes can be lost on reload.
 7. **Limits are scoped:** the API has per-stream graph/node budgets and subagent tool-call limits, not global concurrency or lifetime thread budgets. Model-provider calls remain unverified without a configured key.
+8. **Guided planning and chat diagrams are review-gated:** planning and reflection only prepare editable drafts (explicit send; no scheduler or auto check-ins); SVG/Mermaid/xyflow diagrams are validated and then rendered inert or sanitized; xyflow edits apply only through a diff-reviewed single-fence rewrite under the revision-checked autosave; task/note create and update suggestions require explicit review and apply once via idempotent receipts.
 
 ### Repository Ownership Map
 Read only the files needed for your task; avoid pulling the entire 2,757-line `manor-builder.ts` into context unless editing manor architecture.

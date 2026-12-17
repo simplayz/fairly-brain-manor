@@ -21,4 +21,22 @@ describe('untrusted Mermaid flowcharts', () => {
     expect(isSafeMermaidFlowchart(`flowchart TD\n${'A --> B\n'.repeat(101)}`)).toBe(false);
     expect(isSafeMermaidFlowchart(`flowchart TD\nA[${'x'.repeat(8001)}]`)).toBe(false);
   });
+  it('accepts the reviewed shape and edge broadening', () => {
+    for (const value of [
+      'flowchart TD\nA(Round label) --> B',
+      'flowchart TD\nA((Stadium)) --> B{{Hex}}',
+      'flowchart TD\nA <--> B\nB o--> C\nC x--> D',
+      'flowchart TD\nA --o B\nB --x C',
+      'flowchart TD\nA[Box (with parens)] --- B',
+    ]) expect(isSafeMermaidFlowchart(value), value).toBe(true);
+  });
+  it('still rejects labeled edges, unambiguous-shape confusion and URLs in new shapes', () => {
+    for (const value of [
+      'flowchart TD\nA -- text --> B',
+      'flowchart TD\nA((unbalanced) --> B',
+      'flowchart TD\nA([parallelogram]) --> B',
+      'flowchart TD\nA(my [bracket]) --> B',
+      'flowchart TD\nA(https://example.com) --> B',
+    ]) expect(isSafeMermaidFlowchart(value), value).toBe(false);
+  });
 });

@@ -56,7 +56,8 @@ import {
   ManorViewportHandle,
 } from './ManorViewport';
 import { WorkflowDrawer } from './WorkflowDrawer';
-import { applySuggestedAction } from '@/lib/application/actions/suggestions';
+import { applySuggestedAction, applySuggestedUpdate } from '@/lib/application/actions/suggestions';
+import { applyGraphEdit } from '@/lib/application/actions/graph-edit';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 
@@ -647,6 +648,8 @@ export function ManorApp() {
             visitedRooms?: string[];
             suggestedTasks?: ChatMessage['suggestedTasks'];
             suggestedNote?: ChatMessage['suggestedNote'];
+            suggestedTaskUpdates?: ChatMessage['suggestedTaskUpdates'];
+            suggestedNoteUpdates?: ChatMessage['suggestedNoteUpdates'];
             threadId?: string;
           } | null;
         } = { done: null };
@@ -796,6 +799,8 @@ export function ManorApp() {
             visitedRooms: data.visitedRooms,
             suggestedTasks: data.suggestedTasks?.map((task) => ({ ...task, accepted: false })),
             suggestedNote: data.suggestedNote ? { ...data.suggestedNote, accepted: false } : undefined,
+            suggestedTaskUpdates: data.suggestedTaskUpdates?.map((entry) => ({ ...entry, accepted: false })),
+            suggestedNoteUpdates: data.suggestedNoteUpdates?.map((entry) => ({ ...entry, accepted: false })),
             ...(data.threadId ? { threadId: data.threadId } : {}),
           };
           setState((prev) => ({
@@ -939,6 +944,39 @@ export function ManorApp() {
     const id = `note-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
+  }, [dbHydrated, saveLabel]);
+
+  const handleAcceptTaskUpdate = useCallback((messageId: string, index: number) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const now = new Date().toISOString();
+    setState((prev) => applySuggestedUpdate(prev, { type: 'taskUpdate', messageId, index }, now));
+  }, [dbHydrated, saveLabel]);
+
+  const handleAcceptNoteUpdate = useCallback((messageId: string, index: number) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const now = new Date().toISOString();
+    setState((prev) => applySuggestedUpdate(prev, { type: 'noteUpdate', messageId, index }, now));
+  }, [dbHydrated, saveLabel]);
+
+  /** Diff-reviewed xyflow fence rewrite; pure update + revision-checked autosave. */
+  const handleApplyGraphEdit = useCallback((messageId: string, originalSource: string, newSource: string) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    setState((prev) => applyGraphEdit(prev, { messageId, originalSource, newSource }));
+  }, [dbHydrated, saveLabel]);
+
+  /** Validates a local .svg (via the composer) and posts it as a fenced chat diagram. */
+  const handleAttachSvg = useCallback((svgSource: string) => {
+    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    const now = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      chatHistory: [...prev.chatHistory, {
+        id: `msg-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: `\`\`\`svg\n${svgSource}\n\`\`\``,
+        timestamp: now,
+      }],
+    }));
   }, [dbHydrated, saveLabel]);
 
   const handleResetManor = useCallback(async () => {
@@ -1132,6 +1170,8 @@ export function ManorApp() {
           onRunAgent={handleRunAgent}
           onAcceptTask={handleAcceptTask}
           onAcceptNote={handleAcceptNote}
+          onAcceptTaskUpdate={handleAcceptTaskUpdate}
+          onAcceptNoteUpdate={handleAcceptNoteUpdate}
           actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
           onClose={() => setOpenDrawer(null)}
@@ -1153,6 +1193,10 @@ export function ManorApp() {
           onDismissHitl={handleDismissHitl}
           onAcceptTask={handleAcceptTask}
           onAcceptNote={handleAcceptNote}
+          onAcceptTaskUpdate={handleAcceptTaskUpdate}
+          onAcceptNoteUpdate={handleAcceptNoteUpdate}
+          onApplyGraphEdit={handleApplyGraphEdit}
+          onAttachSvg={handleAttachSvg}
           actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
           onFocusRoom={handleSelectRoom}
           onOpenWorkflow={() => {

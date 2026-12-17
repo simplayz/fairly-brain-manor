@@ -3,10 +3,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isSafeMermaidFlowchart } from '@/lib/mermaid-safe';
 import { diagramExportSize } from '@/lib/diagram-export';
+import { downloadSvg } from '@/lib/diagram-download';
 
 /** Render only after a user gesture, inside an SVG image rather than the DOM. */
 export function MermaidDiagram({ source, isDark }: { source: string; isDark: boolean }) {
   const [image, setImage] = useState<string | null>(null);
+  const [cleanSvg, setCleanSvg] = useState<string | null>(null);
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(false);
@@ -39,6 +41,7 @@ export function MermaidDiagram({ source, isDark }: { source: string; isDark: boo
       if (current !== generation.current) { URL.revokeObjectURL(blobUrl); return; }
       if (url.current) URL.revokeObjectURL(url.current);
       url.current = blobUrl;
+      setCleanSvg(content);
       setImage(blobUrl);
       setStatus('idle');
     } catch {
@@ -84,6 +87,7 @@ export function MermaidDiagram({ source, isDark }: { source: string; isDark: boo
       <pre className={`overflow-auto rounded-lg p-2.5 font-mono text-[12px] leading-relaxed ${isDark ? 'bg-[#3d4459] text-[#eadcf6]' : 'bg-[#ebe2d3] text-[#4d3c2e]'}`}><code>{source}</code></pre>
       {valid ? <button type="button" onClick={() => void render()} disabled={status === 'loading' || exporting} className="text-xs underline">{status === 'loading' ? 'Rendering diagram…' : image ? 'Render diagram again' : 'Render diagram'}</button> : <p className="text-xs">Diagram not rendered: only simple flowcharts without directives, links or HTML are supported.</p>}
       {status === 'error' && <p role="status" className="text-xs">Could not render this diagram; its source is shown above.</p>}
+      {image && cleanSvg && <button type="button" onClick={() => downloadSvg(cleanSvg)} className="text-xs underline">Download SVG</button>}
       {image && <button type="button" onClick={() => void exportPng()} disabled={exporting || status === 'loading'} className="ml-3 text-xs underline">{exporting ? 'Preparing PNG…' : 'Download PNG'}</button>}
       {exportError && <p role="status" className="text-xs">Could not export this diagram as PNG.</p>}
       {/* A blob-backed SVG image cannot execute active SVG content as page DOM. */}
