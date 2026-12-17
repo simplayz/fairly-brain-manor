@@ -4,6 +4,7 @@ import React from 'react';
 
 import { parseMarkdown, type InlineSpan } from '../lib/markdown';
 import { MermaidDiagram } from './MermaidDiagram';
+import { XYFlowDiagram } from './XYFlowDiagram';
 
 function renderSpans(spans: InlineSpan[], isDark: boolean): React.ReactNode[] {
   return spans.map((span, idx) => {
@@ -98,6 +99,7 @@ export function MarkdownText({
       );
     }
     if (block.kind === 'code') {
+      if (block.lang.toLowerCase() === 'xyflow') return <XYFlowDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} />;
       if (block.lang.toLowerCase() === 'mermaid') return <MermaidDiagram key={`${idx}-${block.text}`} source={block.text} isDark={isDark} />;
       return (
         <pre

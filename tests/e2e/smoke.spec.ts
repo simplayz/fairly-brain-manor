@@ -427,3 +427,51 @@ test('Mermaid responses render on demand safely and survive reload', async ({ pa
   await expect(page.getByText('  A[Start here] --> B[Next step]', { exact: false }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Render diagram', exact: true }).first()).toBeVisible();
 });
+
+test('XYFlow graph data renders read-only with viewport controls and survives reload', async ({ page }) => {
+  const graph = { nodes: [{ id: 'start', label: '<img src=x onerror=alert(1)>' }, { id: 'finish', label: 'Finish' }], edges: [{ source: 'start', target: 'finish', label: 'Next' }] };
+  const invalid = { nodes: [{ id: 'x', label: 'X', type: 'unsafe' }], edges: [] };
+  const response = `Graph:\n\n\`\`\`xyflow\n${JSON.stringify(graph, null, 2)}\n\`\`\`\n\n\`\`\`xyflow\n${JSON.stringify(invalid)}\n\`\`\``;
+  await page.route('**/api/agent', async (route) => {
+    const body = route.request().postDataJSON() as { goal: string };
+    const event = body.goal === 'Open graph chat'
+      ? `event: interrupt\ndata: ${JSON.stringify({ threadId: 'test-graph-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n`
+      : `event: done\ndata: ${JSON.stringify({ finalResponse: response, steps: [], visitedRooms: [], suggestedTasks: [] })}\n\n`;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: event });
+  });
+  const openChat = async () => {
+    await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+    await page.getByPlaceholder('Run a goal through your second brain...').fill('Open graph chat');
+    await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+    await expect(page.getByPlaceholder(/Ask .* to orchestrate/)).toBeVisible();
+  };
+  await gotoManor(page);
+  await openChat();
+  await page.getByPlaceholder(/Ask .* to orchestrate/).fill('Show graph');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Graph not rendered: expected bounded nodes and edges with valid identifiers.')).toBeVisible();
+  await page.getByRole('button', { name: 'Show graph', exact: true }).click();
+  const canvas = page.getByRole('region', { name: /Interactive graph visualization/ });
+  await expect(canvas).toBeVisible({ timeout: 30000 });
+  const nodes = canvas.locator('.react-flow__node');
+  await expect(nodes).toHaveCount(2);
+  await expect(nodes.first()).toContainText('<img src=x onerror=alert(1)>');
+  expect(await nodes.locator('img, script, a').count()).toBe(0);
+  expect(await canvas.locator('.react-flow__edge').count()).toBe(1);
+  const firstPosition = await nodes.first().getAttribute('style');
+  const viewport = canvas.locator('.react-flow__viewport');
+  const beforeZoom = await viewport.getAttribute('style');
+  await canvas.getByRole('button', { name: 'Zoom In' }).click();
+  await expect.poll(() => viewport.getAttribute('style')).not.toBe(beforeZoom);
+  expect(await nodes.first().getAttribute('style')).toBe(firstPosition);
+  await expect.poll(async () => {
+    const state = await (await page.request.get('/api/manor')).json() as { chatHistory: { content: string }[] };
+    return state.chatHistory.some((entry) => entry.content === response);
+  }, { timeout: 20000 }).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('navigation', { name: 'Manor controls' })).toBeVisible({ timeout: 45000 });
+  await openChat();
+  await expect(page.getByRole('button', { name: 'Show graph', exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Show graph', exact: true }).first().click();
+  await expect(page.getByRole('region', { name: /Interactive graph visualization/ }).locator('.react-flow__node')).toHaveCount(2);
+});
