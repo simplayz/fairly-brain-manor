@@ -945,7 +945,8 @@ export function buildVoxelFairyRig(
       wRing.rotation.z = -elapsed * (isThinking ? 3.2 : 1.5);
       crownRing.rotation.z = elapsed * (isCurious ? 1.8 : 0.8);
 
-      sparklePoints.visible = showTrail || isCurious;
+      // Sparkles also burst when the fairy is happy (celebration, P7).
+      sparklePoints.visible = showTrail || isCurious || isHappy;
       if (sparklePoints.visible) {
         const attr = sparklePoints.geometry.getAttribute('position') as THREE.BufferAttribute;
         for (let i = 0; i < sparkleCount; i++) {

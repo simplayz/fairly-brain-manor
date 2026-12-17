@@ -39,3 +39,29 @@ body {
 .manor-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(94, 76, 61, 0.4);
 }
+
+/* Accessibility (P8): comfortable text scale for children / early readers / touch.
+   Targets the exact Tailwind arbitrary-size utilities used across chat + drawers
+   and scales them up only when an ancestor carries .text-comfortable. */
+.text-comfortable .text-\[10px\] {
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+}
+.text-comfortable .text-\[11px\] {
+  font-size: 13px !important;
+  line-height: 1.5 !important;
+}
+.text-comfortable .text-\[12px\] {
+  font-size: 14px !important;
+  line-height: 1.55 !important;
+}
+.text-comfortable .text-\[13px\] {
+  font-size: 15px !important;
+  line-height: 1.55 !important;
+}
+
+/* Accessibility (P8): minimum 44px tap target for primary touch actions. */
+.tap-target {
+  min-height: 44px;
+  min-width: 44px;
+}

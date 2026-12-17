@@ -325,7 +325,7 @@ export function FairyChatBox({
                 type="button"
                 disabled={isRunning}
                 onClick={() => { onSendMessage(starter, allowConfirmedProfile, allowProfileProposals); setAllowConfirmedProfile(false); setAllowProfileProposals(false); }}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50"
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50 tap-target"
                 style={{
                   backgroundColor: ui.chipBg,
                   borderColor: ui.border,
@@ -599,7 +599,7 @@ export function FairyChatBox({
                               chosenLabel,
                             );
                           }}
-                          className="flex-1 py-2 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50"
+                          className="flex-1 py-2 px-3 rounded-lg text-[12px] font-semibold flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50 tap-target"
                           style={{
                             backgroundColor: ui.hitlAccent,
                             color: ui.hitlAccentText,
@@ -656,7 +656,7 @@ export function FairyChatBox({
                         type="button"
                         disabled={done || unavailable || actionsDisabled}
                         onClick={() => onAcceptTask(msg.id, idx)}
-                        className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65"
+                        className="w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-2 hover:opacity-90 disabled:opacity-65 tap-target"
                         style={{
                           backgroundColor: ui.surfaceMuted,
                           borderColor: ui.border,
@@ -926,7 +926,7 @@ export function FairyChatBox({
           disabled={isRunning || !draft.trim()}
           aria-label="Send message"
           title="Send with the broader workflow"
-          className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+          className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 tap-target"
           style={{
             backgroundColor: ui.accent,
             color: ui.accentText,

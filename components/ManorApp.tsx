@@ -15,6 +15,7 @@ import {
   Sparkles,
   Sun,
   Sunrise,
+  Type,
   UserRound,
 } from 'lucide-react';
 import {
@@ -93,6 +94,34 @@ export function ManorApp() {
   // first-time (child) users discover the fairy + rooms.
   const [kidMode, setKidMode] = useState(true);
   const [showTour, setShowTour] = useState(false);
+  // P8: larger, more readable text for children / touch devices (default off).
+  const [comfortableText, setComfortableText] = useState(false);
+  // P7: transient celebration state drives the fairy's existing 'happy' expression.
+  const [celebrating, setCelebrating] = useState(false);
+  const celebrateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Show the first-run tour once, until the child dismisses it (localStorage flag).
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem('manor.tourDone')) setShowTour(true);
+    } catch {
+      setShowTour(true);
+    }
+  }, []);
+
+  // P7: briefly show the happy/celebration expression + sparkle burst on kid wins.
+  const celebrate = useCallback(() => {
+    if (!kidMode) return;
+    setCelebrating(true);
+    if (celebrateTimer.current) clearTimeout(celebrateTimer.current);
+    celebrateTimer.current = setTimeout(() => setCelebrating(false), 2000);
+  }, [kidMode]);
+
+  useEffect(() => {
+    return () => {
+      if (celebrateTimer.current) clearTimeout(celebrateTimer.current);
+    };
+  }, []);
 
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
@@ -120,9 +149,11 @@ export function ManorApp() {
     ? 'curious'
     : isRunningAgent
       ? 'thinking'
-      : fairyChatOpen
+      : celebrating
         ? 'happy'
-        : 'normal';
+        : fairyChatOpen
+          ? 'happy'
+          : 'normal';
 
   // 1. Hydrate state from SQLite on mount (and on explicit Retry).
   //    Auto-save is armed ONLY by a successful 2xx parse (F-02).
@@ -754,6 +785,8 @@ export function ManorApp() {
           }
           if (eventType === 'done') {
             resultRef.done = data as typeof resultRef.done;
+            // P7: celebrate a finished run so learning feels rewarding.
+            celebrate();
             return;
           }
           if (eventType === 'error') {
@@ -825,7 +858,7 @@ export function ManorApp() {
         setIsRunningAgent(false);
       }
     },
-    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode],
+    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode, celebrate],
   );
 
   const handleScopedPlanning = useCallback(async (message: string) => {
@@ -943,26 +976,30 @@ export function ManorApp() {
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'task', messageId, index }, id, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   const handleAcceptNote = useCallback((messageId: string) => {
     if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const id = `note-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   const handleAcceptTaskUpdate = useCallback((messageId: string, index: number) => {
     if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedUpdate(prev, { type: 'taskUpdate', messageId, index }, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   const handleAcceptNoteUpdate = useCallback((messageId: string, index: number) => {
     if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedUpdate(prev, { type: 'noteUpdate', messageId, index }, now));
-  }, [dbHydrated, saveLabel]);
+    celebrate();
+  }, [dbHydrated, saveLabel, celebrate]);
 
   /** Diff-reviewed xyflow fence rewrite; pure update + revision-checked autosave. */
   const handleApplyGraphEdit = useCallback((messageId: string, originalSource: string, newSource: string) => {
@@ -1023,7 +1060,7 @@ export function ManorApp() {
   const ui = activeTheme.ui;
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden"
+      className={`relative w-screen h-screen overflow-hidden${comfortableText ? ' text-comfortable' : ''}`}
       style={
         {
           // Theme tokens as CSS variables so every fixed-position drawer can
@@ -1255,7 +1292,7 @@ export function ManorApp() {
                   /* ignore */
                 }
               }}
-              className="w-full py-2.5 rounded-xl text-[13px] font-semibold"
+              className="w-full py-2.5 rounded-xl text-[13px] font-semibold tap-target"
               style={{ backgroundColor: activeTheme.ui.accent, color: activeTheme.ui.accentText }}
             >
               Got it! Let&apos;s explore
@@ -1346,6 +1383,22 @@ export function ManorApp() {
               Show Controls
             </>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setComfortableText((v) => !v)}
+          aria-pressed={comfortableText}
+          title="Bigger, easier-to-read text (P8)"
+          className="px-3 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1 shadow-sm transition-opacity hover:opacity-90 tap-target"
+          style={{
+            backgroundColor: comfortableText ? activeTheme.ui.accent : activeTheme.ui.dockBg,
+            borderColor: activeTheme.ui.border,
+            color: comfortableText ? activeTheme.ui.accentText : activeTheme.ui.textMuted,
+          }}
+        >
+          <Type className="w-3.5 h-3.5" />
+          Big Text
         </button>
 
         {dockOpen && (

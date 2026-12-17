@@ -3,7 +3,19 @@
 **Date:** 2026-12-17
 **Reviewer role:** Prompt Technical Artist (art ↔ code bridge; prompt engineering, VFX, asset pipelines, perf budgets)
 **Scope:** Make the app more child-friendly and make it *intuitively trigger* learning & assistance.
-**Method:** Read-only source review of the prompt system, chat UI, default data, agent endpoint, and 3D/fairy layer. No files changed.
+**Method:** Read-only source review of the prompt system, chat UI, default data, agent endpoint, and 3D/fairy layer.
+
+## Implementation Status
+
+- **P1–P6 (MVP):** ✅ Shipped in PR #5 (`arena/702f63aa-fairly-brain-manor`). Kid prompts + greeting,
+  versioned `child-mode.v1.ts` prompt layer, read-aloud TTS, first-run tour, advanced-controls toggle,
+  and a safety output guard. `typecheck` + `lint` green.
+- **P7–P8 (Phase 2, current run):** 🚧 In progress. P7 wires the fairy's `happy` expression + sparkle
+  burst to kid-win events (task/note accept, run completion) with a praise toast; P8 adds a "Big Text"
+  comfortable-scale toggle + 44px `tap-target` on primary actions. See
+  `docs/review/child-friendly-p2-implementation-prompt.md`.
+- **P9–P10:** ⏳ Pending (next). P10 = ambient idle nudges; P9 = multimodal drawing/photo input
+  (gated behind a vision-capable model with a text fallback).
 
 ## Context
 
