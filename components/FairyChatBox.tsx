@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
+import { buildPlanningDraft, planningItems, MAX_PLANNING_ITEMS, MAX_PLANNING_CHOICES, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS } from '@/lib/application/planning/guided-draft';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
@@ -67,6 +68,12 @@ export function FairyChatBox({
 }: FairyChatBoxProps) {
   const ui = theme.ui;
   const [draft, setDraft] = useState('');
+  const [planningGoal, setPlanningGoal] = useState('');
+  const [planningTimeframe, setPlanningTimeframe] = useState('');
+  const [planningSelection, setPlanningSelection] = useState<string[]>([]);
+  const choices = planningItems(rooms);
+  const chosen = choices.filter((item) => planningSelection.includes(item.key));
+  const planningDraft = buildPlanningDraft(planningGoal, planningTimeframe, chosen);
   const [allowConfirmedProfile, setAllowConfirmedProfile] = useState(false);
   const [allowProfileProposals, setAllowProfileProposals] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
@@ -589,6 +596,34 @@ export function FairyChatBox({
         )}
       </div>
 
+      <details className="shrink-0 border-t" style={{ borderColor: ui.border, backgroundColor: ui.surfaceMuted }}>
+        <summary className="px-4 py-2 cursor-pointer text-xs font-semibold">Guided goal planning</summary>
+        <div className="px-4 pb-3 space-y-2 max-h-64 overflow-y-auto text-xs">
+          <p>Choose saved items to include as excerpts, then review the draft before sending. The workflow may also access other room data; this selection does not restrict it. Profile access remains separately opt-in.</p>
+          <label className="block">Goal
+            <input aria-label="Planning goal" value={planningGoal} maxLength={PLANNING_GOAL_CHARS} onChange={(event) => setPlanningGoal(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+          </label>
+          <label className="block">Timeframe (optional)
+            <input aria-label="Planning timeframe" value={planningTimeframe} maxLength={PLANNING_TIMEFRAME_CHARS} onChange={(event) => setPlanningTimeframe(event.target.value)} className="block w-full border rounded p-1" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }} />
+          </label>
+          <fieldset>
+            <legend>Saved tasks and notes ({chosen.length}/{MAX_PLANNING_ITEMS})</legend>
+            <p>Selected text is copied into the message and may be saved in chat and checkpoints. Long items are truncated.</p>
+            {choices.length === MAX_PLANNING_CHOICES && <p>Only the first {MAX_PLANNING_CHOICES} saved items are listed.</p>}
+            {choices.length === 0 && <p>No saved tasks or notes.</p>}
+            <div className="max-h-28 overflow-y-auto space-y-1">
+              {choices.map((item) => (
+                <label key={item.key} className="flex items-start gap-1.5 break-all">
+                  <input type="checkbox" checked={planningSelection.includes(item.key)} disabled={!planningSelection.includes(item.key) && chosen.length >= MAX_PLANNING_ITEMS} onChange={(event) => setPlanningSelection((previous) => event.target.checked ? [...previous, item.key] : previous.filter((key) => key !== item.key))} />
+                  <span>{item.room} · {item.kind} · {item.title}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <button type="button" disabled={!planningDraft || Boolean(draft.trim()) || isRunning} onClick={() => { if (planningDraft) setDraft(planningDraft); }} className="underline font-semibold disabled:opacity-50">Prepare planning draft</button>
+          {draft.trim() && <p>Clear the current message before preparing a planning draft; it will not be overwritten.</p>}
+        </div>
+      </details>
       {/* Permission is per message and is not persisted or carried into resumed runs. */}
       <label className="px-4 py-2 text-xs flex items-start gap-2" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
         <input type="checkbox" checked={allowConfirmedProfile} disabled={isRunning} onChange={(event) => setAllowConfirmedProfile(event.target.checked)} />
@@ -607,8 +642,9 @@ export function FairyChatBox({
           borderColor: ui.border,
         }}
       >
-        <input
-          type="text"
+        <textarea
+          rows={2}
+          maxLength={4000}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           disabled={isRunning}

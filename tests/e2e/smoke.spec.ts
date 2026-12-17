@@ -539,3 +539,43 @@ test('fairy suggestion actions persist receipts and remain idempotent after relo
   expect(state.rooms.find((room: { id: string }) => room.id === 'library').tasks.filter((task: { title: string }) => task.title === 'Fairy idempotent task')).toHaveLength(1);
   expect(state.rooms.find((room: { id: string }) => room.id === 'library').notes.filter((note: { title: string }) => note.title === 'Fairy action note')).toHaveLength(0);
 });
+
+test('guided planning drafts selected context for review without sending or granting profile access', async ({ page }) => {
+  const state = await (await page.request.get('/api/manor')).json();
+  const library = state.rooms.find((room: { id: string }) => room.id === 'library');
+  library.notes.push({ id: 'planning-test-selected', title: 'Planning selected note', content: 'Selected planning context', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  library.notes.push({ id: 'planning-test-unselected', title: 'Planning unselected note', content: 'Unselected private content', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
+  const requests: { goal: string; allowConfirmedProfile?: boolean; allowProfileProposals?: boolean }[] = [];
+  await page.route('**/api/agent', async (route) => {
+    requests.push(route.request().postDataJSON());
+    const event = requests.length === 1
+      ? `event: interrupt\ndata: ${JSON.stringify({ threadId: 'planning-thread', payload: { kind: 'review', title: 'Test pause' } })}\n\n`
+      : `event: done\ndata: ${JSON.stringify({ finalResponse: 'Plan ready for review.', steps: [], visitedRooms: [], suggestedTasks: [] })}\n\n`;
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: event });
+  });
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+  await page.getByPlaceholder('Run a goal through your second brain...').fill('Open planning chat');
+  await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  await page.getByText('Guided goal planning', { exact: true }).click();
+  await page.getByLabel('Planning goal').fill('Finish the proposal');
+  await page.getByLabel('Planning timeframe').fill('This month');
+  await page.getByRole('checkbox', { name: /Planning selected note/ }).check();
+  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  await composer.fill('Draft already written');
+  await expect(page.getByRole('button', { name: 'Prepare planning draft' })).toBeDisabled();
+  await composer.clear();
+  await page.getByRole('button', { name: 'Prepare planning draft' }).click();
+  await expect(composer).toHaveValue(/Selected planning context/);
+  await expect(composer).not.toHaveValue(/Unselected private content/);
+  expect(requests).toHaveLength(1);
+  await expect(page.getByRole('checkbox', { name: /Allow configured tools to send confirmed profile facts/ })).not.toBeChecked();
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[1].goal).toContain('Finish the proposal');
+  expect(requests[1].goal).toContain('Selected planning context');
+  expect(requests[1].goal).not.toContain('Unselected private content');
+  expect(requests[1].allowConfirmedProfile).toBeFalsy();
+  expect(requests[1].allowProfileProposals).toBeFalsy();
+});
