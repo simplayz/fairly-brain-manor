@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
-import { buildPlanningDraft, buildReflectionDraft, MAX_PLANNING_CHOICES, MAX_PLANNING_ITEMS, planningItems } from '@/lib/application/planning/guided-draft';
+import { buildPlanningDraft, buildReflectionDraft, MAX_PLANNING_CHOICES, MAX_PLANNING_ITEMS, planningItems, planningPage, selectedPlanningItems } from '@/lib/application/planning/guided-draft';
 
 describe('guided planning draft', () => {
   it('uses only selected saved room items and creates no changes', () => {
@@ -30,6 +30,29 @@ describe('guided planning draft', () => {
     expect(buildPlanningDraft('goal', 't'.repeat(101), [])).toBeNull();
     expect(buildPlanningDraft('goal', '', Array(MAX_PLANNING_ITEMS + 1).fill(item))).toBeNull();
     expect(buildPlanningDraft('goal', '', [])).toContain('Timeframe: Not specified');
+  });
+
+  it('pages all rooms, resolves selections across pages and detects missing keys', () => {
+    const rooms = structuredClone(DEFAULT_MANOR_STATE.rooms);
+    rooms[0].tasks = Array.from({ length: MAX_PLANNING_CHOICES }, (_, i) => ({ id: `page-${i}`, title: `task ${i}`, priority: 'low' as const, completed: false }));
+    rooms[0].notes = [];
+    rooms[1].notes = [{ id: 'later', title: 'Later room', content: 'selected later fact', tags: [], pinned: false, updatedAt: '' }];
+    rooms[1].tasks = [];
+    const first = planningPage(rooms, 0);
+    const second = planningPage(rooms, 1);
+    expect(first.items).toHaveLength(100);
+    expect(first.hasMore).toBe(true);
+    const later = second.items.find((item) => item.title === 'Later room')!;
+    expect(later).toBeDefined();
+    const keys = [later.key, first.items[0].key];
+    expect(selectedPlanningItems(rooms, keys).map((item) => item.key)).toEqual(keys);
+    const draft = buildPlanningDraft('goal', '', selectedPlanningItems(rooms, keys))!;
+    expect(draft).toContain('selected later fact');
+    expect(draft).toContain('task 0');
+    expect(draft).not.toContain('task 1"');
+    rooms[1].notes = [];
+    expect(selectedPlanningItems(rooms, keys)).toHaveLength(1);
+    expect(planningPage(rooms, -1)).toEqual(planningPage(rooms, 0));
   });
 
   it('limits selectable items and distinguishes rooms and types even when IDs match', () => {

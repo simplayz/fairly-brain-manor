@@ -671,3 +671,30 @@ test('reflection drafts require reported context and send selected-only after re
   expect(saved.rooms.find((room: { id: string }) => room.id === 'library').tasks).toEqual(library.tasks);
   expect(saved.rooms.find((room: { id: string }) => room.id === 'library').notes).toEqual(library.notes);
 });
+
+test('planning can select saved items across pages without including unselected items', async ({ page }) => {
+  const state = await (await page.request.get('/api/manor')).json();
+  const library = state.rooms.find((room: { id: string }) => room.id === 'library');
+  library.tasks = Array.from({ length: 100 }, (_, i) => ({ id: `page-test-${i}`, title: `Page task ${i}`, priority: 'low', completed: false }));
+  library.notes.push({ id: 'page-note-selected', title: 'Page selected later', content: 'Later approved fact', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  library.notes.push({ id: 'page-note-unselected', title: 'Page excluded later', content: 'Later private fact', tags: [], pinned: false, updatedAt: '2026-12-16T00:00:00.000Z' });
+  expect((await page.request.put('/api/manor', { data: state })).ok()).toBe(true);
+  await page.route('**/api/agent', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: interrupt\ndata: ${JSON.stringify({ threadId: 'page-test', payload: { kind: 'review', title: 'Test pause' } })}\n\n` });
+  });
+  await gotoManor(page);
+  await page.getByRole('button', { name: 'LangGraph', exact: true }).click();
+  await page.getByPlaceholder('Run a goal through your second brain...').fill('Open planning chat');
+  await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  await page.getByText('Guided goal planning', { exact: true }).click();
+  await page.getByLabel('Planning goal').fill('Plan across rooms');
+  await page.getByRole('checkbox', { name: /Page task 0$/ }).check();
+  await page.getByRole('button', { name: 'Next items' }).click();
+  await page.getByRole('checkbox', { name: /Page selected later/ }).check();
+  await expect(page.getByRole('list', { name: 'Selected saved items' })).toContainText('Page task 0');
+  await page.getByRole('button', { name: 'Prepare planning draft' }).click();
+  const composer = page.getByPlaceholder(/Ask .* to orchestrate/);
+  await expect(composer).toHaveValue(/Page task 0/);
+  await expect(composer).toHaveValue(/Later approved fact/);
+  await expect(composer).not.toHaveValue(/Later private fact/);
+});

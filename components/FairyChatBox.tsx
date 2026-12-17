@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
-import { buildPlanningDraft, buildReflectionDraft, planningItems, MAX_PLANNING_ITEMS, MAX_PLANNING_CHOICES, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS, REFLECTION_FIELD_CHARS } from '@/lib/application/planning/guided-draft';
+import { buildPlanningDraft, buildReflectionDraft, planningPage, selectedPlanningItems, MAX_PLANNING_ITEMS, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS, REFLECTION_FIELD_CHARS } from '@/lib/application/planning/guided-draft';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
@@ -77,9 +77,11 @@ export function FairyChatBox({
   const [reflectionCheckIn, setReflectionCheckIn] = useState('');
   const [planningTimeframe, setPlanningTimeframe] = useState('');
   const [planningSelection, setPlanningSelection] = useState<string[]>([]);
-  const choices = planningItems(rooms);
-  const chosen = choices.filter((item) => planningSelection.includes(item.key));
-  const planningDraft = planningMode === 'plan'
+  const [planningPageIndex, setPlanningPageIndex] = useState(0);
+  const { items: choices, hasMore } = planningPage(rooms, planningPageIndex);
+  const chosen = selectedPlanningItems(rooms, planningSelection);
+  const missingSelection = chosen.length !== planningSelection.length;
+  const planningDraft = missingSelection ? null : planningMode === 'plan'
     ? buildPlanningDraft(planningGoal, planningTimeframe, chosen)
     : buildReflectionDraft(planningGoal, reflectionProgress, reflectionObstacles, reflectionCheckIn, chosen);
   const [allowConfirmedProfile, setAllowConfirmedProfile] = useState(false);
@@ -638,15 +640,21 @@ export function FairyChatBox({
           <fieldset>
             <legend>Saved tasks and notes ({chosen.length}/{MAX_PLANNING_ITEMS})</legend>
             <p>Selected text is copied into the message and may be saved in chat and checkpoints. Long items are truncated.</p>
-            {choices.length === MAX_PLANNING_CHOICES && <p>Only the first {MAX_PLANNING_CHOICES} saved items are listed.</p>}
-            {choices.length === 0 && <p>No saved tasks or notes.</p>}
+            {chosen.length > 0 && <ul aria-label="Selected saved items">{chosen.map((item) => <li key={item.key}>{item.room} · {item.kind} · {item.title} <button type="button" className="underline" aria-label={`Remove ${item.title} from planning selection`} onClick={() => setPlanningSelection((previous) => previous.filter((key) => key !== item.key))}>Remove</button></li>)}</ul>}
+            {missingSelection && <p>A selected item is no longer available. <button type="button" className="underline" onClick={() => setPlanningSelection(chosen.map((item) => item.key))}>Clear unavailable selections</button> before preparing a draft.</p>}
+            {choices.length === 0 && <p>{planningPageIndex === 0 ? 'No saved tasks or notes.' : 'No items on this page; return to a previous page.'}</p>}
             <div className="max-h-28 overflow-y-auto space-y-1">
               {choices.map((item) => (
                 <label key={item.key} className="flex items-start gap-1.5 break-all">
-                  <input type="checkbox" checked={planningSelection.includes(item.key)} disabled={!planningSelection.includes(item.key) && chosen.length >= MAX_PLANNING_ITEMS} onChange={(event) => setPlanningSelection((previous) => event.target.checked ? [...previous, item.key] : previous.filter((key) => key !== item.key))} />
+                  <input type="checkbox" checked={planningSelection.includes(item.key)} disabled={!planningSelection.includes(item.key) && planningSelection.length >= MAX_PLANNING_ITEMS} onChange={(event) => setPlanningSelection((previous) => event.target.checked ? [...previous, item.key] : previous.filter((key) => key !== item.key))} />
                   <span>{item.room} · {item.kind} · {item.title}</span>
                 </label>
               ))}
+            </div>
+            <div className="flex items-center gap-3 mt-2">
+              <button type="button" disabled={planningPageIndex === 0} onClick={() => setPlanningPageIndex((page) => Math.max(0, page - 1))} className="underline disabled:opacity-50">Previous items</button>
+              <span>Page {planningPageIndex + 1}</span>
+              <button type="button" disabled={!hasMore} onClick={() => setPlanningPageIndex((page) => page + 1)} className="underline disabled:opacity-50">Next items</button>
             </div>
           </fieldset>
           <button type="button" disabled={!planningDraft || Boolean(draft.trim()) || isRunning} onClick={() => { if (planningDraft) setDraft(planningDraft); }} className="underline font-semibold disabled:opacity-50">{planningMode === 'plan' ? 'Prepare planning draft' : 'Prepare reflection draft'}</button>

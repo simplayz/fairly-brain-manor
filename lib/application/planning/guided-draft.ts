@@ -14,20 +14,46 @@ export interface PlanningItem {
   detail: string;
 }
 
-/** Only existing room tasks and notes are selectable; this never loads profile facts. */
-export function planningItems(rooms: ManorRoom[]): PlanningItem[] {
-  const result: PlanningItem[] = [];
+/** Iterate existing room tasks and notes without loading profile facts. */
+function* allPlanningItems(rooms: ManorRoom[]): Generator<PlanningItem> {
   for (const room of rooms) {
     for (const task of room.tasks) {
-      if (result.length >= MAX_PLANNING_CHOICES) return result;
-      result.push({ key: JSON.stringify([room.id, 'task', task.id]), room: room.name, kind: 'task', title: task.title, detail: `${task.completed ? 'Done' : 'Open'}; priority ${task.priority}${task.dueDate ? `; due ${task.dueDate}` : ''}` });
+      yield { key: JSON.stringify([room.id, 'task', task.id]), room: room.name, kind: 'task', title: task.title, detail: `${task.completed ? 'Done' : 'Open'}; priority ${task.priority}${task.dueDate ? `; due ${task.dueDate}` : ''}` };
     }
     for (const note of room.notes) {
-      if (result.length >= MAX_PLANNING_CHOICES) return result;
-      result.push({ key: JSON.stringify([room.id, 'note', note.id]), room: room.name, kind: 'note', title: note.title, detail: note.content });
+      yield { key: JSON.stringify([room.id, 'note', note.id]), room: room.name, kind: 'note', title: note.title, detail: note.content };
     }
   }
-  return result;
+}
+
+/** Page the choices without allocating a list of every saved item. */
+export function planningPage(rooms: ManorRoom[], page: number): { items: PlanningItem[]; hasMore: boolean } {
+  const offset = (Number.isSafeInteger(page) && page >= 0 ? page : 0) * MAX_PLANNING_CHOICES;
+  const items: PlanningItem[] = [];
+  let index = 0;
+  for (const item of allPlanningItems(rooms)) {
+    if (index++ < offset) continue;
+    if (items.length === MAX_PLANNING_CHOICES) return { items, hasMore: true };
+    items.push(item);
+  }
+  return { items, hasMore: false };
+}
+
+/** Resolve only selected keys, preserving selection order across pages. */
+export function selectedPlanningItems(rooms: ManorRoom[], keys: string[]): PlanningItem[] {
+  const wanted = new Set(keys);
+  if (!wanted.size) return [];
+  const found = new Map<string, PlanningItem>();
+  for (const item of allPlanningItems(rooms)) {
+    if (wanted.has(item.key) && !found.has(item.key)) found.set(item.key, item);
+    if (found.size === wanted.size) break;
+  }
+  return keys.flatMap((key) => found.has(key) ? [found.get(key)!] : []);
+}
+
+/** Backward-compatible first page. */
+export function planningItems(rooms: ManorRoom[]): PlanningItem[] {
+  return planningPage(rooms, 0).items;
 }
 
 function excerpt(value: string, maxJsonChars: number): string {
