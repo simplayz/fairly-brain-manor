@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { z } from 'zod';
 import { createChatModel } from '@/lib/ai/model';
-import { checkAuth, checkOrigin, checkPayloadSize, clientKey, rateLimit, tooManyRequests } from '@/lib/adapters/http-guard';
+import { checkOrigin, checkPayloadSize, clientKey, rateLimit, tooManyRequests } from '@/lib/adapters/http-guard';
+import { anySessionIdentity, authenticationRequired } from '@/lib/adapters/session-auth';
 import { withHttpTrace, withSpan } from '@/lib/observability/tracing';
 import { buildPlanningSystemInstruction, PLANNING_PROMPT_META } from '@/lib/prompts/planning.v1';
 
@@ -32,7 +33,7 @@ async function readBounded(request: NextRequest): Promise<string | null> {
 
 async function handlePost(request: NextRequest) {
   const origin = checkOrigin(request); if (!origin.ok) return origin.response;
-  const auth = checkAuth(request); if (!auth.ok) return auth.response;
+  if (!anySessionIdentity(request)) return authenticationRequired('A valid adult or child session is required.');
   const size = checkPayloadSize(request, MAX_BODY_BYTES); if (!size.ok) return size.response;
   if (!rateLimit(`agent:${clientKey(request)}`, 20, 60_000)) return tooManyRequests();
   let raw: unknown;

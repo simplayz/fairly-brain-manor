@@ -27,6 +27,10 @@ import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
 import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone, parseSuggestedTaskUpdate, parseSuggestedNoteUpdate } from '@/lib/application/actions/suggestions';
 import { validateSvgSource } from '@/lib/svg-safe';
+import {
+  CHILD_DELETION_CAVEAT,
+  CHILD_PRIVACY_NOTICE,
+} from '@/lib/application/child-privacy-copy';
 
 interface FairyChatBoxProps {
   fairy: FairyCustomization;
@@ -65,6 +69,8 @@ interface FairyChatBoxProps {
   soundEnabled: boolean;
   privacyNoticeAcknowledged: boolean;
   onAcknowledgePrivacyNotice: () => void;
+  childSessionExpiresAt?: number | null;
+  onDeleteChildSession?: () => void;
   onRequestParentAccess: () => void;
   onRequestParentalApproval: (onApprove: () => void, onCancel?: () => void) => void;
   onExternalLink: (href: string) => void;
@@ -117,6 +123,8 @@ export function FairyChatBox({
   soundEnabled,
   privacyNoticeAcknowledged,
   onAcknowledgePrivacyNotice,
+  childSessionExpiresAt = null,
+  onDeleteChildSession,
   onRequestParentAccess,
   onRequestParentalApproval,
   onExternalLink,
@@ -431,6 +439,25 @@ export function FairyChatBox({
               Parent
             </button>
           )}
+          {kidMode && !parentAccessOpen && (
+            <details className="relative">
+              <summary className="child-secondary inline-flex cursor-pointer list-none items-center rounded-xl border px-2 py-1.5 text-xs font-bold" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}>
+                Privacy
+              </summary>
+              <div className="absolute right-0 top-full z-50 mt-2 w-72 space-y-3 rounded-xl border p-3 shadow-xl" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}>
+                <p className="text-xs leading-relaxed">{CHILD_PRIVACY_NOTICE}</p>
+                <p className="text-xs leading-relaxed">
+                  This browser session expires {childSessionExpiresAt ? `on ${new Date(childSessionExpiresAt).toLocaleString()}` : 'after seven days, subject to server verification'}.
+                  {CHILD_DELETION_CAVEAT}
+                </p>
+                {onDeleteChildSession && (
+                  <button type="button" disabled={isRunning} onClick={onDeleteChildSession} className="child-secondary w-full rounded-xl border px-3 py-2 text-xs font-bold">
+                    Delete live Pip session data
+                  </button>
+                )}
+              </div>
+            </details>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -735,7 +762,7 @@ export function FairyChatBox({
                       <div className="flex items-center gap-2 pt-0.5">
                         <button
                           type="button"
-                          disabled={isRunning}
+                          disabled={isRunning || actionsDisabled}
                           onClick={() => {
                             const chosenValue = selectedHitlOptions[msg.id];
                             const note = (hitlNotes[msg.id] ?? '').trim();
@@ -762,7 +789,7 @@ export function FairyChatBox({
                         </button>
                         <button
                           type="button"
-                          disabled={isRunning}
+                          disabled={isRunning || actionsDisabled}
                           onClick={() => onDismissHitl(msg.id)}
                           className="py-2 px-3 rounded-lg text-[12px] font-medium border hover:opacity-80 disabled:opacity-50 tap-target"
                           style={{
@@ -1022,7 +1049,7 @@ export function FairyChatBox({
           >
             <h2 className="child-heading font-bold">Before you send</h2>
             <p className="child-copy">
-              Your message goes to AI and may be saved in this manor. Keep private details private.
+              {CHILD_PRIVACY_NOTICE}
             </p>
             <div className="flex flex-col gap-4">
               <button type="button" onClick={handleContinueShareNotice} className="child-primary w-full rounded-xl font-bold" style={{ backgroundColor: ui.accent, color: childAccentTextColor(ui.accent) }}>

@@ -6,6 +6,7 @@ import {
   MAX_MANOR_PUT_BYTES,
   resetActionSchema,
 } from '@/lib/application/dto/schemas';
+import { boundedValidationIssues } from '@/lib/application/dto/validation-issues';
 import {
   checkAuth,
   checkOrigin,
@@ -68,10 +69,7 @@ async function handlePut(req: NextRequest) {
       return NextResponse.json(
         {
           error: 'Invalid manor state payload.',
-          issues: parsed.error.issues.map((i) => ({
-            path: i.path.join('.'),
-            message: i.message,
-          })),
+          issues: boundedValidationIssues(parsed.error.issues),
         },
         { status: 400 },
       );
@@ -105,12 +103,12 @@ async function handlePut(req: NextRequest) {
       ),
       shutterColor: String(body.shutterColor || DEFAULT_MANOR_STATE.shutterColor),
       enableFloor3: Boolean(body.enableFloor3),
-      // zod validated structure/bounds; the sanitizer owns deep semantics.
-      rooms: body.rooms as unknown as ManorState['rooms'],
-      items: body.items as unknown as ManorState['items'],
-      fairy: body.fairy as unknown as ManorState['fairy'],
-      workflow: body.workflow as unknown as ManorState['workflow'],
-      chatHistory: body.chatHistory as unknown as ManorState['chatHistory'],
+      // Deep schema inference already matches the persisted domain contract.
+      rooms: body.rooms,
+      items: body.items,
+      fairy: body.fairy,
+      workflow: body.workflow,
+      chatHistory: body.chatHistory,
     };
 
     try {

@@ -1,27 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  acknowledgeFirstSend,
+  solveParentGate,
+  waitForSessionReady,
+} from './auth-helpers';
 
 async function openChildManor(page: Page) {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.addInitScript(() => localStorage.setItem('manor.tourDone', '1'));
   await page.goto('/');
+  await waitForSessionReady(page);
   await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
-}
-
-async function solveParentGate(page: Page, tryWrongAnswer = false) {
-  const dialog = page.getByRole('dialog', { name: 'Parent check' });
-  await expect(dialog).toBeVisible();
-  const question = await dialog.getByText(/What is \d+ \+ \d+\?/).innerText();
-  const [, left, right] = question.match(/(\d+) \+ (\d+)/) ?? [];
-  if (!left || !right) throw new Error(`Could not parse parent challenge: ${question}`);
-  const answer = Number(left) + Number(right);
-  const input = dialog.getByLabel('Answer to the parent check');
-  if (tryWrongAnswer) {
-    await input.fill(String(answer + 1));
-    await dialog.getByRole('button', { name: 'Unlock grown-up tools' }).click();
-    await expect(dialog.getByRole('alert')).toBeVisible();
-  }
-  await input.fill(String(answer));
-  await dialog.getByRole('button', { name: 'Unlock grown-up tools' }).click();
 }
 
 test('360×800 child launcher has large, spaced choices and no page overflow', async ({ page }) => {
@@ -170,7 +159,7 @@ test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', a
   }
 });
 
-test('adult settings and reset require the addition gate; reset keeps confirmation', async ({ page }) => {
+test('adult settings and reset require the token gate; reset keeps confirmation', async ({ page }) => {
   await openChildManor(page);
   await page.getByRole('button', { name: 'Open parent check' }).click();
   await solveParentGate(page, true);
@@ -197,18 +186,32 @@ test('child external links require the gate and reject non-HTTP schemes', async 
   await page.context().route('https://example.com/**', async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/html', body: '<p>Safe link test</p>' });
   });
+  let payload: Record<string, unknown> | undefined;
+  await page.route('**/api/child/agent', async (route) => {
+    payload = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: `event: done\ndata: ${JSON.stringify({
+        needsHumanInput: false,
+        finalResponse: '[Reading page](https://example.com/reading)\n\n[Unsafe page](javascript:alert(1))',
+        steps: [],
+        visitedRooms: ['atelier'],
+        suggestedTasks: [],
+        threadId: '123e4567-e89b-42d3-a456-426614174000',
+      })}\n\n`,
+    });
+  });
   await openChildManor(page);
-  await page.getByRole('button', { name: 'Rooms' }).click();
-  await page.getByRole('button', { name: 'Library Hall', exact: true }).click();
-  await page.getByRole('button', { name: 'New Note' }).click();
-  await page.getByPlaceholder("Write markdown notes for this room's sub-agent...").fill(
-    '[Reading page](https://example.com/reading)\n\n[Unsafe page](javascript:alert(1))',
-  );
-  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Ask Pip' }).click();
+  await page.getByPlaceholder('Ask Pip a question…').fill('Show me reading links');
+  await page.getByTestId('child-send').click();
+  await acknowledgeFirstSend(page);
 
   const externalLink = page.getByRole('button', { name: 'Ask a grown-up before opening Reading page' });
   await expect(externalLink).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ask a grown-up before opening Unsafe page' })).toHaveCount(0);
+  expect(payload).toEqual({ goal: 'Show me reading links', roomId: 'atelier' });
 
   const popupPromise = page.waitForEvent('popup');
   await externalLink.click();
@@ -220,7 +223,7 @@ test('child external links require the gate and reject non-HTTP schemes', async 
 
 test('first-send notice is acknowledged locally and pictures need parent approval', async ({ page }) => {
   let agentRequests = 0;
-  await page.route('**/api/agent', async (route) => {
+  await page.route('**/api/child/agent', async (route) => {
     agentRequests += 1;
     await route.fulfill({
       status: 503,
@@ -237,7 +240,10 @@ test('first-send notice is acknowledged locally and pictures need parent approva
   await send.click();
 
   const notice = page.getByRole('dialog', { name: 'Before you send' });
-  await expect(notice).toContainText('Your message goes to AI and may be saved in this manor. Keep private details private.');
+  await expect(notice).toContainText('Pip sends your message to the configured AI provider.');
+  await expect(notice).toContainText('An approved picture is sent only when a vision model is configured');
+  await expect(notice).toContainText('shipped default room content only');
+  await expect(notice).toContainText('fixed seven-day expiry');
   await notice.getByRole('button', { name: 'Not now' }).click();
   expect(agentRequests).toBe(0);
 
@@ -278,7 +284,7 @@ test('repeated rapid submits dispatch one agent request', async ({ page }) => {
       privacyNoticeAcknowledged: true,
     }));
   });
-  await page.route('**/api/agent', async (route) => {
+  await page.route('**/api/child/agent', async (route) => {
     agentRequests += 1;
     await route.fulfill({
       status: 503,
@@ -288,6 +294,7 @@ test('repeated rapid submits dispatch one agent request', async ({ page }) => {
   });
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/');
+  await waitForSessionReady(page);
   await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
   await page.getByRole('button', { name: 'Ask Pip' }).click();
   const message = page.getByPlaceholder('Ask Pip a question…');

@@ -6,29 +6,50 @@ import {
   MAX_ROOMS,
   resetActionSchema,
 } from '@/lib/application/dto/schemas';
+import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
 
 const validWorkflow = {
+  ...DEFAULT_MANOR_STATE.workflow,
   id: 'wf-1',
   name: 'Test Workflow',
   description: 'd',
   stateFields: [],
-  nodes: [{ id: 'n1', type: 'start' }],
+  nodes: [{ ...DEFAULT_MANOR_STATE.workflow.nodes[0], id: 'n1' }],
   edges: [],
   updatedAt: '2026-12-15T00:00:00Z',
 };
 
-const validFairy = { name: 'Fern', persona: 'helper' };
+const validFairy = {
+  ...DEFAULT_MANOR_STATE.fairy,
+  name: 'Fern',
+  persona: 'helper',
+};
+const validRoom = {
+  ...DEFAULT_MANOR_STATE.rooms[0],
+  id: 'library',
+  name: 'Library Hall',
+};
 
 const validManorPayload = {
   version: 6,
   manorName: 'Test Manor',
   themeId: 'twilight',
   enableFloor3: false,
-  rooms: [{ id: 'library', name: 'Library Hall' }],
-  items: [{ id: 'item-1', roomId: 'library' }],
+  rooms: [validRoom],
+  items: [{
+    ...DEFAULT_MANOR_STATE.items[0],
+    id: 'item-1',
+    roomId: 'library',
+    linkedNoteId: undefined,
+  }],
   fairy: validFairy,
   workflow: validWorkflow,
-  chatHistory: [{ id: 'm1', role: 'assistant', content: 'hi' }],
+  chatHistory: [{
+    id: 'm1',
+    role: 'assistant' as const,
+    content: 'hi',
+    timestamp: '2026-12-15T00:00:00Z',
+  }],
 };
 
 describe('manorStatePayloadSchema', () => {
@@ -81,7 +102,7 @@ describe('agentRequestPayloadSchema', () => {
   const validAgentPayload = {
     goal: 'Plan my week',
     fairy: validFairy,
-    rooms: [{ id: 'library', name: 'Library Hall' }],
+    rooms: [validRoom],
     workflow: validWorkflow,
     mode: 'intake',
   };
@@ -133,7 +154,8 @@ describe('resetActionSchema', () => {
   it('accepts { action: reset }', () => {
     expect(resetActionSchema.safeParse({ action: 'reset' }).success).toBe(true);
   });
-  it('rejects unknown actions', () => {
+  it('rejects unknown actions and keys', () => {
     expect(resetActionSchema.safeParse({ action: 'wipe' }).success).toBe(false);
+    expect(resetActionSchema.safeParse({ action: 'reset', futureField: true }).success).toBe(false);
   });
 });

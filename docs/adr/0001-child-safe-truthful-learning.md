@@ -1,9 +1,9 @@
 # ADR-0001: Validate before execution and make child tutoring truthful before adding engagement
 
-- **Status:** Proposed
+- **Status:** Proposed / **PENDING owner acceptance** (the separately approved R-03 plan does not accept this ADR)
 - **Date (UTC):** 2026-12-18
 - **Reviewed baseline:** `1f1bb5555980420f8577f3547449fc1a247853da`
-- **Scope:** Architectural direction for R-01–R-09; implementation authorization is limited to the phase explicitly selected in CR-001.
+- **Scope:** Architectural direction for R-01–R-09; implementation authorization is limited to Phase 1 and the separately approved R-03 plan recorded in CR-001. R-04–R-09 remain unauthorized.
 - **Evidence:** [Five-lens review](../review/20261218-five-lens-review.md)
 - **Change record:** [CR-001](../change-requests/CR-001-child-safe-truthful-foundation.md)
 
@@ -36,7 +36,7 @@ Adopt a **safety-and-truthfulness-first, incrementally verified architecture**:
 
 1. **Validate deeply at shared API boundaries before side effects.** Use shared nested schemas for manor and agent requests, covering every field consumed downstream. Return 400 JSON for schema-invalid input before database writes, node execution, tool calls, SSE/graph stream creation, or model construction/calls; preserve 413 for transport byte-cap violations. Unknown-field handling must be explicit; schema strictness must never silently strip persisted data.
 2. **Make production prompt wiring an integration contract.** The compiler shall compose the intended versioned prompts—currently `supervisor.v3` and `synthesizer.v3` with `child-mode.v2`—and tests shall capture messages sent through the compiled graph. Direct prompt-function tests remain useful but are insufficient.
-3. **Treat child mode as a server-enforced trust boundary.** A future R-03 design must derive child/adult privileges and permitted room/tool/profile scope on the server, minimize model input by default, and describe the parental gate honestly. This ADR does **not** select or authorize a new authentication architecture; that materially different decision requires product/security approval.
+3. **Treat child mode as a server-enforced trust boundary.** The approved R-03 plan derives child/adult privileges and permitted room/tool/profile scope on the server, minimizes model input with shipped default content, and describes the parental gate honestly. It selects the existing server token plus domain-separated signed cookies (`token-cookie`), not arithmetic friction, client role flags, external SaaS, per-user accounts, or age verification. This plan selection is recorded in CR-001 and does **not** constitute ADR acceptance or a live child-safety certification.
 4. **Use an explicit learning and run-state model.** Support choose → try → hint → explain → reflect → milestone celebration → continue/stop. Loading, offline, saving, conflict, cancelled, failed, safe-fallback, and completed states must be truthful. Praise requires a genuine milestone, and Stop must have real cancellation semantics.
 5. **Make data and graphs accessible and non-misleading.** Provide ordered text equivalents, keyboard operation, non-color cues, and explicit fact/draft/suggestion/live/estimate labels. Camera animation and other optional presentation work must not block SSE consumption or task completion.
 6. **Declutter before adding rendering work.** Prefer clearer task flows, appropriately licensed self-hosted fonts, deterministic steady-state render tests, and warning cleanup over new geometry. Any core art-direction change remains separately gated.
@@ -52,6 +52,13 @@ flowchart LR
     D --> E[Node, tool, model, and SSE execution]
     C --> F[No database write or graph side effects]
 ```
+
+### R-03 selected boundary (plan approved; ADR still pending)
+
+- **Default-only execution:** the child route accepts no client rooms, workflow, history, profile/consent flags, or review resume. It clones one of four shipped default rooms and fixes the graph and tool allowlist. Strict model-request tool filtering and an ephemeral subagent backend prevent DeepAgents built-ins from becoming a saved-VFS side channel.
+- **Additive operational persistence:** `child_threads` stores only thread/session IDs, room, scope version/fingerprint, creation, and fixed seven-day expiry. It has no saved-room foreign key or message content. Checkpoints remain in the configured checkpointer store.
+- **Checkpoint-derived resume:** both agent routes inspect `graph.getState()`; child resume additionally requires the same session/scope. The compiler re-enters the persisted supervisor `interrupt()` before its router model call, preventing a fresh decide call from bypassing and discarding the reply. Missing, malformed, completed, and kind-mismatched state fails closed.
+- **Honest retention:** expiry cleanup is request-driven, not a background guarantee. Explicit deletion covers live metadata/checkpoints only and is not cross-database transactional. Cookie clearing is not credential revocation; WAL, backups, replicas, browser storage, and provider copies may remain. Hosted migration, provider retention, and live safety/privacy evaluation are **NOT RUN**.
 
 ## Alternatives considered
 
@@ -81,14 +88,14 @@ flowchart LR
 
 - Deep schemas duplicate runtime knowledge already expressed in TypeScript and require bidirectional contract tests and disciplined updates.
 - Existing persisted snapshots may contain previously tolerated invalid shapes. Tight validation needs a compatibility inventory and, if necessary, a non-destructive recovery/migration plan.
-- Server-derived child scope may reduce cross-room answers and require new authorized server-side snapshots rather than client-provided room arrays.
+- The approved default-only child scope intentionally reduces cross-room answers and requires server-side snapshots rather than client-provided room arrays; saved/custom content is unavailable to scoped Pip even when an adult later hydrates it.
 - Real cancellation may require provider/checkpointer semantics that cannot guarantee rollback of work already completed.
 - Self-hosted fonts add binary assets, license obligations, and build/change-management work.
 - Reliable CI consumes Actions minutes or alternative runner capacity.
 
 ### Mitigations
 
-- Start with R-01/R-02 only; stop for explicit approval if a persisted schema migration, auth redesign, new heavy dependency, or art-direction change becomes necessary.
+- Phase 1 began with R-01/R-02 only. R-03 required and received a separate five-decision plan approval before its auth/scope change and additive migration; that approval is not blanket authorization for later phases. No new heavy dependency or external auth SaaS was introduced. Art-direction and later-phase changes remain gated.
 - Round-trip `DEFAULT_MANOR_STATE`, current browser payloads, optional fields, HITL data, suggestions, and legacy fixtures before tightening semantics.
 - Keep full history and expose cap/conflict/offline states honestly; do not “fix” limits by deleting user content.
 - Record live-model, real-GPU, and assistive-technology checks as NOT RUN until actually performed.
@@ -98,10 +105,12 @@ flowchart LR
 - Follow all invariants in `AGENTS.md`, especially persistence/schema synchronization, failed-GET autosave protection, secret handling, runtime validation, prompt versioning, HITL semantics, exporters, and 3D disposal/LOD/render budgets.
 - R-01 acceptance requires adversarial route tests proving both the 400 response and zero prohibited side effects, plus valid-state round trips.
 - R-02 acceptance requires a compiled-graph model-input assertion for child and adult runs, exactly-once child composition, and unchanged HITL/suggestion contracts.
+- R-03 local evidence must prove direct-API tamper rejection, default-only model/tool scope, same-session checkpoint-derived resume/reply propagation, additive fresh/legacy migration, projected SSE, fail-closed UI transitions, and honest deletion/retention copy. Real hosted migration, live provider behavior/retention, and safety/privacy evaluation remain separate gates and are **NOT RUN**; execute only under the owner-approved [hosted-verification plan](../change-requests/CR-001-hosted-verification-plan.md), which is currently proposed rather than approved.
 - Later phases require their own evidence and approvals; passing unit/E2E suites alone does not close live-model, physical-GPU, or comprehensive accessibility risks.
 
 ## Related documents
 
 - [CR-001 — scope, acceptance criteria, and phase gates](../change-requests/CR-001-child-safe-truthful-foundation.md)
 - [CR-001 execution prompt — R-01/R-02 only](../change-requests/CR-001-execution-prompt.md)
+- [Hosted migration and live-verification plan — proposed / NOT RUN](../change-requests/CR-001-hosted-verification-plan.md)
 - [Five-lens evidence and verification record](../review/20261218-five-lens-review.md)

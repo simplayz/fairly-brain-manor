@@ -1,4 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  acknowledgeFirstSend,
+  gotoManor,
+  loginAdultApi,
+  openParentTools,
+} from './auth-helpers';
 
 /**
  * Slice 2 — diagrams and fairy actions browser coverage:
@@ -11,57 +17,9 @@ import { expect, test, type Page } from '@playwright/test';
  * - Mermaid renders on demand and exports a sanitized SVG download.
  */
 
-async function waitForManorReady(page: Page) {
-  await expect(page.getByTestId('manor-app')).toHaveAttribute('data-db-hydrated', 'true', { timeout: 45_000 });
-}
-
-async function solveParentGate(page: Page) {
-  const dialog = page.getByRole('dialog', { name: 'Parent check' });
-  await expect(dialog).toBeVisible();
-  const question = await dialog.getByText(/What is \d+ \+ \d+\?/).innerText();
-  const [, left, right] = question.match(/(\d+) \+ (\d+)/) ?? [];
-  if (!left || !right) throw new Error(`Could not parse parent challenge: ${question}`);
-  await dialog.getByLabel('Answer to the parent check').fill(String(Number(left) + Number(right)));
-  await dialog.getByRole('button', { name: 'Unlock grown-up tools' }).click();
-}
-
-async function openParentTools(page: Page) {
-  await waitForManorReady(page);
-  const nav = page.getByRole('navigation', { name: 'Manor controls' });
-  if (await nav.isVisible().catch(() => false)) return;
-  await page.getByRole('button', { name: 'Open parent check' }).click();
-  await solveParentGate(page);
-  await expect(nav).toBeVisible({ timeout: 15_000 });
-}
-
-async function acknowledgeFirstSend(page: Page) {
-  const preferences = await page.evaluate(() => {
-    try {
-      return JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean };
-    } catch {
-      return {};
-    }
-  });
-  if (preferences.privacyNoticeAcknowledged) return;
-  const notice = page.getByRole('dialog', { name: 'Before you send' });
-  await expect(notice).toBeVisible({ timeout: 10_000 });
-  await notice.getByRole('button', { name: 'I understand' }).click();
-  await expect.poll(async () => page.evaluate(() => {
-    try {
-      return (JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean }).privacyNoticeAcknowledged === true;
-    } catch {
-      return false;
-    }
-  })).toBe(true);
-}
-
-async function gotoManor(page: Page) {
-  await page.addInitScript(() => localStorage.setItem('manor.tourDone', '1'));
-  await page.goto('/');
-  await waitForManorReady(page);
-  await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
-  await openParentTools(page);
-}
+test.beforeEach(async ({ page }) => {
+  await loginAdultApi(page);
+});
 
 /**
  * The e2e suite shares one server + one SQLite file across specs, so this

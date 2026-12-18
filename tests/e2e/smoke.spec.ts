@@ -1,5 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import {
+  acknowledgeFirstSend,
+  gotoManor,
+  loginAdultApi,
+  openParentTools,
+} from './auth-helpers';
 
 /**
  * F-14 layer 4 — Playwright smoke for the data-loss scenarios named in the
@@ -10,60 +16,15 @@ import { readFile } from 'node:fs/promises';
 
 const TWILIGHT_ACCENT = '#9c7eb8';
 
-async function waitForManorReady(page: Page) {
-  await expect(page.getByTestId('manor-app')).toHaveAttribute('data-db-hydrated', 'true', { timeout: 45_000 });
-}
+// Adult specs may seed the API before their first navigation. This uses the
+// same token-session endpoint as the form and leaves its HttpOnly cookie in
+// the browser context for subsequent page.request calls.
+test.beforeEach(async ({ page }) => {
+  await loginAdultApi(page);
+});
 
 async function waitForManorSynced(page: Page) {
   await expect(page.getByTestId('manor-app')).toHaveAttribute('data-save-label', 'Synced', { timeout: 20_000 });
-}
-
-async function acknowledgeFirstSend(page: Page) {
-  const preferences = await page.evaluate(() => {
-    try {
-      return JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean };
-    } catch {
-      return {};
-    }
-  });
-  if (preferences.privacyNoticeAcknowledged) return;
-  const notice = page.getByRole('dialog', { name: 'Before you send' });
-  await expect(notice).toBeVisible({ timeout: 10_000 });
-  await notice.getByRole('button', { name: 'I understand' }).click();
-  await expect.poll(async () => page.evaluate(() => {
-    try {
-      return (JSON.parse(localStorage.getItem('manor.childPrefs.v1') ?? '{}') as { privacyNoticeAcknowledged?: boolean }).privacyNoticeAcknowledged === true;
-    } catch {
-      return false;
-    }
-  })).toBe(true);
-}
-
-async function solveParentGate(page: Page) {
-  const dialog = page.getByRole('dialog', { name: 'Parent check' });
-  await expect(dialog).toBeVisible();
-  const question = await dialog.getByText(/What is \d+ \+ \d+\?/).innerText();
-  const [, left, right] = question.match(/(\d+) \+ (\d+)/) ?? [];
-  if (!left || !right) throw new Error(`Could not parse parent challenge: ${question}`);
-  await dialog.getByLabel('Answer to the parent check').fill(String(Number(left) + Number(right)));
-  await dialog.getByRole('button', { name: 'Unlock grown-up tools' }).click();
-}
-
-async function openParentTools(page: Page) {
-  await waitForManorReady(page);
-  const nav = page.getByRole('navigation', { name: 'Manor controls' });
-  if (await nav.isVisible().catch(() => false)) return;
-  await page.getByRole('button', { name: 'Open parent check' }).click();
-  await solveParentGate(page);
-  await expect(nav).toBeVisible({ timeout: 15_000 });
-}
-
-async function gotoManor(page: Page) {
-  await page.addInitScript(() => localStorage.setItem('manor.tourDone', '1'));
-  await page.goto('/');
-  await waitForManorReady(page);
-  await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
-  await openParentTools(page);
 }
 
 function rootAccent(page: Page) {

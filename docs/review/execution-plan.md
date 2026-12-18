@@ -1,4 +1,6 @@
 > **Historical record:** This document describes the repository and decisions at the time it was written. Later work may supersede its status, tests, provider or implementation details. For current behavior and limitations, see [README](../../README.md) and [prompt documentation](../prompts.md).
+>
+> **Later supersession:** CR-001 Phase 1 replaced shallow validation with shared deep contracts, and R-03 removed the `ALLOW_LOCAL_NO_AUTH` browser tactic referenced by F-14/F-15. Current authentication, scoped Pip behavior, evidence, and the proposed hosted-verification gate are recorded in [CR-001](../change-requests/CR-001-child-safe-truthful-foundation.md) and [decision ledger](./decision-ledger.md); the historical F-01…F-16 results below are not rerun claims for the later tree.
 
 # Execution Plan — Review Roadmap F-01…F-16
 

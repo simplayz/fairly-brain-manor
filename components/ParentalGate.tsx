@@ -2,33 +2,52 @@
 
 import React, { useState } from 'react';
 import { childAccentTextColor } from '@/lib/application/child-appearance';
+import { PARENT_TOKEN_EXPLANATION } from '@/lib/application/child-privacy-copy';
 
 interface ParentalGateProps {
   accent: string;
   onCancel: () => void;
-  onSuccess: () => void;
+  onSuccess: () => void | Promise<void>;
 }
 
-function makeChallenge() {
-  const left = Math.floor(Math.random() * 90) + 10;
-  const right = Math.floor(Math.random() * 90) + 10;
-  return { left, right, answer: left + right };
-}
-
-/** A brief, non-urgent adult-presence check for grown-up controls. */
+/** Server-token login for adult tools; this is not a child-safety guarantee. */
 export function ParentalGate({ accent, onCancel, onSuccess }: ParentalGateProps) {
-  const [challenge] = useState(makeChallenge);
-  const [answer, setAnswer] = useState('');
-  const [error, setError] = useState(false);
+  const [token, setToken] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (Number(answer.trim()) === challenge.answer) {
-      onSuccess();
+    if (!token.trim() || submitting) {
+      if (!token.trim()) setError('Enter the manor API token.');
       return;
     }
-    setAnswer('');
-    setError(true);
+    setSubmitting(true);
+    setError(null);
+    let authenticated = false;
+    try {
+      const res = await fetch('/api/parent/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string };
+      if (!res.ok) {
+        setError(data.error || 'The parent token was not accepted.');
+        return;
+      }
+      authenticated = true;
+      setToken('');
+      await onSuccess();
+    } catch {
+      setError(
+        authenticated
+          ? 'The parent action could not be completed.'
+          : 'Could not verify the parent token. Please try again.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -45,41 +64,52 @@ export function ParentalGate({ accent, onCancel, onSuccess }: ParentalGateProps)
         }}
       >
         <h2 className="child-heading mb-2 font-bold">Grown-ups only</h2>
-        <p className="child-copy mb-5">Ask a grown-up to solve this.</p>
+        <p className="child-copy mb-5">{PARENT_TOKEN_EXPLANATION}</p>
         <form onSubmit={handleSubmit} className="space-y-4">
-          <label htmlFor="parent-gate-answer" className="child-copy block font-semibold">
-            What is {challenge.left} + {challenge.right}?
+          <label htmlFor="parent-gate-token" className="child-copy block font-semibold">
+            Manor API token
           </label>
           <input
-            id="parent-gate-answer"
-            aria-label="Answer to the parent check"
-            inputMode="numeric"
+            id="parent-gate-token"
+            aria-label="Manor API token"
+            type="password"
             autoComplete="off"
-            value={answer}
+            maxLength={4096}
+            disabled={submitting}
+            value={token}
             onChange={(event) => {
-              setAnswer(event.target.value.replace(/[^0-9]/g, '').slice(0, 3));
-              setError(false);
+              setToken(event.target.value);
+              setError(null);
             }}
-            className="child-secondary w-full rounded-xl border px-4 text-center text-2xl font-bold"
+            className="child-secondary w-full rounded-xl border px-4 py-3 text-base font-bold"
             style={{
               backgroundColor: 'var(--m-surface, #fffaf0)',
               borderColor: 'var(--m-border, #c9bba9)',
               color: 'var(--m-text, #29231f)',
             }}
           />
+          <p className="child-copy text-xs">
+            This form does not save the token in localStorage. The server sets a separate expiring HttpOnly session cookie.
+          </p>
           {error && (
             <p role="alert" className="child-copy text-[#8c2f39]">
-              That answer isn&apos;t right. Ask a grown-up to try.
+              {error}
             </p>
           )}
           <button
             type="submit"
-            className="child-primary w-full rounded-xl font-bold"
+            disabled={submitting}
+            className="child-primary w-full rounded-xl font-bold disabled:opacity-60"
             style={{ backgroundColor: accent, color: childAccentTextColor(accent) }}
           >
-            Unlock grown-up tools
+            {submitting ? 'Checking token…' : 'Unlock grown-up tools'}
           </button>
-          <button type="button" onClick={onCancel} className="child-secondary w-full rounded-xl font-semibold">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={submitting}
+            className="child-secondary w-full rounded-xl font-semibold disabled:opacity-60"
+          >
             Go back
           </button>
         </form>

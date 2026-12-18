@@ -2,61 +2,27 @@
  * HTTP edge guards (interface adapter): auth, CSRF/Origin, rate limiting,
  * payload size bounds, and sanitized error responses.
  *
- * Charter A2: no SaaS. Auth is env-gated (`MANOR_API_TOKEN`), dev stays open
- * via `ALLOW_LOCAL_NO_AUTH=true`, production fails closed unless explicitly
- * opted out. All guards are framework-light and unit-testable.
+ * Charter A2: no SaaS. Adult routes require the configured parent token or
+ * its signed cookie in every environment. Scoped child routes use their own
+ * server-issued session guard. All guards are framework-light and testable.
  */
-import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { logEvent } from '@/lib/observability/tracing';
+import { adultIdentity, authenticationRequired } from '@/lib/adapters/session-auth';
 
 export type GuardResult = { ok: true } | { ok: false; response: NextResponse };
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-function isLocalNoAuthOptOut(): boolean {
-  return process.env.ALLOW_LOCAL_NO_AUTH === 'true';
-}
-
-/** True when this deployment must reject unauthenticated requests. */
+/** @deprecated Adult authorization is mandatory in every environment. */
 export function authRequired(): boolean {
-  if (process.env.MANOR_API_TOKEN?.trim()) return true;
-  if (process.env.NODE_ENV === 'production' && !isLocalNoAuthOptOut()) return true;
-  return false;
+  return true;
 }
 
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
-
-/** Bearer-token check. Dev default (no token, non-production) passes. */
+/** Compatibility name for the adult guard used by the existing routes. */
 export function checkAuth(req: NextRequest): GuardResult {
-  const token = process.env.MANOR_API_TOKEN?.trim();
-  if (!token) {
-    if (authRequired()) {
-      return {
-        ok: false,
-        response: NextResponse.json(
-          { error: 'Authentication required.' },
-          { status: 401 },
-        ),
-      };
-    }
-    return { ok: true };
-  }
-  const header = req.headers.get('authorization') ?? '';
-  const provided = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (provided && safeEqual(provided, token)) return { ok: true };
-  return {
-    ok: false,
-    response: NextResponse.json(
-      { error: 'Authentication required.' },
-      { status: 401 },
-    ),
-  };
+  if (adultIdentity(req)) return { ok: true };
+  return { ok: false, response: authenticationRequired() };
 }
 
 /**

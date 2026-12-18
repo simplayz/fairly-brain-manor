@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { AIMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -24,7 +24,8 @@ const { ensureManorDb } = await import('@/lib/db');
 const dbSchema = await import('@/lib/db/schema');
 const { compileManorWorkflow } = await import('@/lib/application/workflow/compile');
 const { createRoomVfsTools } = await import('@/lib/adapters/vfs/workflow-tools');
-const { vfsId } = await import('@/lib/adapters/vfs/manor-backend');
+const manorBackend = await import('@/lib/adapters/vfs/manor-backend');
+const { vfsId } = manorBackend;
 
 const libraryPath = `/rooms/${vfsId('library')}/notes/${vfsId('note-seed-1')}.json`;
 const parlorPath = `/rooms/${vfsId('parlor')}/notes/${vfsId('note-par-1')}.json`;
@@ -153,6 +154,7 @@ function linearWorkflow(): StateGraphWorkflow {
 function scriptedModel(queue: AIMessage[]) {
   let index = 0;
   const calls: unknown[][] = [];
+  const boundTools: { name?: string }[][] = [];
   const next = async (messages: unknown[]) => {
     calls.push(messages);
     const value = queue[index];
@@ -169,7 +171,10 @@ function scriptedModel(queue: AIMessage[]) {
           ? { suggestedTasks: [] }
           : { needsHumanInput: false, route: 'research' },
     }),
-    bindTools: () => ({ invoke: next }),
+    bindTools: (tools: { name?: string }[]) => {
+      boundTools.push(tools);
+      return { invoke: next };
+    },
     invoke: next,
     stream: async () =>
       (async function* () {
@@ -177,7 +182,7 @@ function scriptedModel(queue: AIMessage[]) {
         yield { content: '\n- done' };
       })(),
   } as unknown as BaseChatModel;
-  return { model, calls };
+  return { model, calls, boundTools };
 }
 
 function options(
@@ -302,6 +307,104 @@ describe('DeepAgents subagent nodes', () => {
     expect(String(readDenial?.content)).not.toContain('root:');
     expect(String(writeDenial?.content)).toContain('permission denied');
     expect(String(writeDenial?.content)).not.toContain('pwned');
+  });
+
+  it('strict child scope hides and denies built-in/delegated calls without reading the saved VFS', async () => {
+    const workflow = linearWorkflow();
+    workflow.nodes.find((node) => node.id === 'librarian')!.tools = [];
+    const queue = [
+      new AIMessage({
+        content: '',
+        tool_calls: [
+          {
+            name: 'task',
+            args: { description: 'Delegate to another agent', subagent_type: 'general-purpose' },
+            id: 'strict-task',
+          },
+          { name: 'read_file', args: { file_path: libraryPath }, id: 'strict-read' },
+          {
+            name: 'write_file',
+            args: { file_path: '/rooms/attack.json', content: 'pwned' },
+            id: 'strict-write',
+          },
+          { name: 'vfs_read', args: { path: parlorPath }, id: 'strict-vfs' },
+        ],
+      }),
+      new AIMessage({ content: '- strict safe findings' }),
+    ];
+    const { model, calls, boundTools } = scriptedModel(queue);
+    const readSpy = vi.spyOn(manorBackend.ManorReadOnlyBackend.prototype, 'readRaw');
+    try {
+      const graph = compileManorWorkflow({
+        ...options(workflow, model),
+        strictToolAllowlist: true,
+        toolAllowlist: [],
+      });
+      const snapshot = await drain(graph, 'strict-child-builtins');
+      const values = snapshot.values as {
+        roomFindings: Record<string, string>;
+        runLog: RunLogEntryLike[];
+      };
+      expect(values.roomFindings.library).toBe('- strict safe findings');
+      expect(boundTools.length).toBeGreaterThanOrEqual(2);
+      for (const tools of boundTools) expect(tools).toEqual([]);
+
+      const followup = calls[1] as { content: unknown; tool_call_id?: string }[];
+      for (const id of ['strict-task', 'strict-read', 'strict-write', 'strict-vfs']) {
+        const denial = followup.find((message) => message.tool_call_id === id);
+        expect(String(denial?.content)).toContain('Tool is not available for this node.');
+        expect(String(denial?.content)).not.toContain('Weekly focus');
+        expect(String(denial?.content)).not.toContain('Parlor-only private detail');
+        expect(String(denial?.content)).not.toContain('pwned');
+      }
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(values.runLog.find((entry) => entry.nodeId === 'librarian')?.toolCalls ?? [])
+        .toHaveLength(0);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('strict child scope binds only the selected knowledge tool to every model call', async () => {
+    const workflow = linearWorkflow();
+    workflow.nodes.find((node) => node.id === 'librarian')!.tools = ['search_room_notes'];
+    const requestedRooms: string[] = [];
+    const scopedReader: KnowledgeReader = {
+      ...reader,
+      listNotes: async (roomId) => {
+        requestedRooms.push(roomId);
+        return [];
+      },
+    };
+    const queue = [
+      new AIMessage({
+        content: '',
+        tool_calls: [{
+          name: 'search_room_notes',
+          args: { roomId: 'library', query: '' },
+          id: 'strict-allowed',
+        }],
+      }),
+      new AIMessage({ content: '- allowed tool findings' }),
+    ];
+    const { model, calls, boundTools } = scriptedModel(queue);
+    const graph = compileManorWorkflow({
+      ...options(workflow, model),
+      reader: scopedReader,
+      strictToolAllowlist: true,
+      toolAllowlist: ['search_room_notes'],
+    });
+    const snapshot = await drain(graph, 'strict-child-allowed');
+    expect((snapshot.values as { roomFindings: Record<string, string> }).roomFindings.library)
+      .toBe('- allowed tool findings');
+    expect(boundTools.length).toBeGreaterThanOrEqual(2);
+    for (const tools of boundTools) {
+      expect(tools.map((tool) => tool.name)).toEqual(['search_room_notes']);
+    }
+    expect(requestedRooms).toEqual(['library']);
+    const followup = calls[1] as { content: unknown; tool_call_id?: string }[];
+    expect(String(followup.find((message) => message.tool_call_id === 'strict-allowed')?.content))
+      .toContain('No notes matched in room &quot;library&quot;.');
   });
 
   it('keeps persisted HITL review working with a DeepAgents subagent in the graph', async () => {

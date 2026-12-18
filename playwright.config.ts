@@ -7,6 +7,7 @@ import { chromium, defineConfig, devices } from '@playwright/test';
 // Registry-hosted chromium used only when Playwright's own browser is not
 // installed (the sandbox blocks Playwright's CDN; npm stays reachable).
 import sparticuz from '@sparticuz/chromium';
+import { E2E_MANOR_TOKEN } from './tests/e2e/test-config';
 
 const PORT = 3100;
 const E2E_DB = '/tmp/f14-e2e-manor.db';
@@ -74,7 +75,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   reporter: [['list']],
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
+    baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',
     launchOptions: localChromium.path
       ? { executablePath: localChromium.path, args: localChromium.args }
@@ -82,16 +83,14 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: `npx next build && rm -rf .next/standalone/.next/static && mkdir -p .next/standalone/.next/static && cp -a .next/static/. .next/standalone/.next/static/ && HOSTNAME=127.0.0.1 PORT=${PORT} node .next/standalone/server.js`,
-    url: `http://127.0.0.1:${PORT}`,
+    command: `npx next build && rm -rf .next/standalone/.next/static && mkdir -p .next/standalone/.next/static && cp -a .next/static/. .next/standalone/.next/static/ && HOSTNAME=localhost PORT=${PORT} node .next/standalone/server.js`,
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: false,
     timeout: 240_000,
     env: {
       DATABASE_URL: `file:${E2E_DB}`,
       NEXT_TELEMETRY_DISABLED: '1',
-      // F-04 fail-closed auth has no browser token wiring; this is the
-      // documented local opt-out (.env.example) for the test deployment.
-      ALLOW_LOCAL_NO_AUTH: 'true',
+      MANOR_API_TOKEN: E2E_MANOR_TOKEN,
     },
   },
 });

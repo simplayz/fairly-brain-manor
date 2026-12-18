@@ -7,13 +7,16 @@ const { POST } = await import('@/app/api/planning/route');
 const { resetRateLimits } = await import('@/lib/adapters/http-guard');
 
 function request(body: string, headers: Record<string, string> = {}) {
-  return new NextRequest('http://localhost/api/planning', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+  const authorization: Record<string, string> = Object.hasOwn(headers, 'authorization')
+    ? {}
+    : { authorization: 'Bearer test-secret' };
+  return new NextRequest('http://localhost/api/planning', { method: 'POST', headers: { 'content-type': 'application/json', ...authorization, ...headers }, body });
 }
 beforeEach(() => {
   resetRateLimits();
   vi.clearAllMocks();
   process.env.OPENCODE_API_KEY = 'test-key';
-  delete process.env.MANOR_API_TOKEN;
+  process.env.MANOR_API_TOKEN = 'test-secret';
   process.env.ALLOW_LOCAL_NO_AUTH = 'true';
   createModel.mockReturnValue({ invoke });
   invoke.mockResolvedValue({ content: 'Plan: take one step.' });
@@ -52,8 +55,8 @@ describe('selected-only planning API', () => {
   it('enforces origin and authorization and masks provider errors', async () => {
     expect((await POST(request('{"message":"x"}', { origin: 'https://evil.example' }))).status).toBe(403);
     process.env.MANOR_API_TOKEN = 'required';
-    expect((await POST(request('{"message":"x"}'))).status).toBe(401);
-    delete process.env.MANOR_API_TOKEN;
+    expect((await POST(request('{"message":"x"}', { authorization: 'Bearer wrong' }))).status).toBe(401);
+    process.env.MANOR_API_TOKEN = 'test-secret';
     invoke.mockRejectedValue(new Error('provider secret and private prompt'));
     const res = await POST(request('{"message":"x"}'));
     expect(res.status).toBe(502);

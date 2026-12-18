@@ -2,17 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { readBoundedJson, RequestBodyTooLargeError } from '@/lib/adapters/bounded-json';
 import { Command } from '@langchain/langgraph';
 import { SpanStatusCode } from '@opentelemetry/api';
-import type {
-  AgentRunStep,
-  GraphNodeType,
-  ManorRoom,
-  StateGraphWorkflow,
-} from '@/lib/types';
+import type { AgentRunStep, GraphNodeType } from '@/lib/types';
 import {
   agentRequestPayloadSchema,
   MAX_AGENT_POST_BYTES,
+  type AgentRequestPayload,
 } from '@/lib/application/dto/schemas';
+import { boundedValidationIssues } from '@/lib/application/dto/validation-issues';
 import { agentOutputSchema } from '@/lib/application/dto/agent-output';
+import { createAgentEventStream } from '@/lib/adapters/agent-event-stream';
 import { createChatModel } from '@/lib/ai/model';
 import { CHILD_MODE_SAFE_REPLY } from '@/lib/prompts/child-mode.v2';
 import { containsUnsafeChildContent } from '@/lib/application/child-safety';
@@ -24,8 +22,10 @@ import { withHttpTrace, withSpan, logEvent } from '@/lib/observability/tracing';
 import { getManorCheckpointer } from '@/lib/ai/checkpointer';
 import {
   compileManorWorkflow,
+  type CompileManorWorkflowOptions,
   type SupervisorResume,
 } from '@/lib/application/workflow/compile';
+import { findPendingSupervisorInterrupt } from '@/lib/application/workflow/supervisor-hitl';
 import { MAX_WORKFLOW_GRAPH_STEPS, WorkflowExecutionBudget } from '@/lib/application/workflow/execution-budget';
 import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
 import { createRoomVfsTools } from '@/lib/adapters/vfs/workflow-tools';
@@ -61,33 +61,6 @@ const NODE_TYPES: GraphNodeType[] = [
   'synthesizer',
   'end',
 ];
-
-interface AgentRequestPayload {
-  goal: string;
-  activeRoomId?: string;
-  allowConfirmedProfile?: boolean;
-  allowProfileProposals?: boolean;
-  /** When true, apply the child-friendly instruction layer + output guard. */
-  kidMode?: boolean;
-  fairy: { name: string; persona: string };
-  rooms: ManorRoom[];
-  workflow: StateGraphWorkflow;
-  mode?: 'chat' | 'workflow' | 'intake' | 'hitl_reply';
-  threadId?: string;
-  resume?: SupervisorResume;
-  hitlContext?: {
-    questionTitle: string;
-    userReply?: string;
-    selectedOption?: string;
-  };
-  /**
-   * P9 — a drawing/photo the child shared (data-URL snapshot). Forwarded to a
-   * vision-capable model only when MULTIMODAL_MODEL is configured; otherwise a
-   * graceful, never-crash text fallback is used (the fairy asks the child to
-   * describe the picture in words).
-   */
-  image?: { dataUrl: string; name: string } | null;
-}
 
 function toAgentRunStep(entry: RunLogEntry): AgentRunStep {
   const nodeType: GraphNodeType = NODE_TYPES.includes(
@@ -165,17 +138,14 @@ async function handlePost(req: NextRequest) {
     return NextResponse.json(
       {
         error: 'Invalid agent request payload.',
-        issues: parsedPayload.error.issues.map((i) => ({
-          path: i.path.join('.'),
-          message: i.message,
-        })),
+        issues: boundedValidationIssues(parsedPayload.error.issues),
       },
       { status: 400 },
     );
   }
-  // zod owns structural validation; the interface below is the handler's
-  // internal contract for the (already validated) payload.
-  const body = parsedPayload.data as unknown as AgentRequestPayload;
+  // The inferred DTO is the handler contract; no richer-domain assertion is
+  // needed after the deep parse succeeds.
+  const body: AgentRequestPayload = parsedPayload.data;
   let goal = body.goal.trim();
 
   // ---- P9: child drawing / photo input (multimodal) -----------------------
@@ -216,7 +186,7 @@ async function handlePost(req: NextRequest) {
   const encoder = new TextEncoder();
   let closed = false;
 
-  const stream = new ReadableStream<Uint8Array>({
+  const stream = createAgentEventStream({
     async start(controller) {
       return withSpan('agent.workflow', async (span) => {
       const send = (event: string, data: unknown) => {
@@ -238,7 +208,7 @@ async function handlePost(req: NextRequest) {
       try {
         const executionBudget = new WorkflowExecutionBudget();
         let childOutputBlocked = false;
-        const graph = compileManorWorkflow({
+        const graphOptions: CompileManorWorkflowOptions = {
           workflow: body.workflow,
           rooms: body.rooms,
           model: createChatModel(),
@@ -277,9 +247,23 @@ async function handlePost(req: NextRequest) {
             }
             send(event.type, event);
           },
-        });
-
+        };
+        let graph = compileManorWorkflow(graphOptions);
         const config = { configurable: { thread_id: threadId } };
+        if (isResume) {
+          const pendingSupervisor = findPendingSupervisorInterrupt(
+            await graph.getState(config),
+          );
+          if (body.resume?.kind === 'review') {
+            if (pendingSupervisor) throw new Error('Resume kind does not match the checkpoint.');
+          } else {
+            if (!pendingSupervisor) throw new Error('Supervisor resume point is unavailable.');
+            graph = compileManorWorkflow({
+              ...graphOptions,
+              supervisorResumeInterrupt: pendingSupervisor,
+            });
+          }
+        }
         const input = (
           isResume
             ? new Command({ resume: body.resume as SupervisorResume })
