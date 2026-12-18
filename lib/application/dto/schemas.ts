@@ -20,6 +20,7 @@ import {
   MAX_WORKFLOW_NODES,
 } from './manor-state';
 import type { WorkflowImport } from './manor-state';
+import { CHILD_ROOM_IDS } from '@/lib/application/child-scope-contract';
 
 export {
   manorStatePayloadSchema,
@@ -163,3 +164,49 @@ export const agentRequestPayloadSchema = z
   });
 
 export type AgentRequestPayload = z.infer<typeof agentRequestPayloadSchema>;
+
+/**
+ * POST /api/child/agent is deliberately not the adult payload with a kidMode
+ * flag. The server derives the role and supplies every room/workflow/tool
+ * choice; these strict shapes keep those authorities out of the browser.
+ */
+const childGoalSchema = z
+  .string()
+  .min(1)
+  .max(MAX_GOAL_CHARS)
+  .refine((value) => value.trim().length > 0, 'Goal must contain non-whitespace characters.');
+
+const childFreshRequestSchema = z.strictObject({
+  goal: childGoalSchema,
+  roomId: z.enum(CHILD_ROOM_IDS).optional(),
+  image: imageSchema.optional().nullable(),
+});
+
+const childSupervisorResumeSchema = z.strictObject({
+  kind: z.literal('supervisor'),
+  reply: z.string().max(MAX_HITL_REPLY_CHARS).optional(),
+  selectedOption: z.string().max(200).optional(),
+}).refine(
+  (value) => value.reply !== undefined || value.selectedOption !== undefined,
+  'A supervisor reply or selected option is required.',
+);
+
+const childResumeRequestSchema = z.strictObject({
+  threadId: z.uuid(),
+  resume: childSupervisorResumeSchema,
+});
+
+export const childAgentRequestPayloadSchema = z.union([
+  childFreshRequestSchema,
+  childResumeRequestSchema,
+]);
+
+export type ChildAgentRequestPayload = z.infer<typeof childAgentRequestPayloadSchema>;
+export type ChildFreshAgentRequest = z.infer<typeof childFreshRequestSchema>;
+export type ChildResumeAgentRequest = z.infer<typeof childResumeRequestSchema>;
+
+export const parentLoginSchema = z.strictObject({
+  token: z.string().min(1).max(4096),
+});
+
+export const emptySessionActionSchema = z.strictObject({});

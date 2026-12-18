@@ -15,9 +15,9 @@ import {
 import type { BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { BaseCheckpointSaver } from '@langchain/langgraph-checkpoint';
-import { createDeepAgent, GENERAL_PURPOSE_SUBAGENT } from 'deepagents';
+import { createDeepAgent, GENERAL_PURPOSE_SUBAGENT, StateBackend } from 'deepagents';
 import type { FilesystemPermission } from 'deepagents';
-import type { AgentMiddleware } from 'langchain';
+import { createMiddleware, type AgentMiddleware } from 'langchain';
 import type { StructuredTool } from '@langchain/core/tools';
 import { ManorReadOnlyBackend } from '@/lib/adapters/vfs/manor-backend';
 import { createChatModel } from '@/lib/ai/model';
@@ -55,6 +55,10 @@ import {
   type AnyTool,
 } from '@/lib/application/workflow/tools';
 import {
+  supervisorHitlRequestSchema,
+  type SupervisorInterruptValue,
+} from '@/lib/application/workflow/supervisor-hitl';
+import {
   WorkflowState,
   type NoteDraft,
   type NoteUpdateDraft,
@@ -82,29 +86,9 @@ import {
  *   workflow has `all`-labeled edges.
  */
 
-const HITL_MAX_OPTIONS = 4;
-
 const routerDecisionSchema = z.object({
   needsHumanInput: z.boolean(),
-  hitlRequest: z
-    .object({
-      title: z.string(),
-      reason: z.string(),
-      requiredInputs: z.array(z.string()),
-      options: z
-        .array(
-          z.object({
-            label: z.string(),
-            value: z.string(),
-            description: z.string().optional(),
-          }),
-        )
-        .min(2)
-        .max(HITL_MAX_OPTIONS),
-      approvalLabel: z.string().optional(),
-      targetRoomId: z.string().optional(),
-    })
-    .optional(),
+  hitlRequest: supervisorHitlRequestSchema.optional(),
   route: z.string(),
 });
 type RouterDecision = z.infer<typeof routerDecisionSchema>;
@@ -186,6 +170,17 @@ export interface CompileManorWorkflowOptions {
   onEvent?: (event: WorkflowEvent) => void;
   /** Persisted checkpointer — enables HITL interrupt/resume across restarts. */
   checkpointer?: BaseCheckpointSaver;
+  /** Optional server-enforced ceiling on every registry/room tool name. */
+  toolAllowlist?: readonly string[];
+  /** Child scope disables mutation-suggestion extraction; adult default is true. */
+  suggestionsEnabled?: boolean;
+  /** Deny built-in/delegated tools too, not just unknown registry names. */
+  strictToolAllowlist?: boolean;
+  /**
+   * Checkpoint-derived supervisor pause being resumed. Routes obtain this with
+   * findPendingSupervisorInterrupt; it is never accepted from client JSON.
+   */
+  supervisorResumeInterrupt?: SupervisorInterruptValue;
 }
 
 type NodeExecution = {
@@ -235,6 +230,7 @@ type SubagentMiddlewareDeps = {
   toolBudget: SubagentToolBudget;
   toolCalls: ToolCallRecord[];
   selectedByName: Map<string, AnyTool>;
+  strictToolAllowlist?: boolean;
 };
 
 /**
@@ -251,10 +247,22 @@ function createManorSubagentMiddleware({
   toolBudget,
   toolCalls,
   selectedByName,
+  strictToolAllowlist = false,
 }: SubagentMiddlewareDeps): AgentMiddleware {
   const claimedCallIds = new Set<string>();
   return {
     name: 'manorSubagentBudget',
+    wrapModelCall: async (request, handler) => {
+      if (!strictToolAllowlist) return handler(request);
+      // DeepAgents adds filesystem, task and summarization capabilities after
+      // the custom tool list is assembled. Filter the actual model request as
+      // well as denying calls below; prompt instructions are not authorization.
+      const tools = request.tools.filter((tool) => {
+        const name = (tool as unknown as { name?: unknown }).name;
+        return typeof name === 'string' && selectedByName.has(name);
+      });
+      return handler({ ...request, tools });
+    },
     afterModel: async (state) => {
       const messages = Array.isArray(state?.messages) ? state.messages : [];
       let toolRounds = 0;
@@ -273,6 +281,18 @@ function createManorSubagentMiddleware({
     },
     wrapToolCall: async (request, handler) => {
       const call = request.toolCall;
+      // DeepAgents adds task/filesystem tools outside the supplied registry.
+      // In strict child scope, reject those calls before invoking any handler.
+      if (strictToolAllowlist && !selectedByName.has(call.name)) {
+        if (call.id && !claimedCallIds.has(call.id)) {
+          toolBudget.claim(1);
+          claimedCallIds.add(call.id);
+        }
+        return new ToolMessage({
+          content: wrapToolResult('Tool is not available for this node.'),
+          tool_call_id: call.id ?? `${call.name}-0`,
+        });
+      }
       if (request.tool === undefined) {
         if (call.id && !claimedCallIds.has(call.id)) {
           toolBudget.claim(1);
@@ -309,10 +329,29 @@ function createManorSubagentMiddleware({
 }
 
 export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
-  const { workflow, rooms, model, reader, promptContext, roomTools, onEvent, checkpointer } =
-    options;
+  const {
+    workflow,
+    rooms,
+    model,
+    reader,
+    promptContext,
+    roomTools,
+    onEvent,
+    checkpointer,
+    toolAllowlist,
+    suggestionsEnabled = true,
+    strictToolAllowlist = false,
+    supervisorResumeInterrupt,
+  } = options;
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
-  const toolRegistry = createManorTools(reader, rooms);
+  const allowedToolNames = toolAllowlist ? new Set(toolAllowlist) : null;
+  const restrictTools = (registry: Record<string, AnyTool>) =>
+    allowedToolNames
+      ? Object.fromEntries(
+          Object.entries(registry).filter(([name]) => allowedToolNames.has(name)),
+        )
+      : registry;
+  const toolRegistry = restrictTools(createManorTools(reader, rooms));
   const knownNodeIds = new Set(workflow.nodes.map((n) => n.id));
 
   const executableNodes = workflow.nodes.filter(
@@ -485,26 +524,39 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         return routerDecisionSchema.parse(raw);
       };
 
-      let decision = await decide(promptContext.hitlContext);
-      let paused = false;
-
-      // Persisted supervisor HITL (F-01): pause the graph itself. First run:
-      // interrupt() throws GraphInterrupt (checkpointed). After resume it
-      // returns the user's reply; `paused` guards against a second pause in
-      // the same execution (loop guard — F-06 hasHitlReply parity).
-      if (!paused && decision.needsHumanInput && decision.hitlRequest?.title) {
-        const resume = interrupt<
-          { kind: 'supervisor'; hitlRequest: RouterDecision['hitlRequest'] },
-          SupervisorResume
-        >({ kind: 'supervisor', hitlRequest: decision.hitlRequest });
-        paused = true;
+      let decision: RouterDecision;
+      if (supervisorResumeInterrupt) {
+        // A resumed node starts again from its beginning. Re-enter the same
+        // interrupt BEFORE asking the model for a fresh decision; otherwise a
+        // "no pause" answer would bypass interrupt() and discard the reply.
+        const resume = interrupt<SupervisorInterruptValue, SupervisorResume>(
+          supervisorResumeInterrupt,
+        );
         decision = await decide({
-          questionTitle: decision.hitlRequest.title,
+          questionTitle: supervisorResumeInterrupt.hitlRequest.title,
           ...(resume?.reply ? { userReply: resume.reply } : {}),
           ...(resume?.selectedOption
             ? { selectedOption: resume.selectedOption }
             : {}),
         });
+      } else {
+        decision = await decide(promptContext.hitlContext);
+        const hitlRequest = decision.hitlRequest;
+        // Fresh supervisor HITL: interrupt() checkpoints the pause. On a later
+        // resume the route supplies supervisorResumeInterrupt above.
+        if (decision.needsHumanInput && hitlRequest?.title) {
+          const resume = interrupt<SupervisorInterruptValue, SupervisorResume>({
+            kind: 'supervisor',
+            hitlRequest,
+          });
+          decision = await decide({
+            questionTitle: hitlRequest.title,
+            ...(resume?.reply ? { userReply: resume.reply } : {}),
+            ...(resume?.selectedOption
+              ? { selectedOption: resume.selectedOption }
+              : {}),
+          });
+        }
       }
 
       const route =
@@ -533,7 +585,10 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
           output: 'Skipped: unknown room',
         };
       }
-      const scopedRegistry = { ...toolRegistry, ...(roomTools?.(room.id) ?? {}) };
+      const scopedRegistry = restrictTools({
+        ...toolRegistry,
+        ...(roomTools?.(room.id) ?? {}),
+      });
       const { selected, missing } = selectTools(scopedRegistry, node.tools);
       const selectedByName = new Map(selected.map((entry) => [entry.name, entry]));
       if (missing.length > 0) {
@@ -559,14 +614,18 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
         toolBudget,
         toolCalls,
         selectedByName,
+        strictToolAllowlist,
       });
       const agent = createDeepAgent({
         model,
         // AnyTool is the loose local view; runtime instances are StructuredTools.
         tools: selected as unknown as StructuredTool[],
-        // Room-scoped read-only backend for DeepAgents' built-in filesystem
-        // middleware (denied by MANOR_FILESYSTEM_DENY_RULES) and summarization.
-        backend: new ManorReadOnlyBackend({ roomIds: [node.roomId] }),
+        // Adult nodes retain their room-scoped read-only VFS. Strict child
+        // nodes use only ephemeral agent state, so summarization/filesystem
+        // middleware cannot query saved manor data through a side channel.
+        backend: strictToolAllowlist
+          ? new StateBackend()
+          : new ManorReadOnlyBackend({ roomIds: [node.roomId] }),
         systemPrompt: { base: buildSubagentSystemInstruction(promptInput) },
         permissions: MANOR_FILESYSTEM_DENY_RULES,
         middleware: [manorMiddleware],
@@ -740,6 +799,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       let suggestedNote: NoteDraft | undefined;
       let taskUpdates: TaskUpdateDraft[] = [];
       let noteUpdates: NoteUpdateDraft[] = [];
+      if (suggestionsEnabled) {
       try {
         const structured = model.withStructuredOutput(suggestionSchema, {
           name: 'suggestion_extract',
@@ -814,6 +874,7 @@ export function compileManorWorkflow(options: CompileManorWorkflowOptions) {
       } catch {
         // Suggestions are best-effort; do not log provider errors or content.
         logEvent('WARN', 'workflow.warning');
+      }
       }
 
       return {

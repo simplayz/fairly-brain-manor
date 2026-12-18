@@ -7,7 +7,7 @@ const tracer = () => trace.getTracer('storybook-manor');
 /** Fixed event names only: never log prompts, user content, tokens, or exceptions. */
 export function logEvent(
   severity: 'INFO' | 'WARN' | 'ERROR',
-  event: 'http.request' | 'http.error' | 'agent.stream.error' | 'agent.output.invalid' | 'workflow.warning',
+  event: 'http.request' | 'http.error' | 'agent.stream.error' | 'agent.output.invalid' | 'workflow.warning' | 'child.session.cleanup',
   fields: { route?: string; method?: string; status_code?: number; duration_ms?: number } = {},
 ): void {
   const spanContext = trace.getSpan(context.active())?.spanContext();
@@ -41,8 +41,8 @@ export async function withSpan<T>(
 /** Extract only W3C trace context; never accept baggage or request content. */
 export async function withHttpTrace<T extends Response>(
   request: Request | undefined,
-  method: 'GET' | 'PUT' | 'POST',
-  route: '/api/manor' | '/api/agent' | '/api/profile' | '/api/planning',
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE',
+  route: '/api/manor' | '/api/agent' | '/api/profile' | '/api/planning' | '/api/session' | '/api/parent/session' | '/api/child/session' | '/api/child/agent',
   handler: () => Promise<T>,
 ): Promise<T> {
   const carrier = { traceparent: request?.headers.get('traceparent') ?? '', tracestate: request?.headers.get('tracestate') ?? '' };

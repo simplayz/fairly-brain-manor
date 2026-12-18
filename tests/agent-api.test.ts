@@ -4,7 +4,7 @@ import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
 
 // Deterministic guard state for this isolated test worker.
 delete process.env.OPENCODE_API_KEY;
-delete process.env.MANOR_API_TOKEN;
+process.env.MANOR_API_TOKEN = 'test-secret';
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
 const agentRoute = await import('@/app/api/agent/route');
@@ -34,7 +34,7 @@ const validPayload = {
 function post(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/agent', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-secret' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 }
@@ -98,6 +98,7 @@ describe('POST /api/agent (F-04)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        authorization: 'Bearer test-secret',
         origin: 'https://evil.example.com',
       },
       body: JSON.stringify(validPayload),

@@ -18,7 +18,7 @@ const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-deep-validation-'))
 process.env.DATABASE_URL = `file:${path.join(TMP_DIR, 'manor.db')}`;
 process.env.MANOR_CHECKPOINT_DB = `file:${path.join(TMP_DIR, 'checkpoints.db')}`;
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
-delete process.env.MANOR_API_TOKEN;
+process.env.MANOR_API_TOKEN = 'test-secret';
 delete process.env.MULTIMODAL_MODEL;
 
 const mocks = vi.hoisted(() => ({
@@ -88,7 +88,7 @@ function validPayload() {
 function post(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/agent', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-secret' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 }
@@ -233,6 +233,7 @@ describe('R-01 agent fail-closed route boundary', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        authorization: 'Bearer test-secret',
         'content-length': String(MAX_AGENT_POST_BYTES + 1),
       },
       body: JSON.stringify(validPayload()),

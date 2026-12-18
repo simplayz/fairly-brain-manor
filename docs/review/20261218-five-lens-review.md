@@ -8,6 +8,8 @@
 - **Companion records:** [ADR-0001](../adr/0001-child-safe-truthful-learning.md) · [CR-001](../change-requests/CR-001-child-safe-truthful-foundation.md) · [Execution prompt](../change-requests/CR-001-execution-prompt.md)
 
 > **Evidence boundary:** `PASS` below describes only the check named in that row. UI presence, TypeScript contracts, mocked model tests, and software WebGL do not prove live-model tutoring, child safety, physical-GPU performance, or comprehensive accessibility. Unavailable checks are marked **NOT RUN**; uncertain behavior is marked **NEEDS VERIFICATION**. Temporary screenshots and databases were disposable review artifacts and are not evidence files in this repository.
+>
+> **Post-review status (2026-12-18):** The findings below remain a historical snapshot of `1f1bb555…`. Phase 1 and the separately approved R-03 plan were later implemented on `arena/a942ca9b-fairly-brain-manor`; current local evidence and pending acceptance are recorded in [CR-001 §§8–9](../change-requests/CR-001-child-safe-truthful-foundation.md). Mandatory role-scoped sessions and explicit-auth browser fixtures supersede the local opt-out described in §7 and decision D-018. Hosted migration, live-provider/retention/safety evaluation, physical-GPU review, and comprehensive accessibility remain **NOT RUN**; see the [proposed hosted-verification plan](../change-requests/CR-001-hosted-verification-plan.md).
 
 ## 1. Executive verdict
 

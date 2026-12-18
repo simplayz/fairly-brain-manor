@@ -120,6 +120,17 @@ async function bootstrapSchema(client: Client, db: LibSQLDatabase): Promise<void
     `ALTER TABLE chat_messages ADD COLUMN thread_id TEXT;`,
     `ALTER TABLE chat_messages ADD COLUMN suggested_task_updates_json TEXT;`,
     `ALTER TABLE chat_messages ADD COLUMN suggested_note_updates_json TEXT;`,
+    `CREATE TABLE IF NOT EXISTS child_threads (
+      thread_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      room_id TEXT NOT NULL,
+      scope_version INTEGER NOT NULL,
+      scope_fingerprint TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_child_threads_session ON child_threads (session_id);`,
+    `CREATE INDEX IF NOT EXISTS idx_child_threads_expiry ON child_threads (expires_at);`,
   ];
   for (const migration of additiveMigrations) {
     try {

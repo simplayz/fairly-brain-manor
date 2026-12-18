@@ -2,9 +2,9 @@
 title: "AGENTS.md — Multi-Provider AI Coding Assistant Guide"
 repository: "simplayz/fairly-brain-manor"
 spec: "AGENTS.md (vendor-neutral, single source of truth)"
-version: "0.1.2"
+version: "0.1.5"
 last_verified_commit: "e1caafe3e3ee0561e1f3807fcf1976d1881a9e70"
-updated_utc: "2026-12-16"
+updated_utc: "2026-12-18"
 ---
 
 # AGENTS.md — Storybook Manor (`simplayz/fairly-brain-manor`)
@@ -24,18 +24,20 @@ This file is the **single, vendor-neutral operating contract** for any AI coding
 - An interactive LangGraph `StateGraph` builder with TypeScript, Python, and JSON code export.
 - Local SQLite or remote libSQL/Turso persistence via Drizzle ORM (`^1.0.0-rc.6`) and `@libsql/client`.
 - A server-side AI orchestration endpoint (`POST /api/agent`) using LangGraph and `@langchain/openai` with OpenCode Go.
-- A child-friendly mode (P1–P10): kid-simplified prompts + greeting, browser read-aloud (Web Speech API, no new dependency), first-run tour, advanced-controls opt-out, safety output guard, "Big Text"/44px tap targets, ambient idle fairy nudges, and multimodal drawing/photo input (P9, gated by `MULTIMODAL_MODEL`). New prompts live in versioned `lib/prompts/child-mode.v1.ts` and `lib/prompts/child-vision.v1.ts`.
+- A child-friendly mode (P1–P10): kid-simplified prompts + greeting, browser read-aloud (Web Speech API, no new dependency), first-run tour, advanced-controls opt-out, safety output guard, "Big Text"/44px tap targets, ambient idle fairy nudges, and multimodal drawing/photo input (P9, gated by `MULTIMODAL_MODEL`). Production child prompts live in versioned `lib/prompts/child-mode.v2.ts` and `lib/prompts/child-vision.v1.ts`. R-03 also adds scoped Pip sessions with server-derived default-room/graph/tool scope; this is not a live-safety certification.
 
 ### Primary Reference Documents
 - **Architecture, features & Mermaid diagrams:** [`README.md`](./README.md)
 - **Prioritized technical audit (`F-01`–`F-16`), budgets & roadmap:** [`docs/review/20261215-2310-repository-review-v0.1.0.md`](./docs/review/20261215-2310-repository-review-v0.1.0.md)
+- **Child-safe foundation status and phase gates:** [CR-001](./docs/change-requests/CR-001-child-safe-truthful-foundation.md) and [ADR-0001](./docs/adr/0001-child-safe-truthful-learning.md)
+- **Hosted migration/live-provider/retention/safety plan:** [CR-001 hosted verification](./docs/change-requests/CR-001-hosted-verification-plan.md) — proposed and **NOT RUN** until owner inputs and separate action approval exist
 
 ### Current Prototype Reality (Read Before Editing)
 Do not assume a capability is wired end-to-end just because it appears in the UI or types:
 1. **LangGraph runtime is active:** `/api/agent` uses an OpenCode-backed StateGraph with SSE and persisted interrupt/resume. Subagent nodes execute through DeepAgents (`createDeepAgent`) with a room-scoped read-only backend, strict tool allowlists and tool budgets; the outer router, review and synthesizer nodes remain plain graph nodes. The read-only VFS adapter and selected room-scoped VFS tools remain available separately.
 2. **Tools have different scopes:** configured node tools execute against SQLite. VFS tools scope reads to the node's room, but legacy knowledge tools and supervisor context have broader access. Review `README.md` before changing permissions.
 3. **Profile and HITL:** profile proposals require explicit approval; model reads and proposals require separately configured tools and per-message consent. Pending workflow interrupts are checkpointed and resumable; the UI does not grant new profile permissions on resume.
-4. **Authentication is shared-token/local opt-out:** guarded APIs have no user accounts or browser token entry. Protect multi-user or token-enabled deployments with a trusted authenticating proxy; see the README for privacy and retention caveats.
+4. **Authentication is mandatory and role-scoped:** `MANOR_API_TOKEN` is required. Adult routes accept a shared bearer token or an eight-hour signed adult cookie; scoped child routes require a seven-day signed child capability cookie. Cookies are `HttpOnly; Secure; SameSite=Strict; Path=/`; there is no anonymous local opt-out or per-user account/age verification. The parental token is not a complete safety boundary. See the README for privacy, lazy-cleanup, and retention caveats.
 5. **Custom `.glb` bytes:** validated uploads persist in browser IndexedDB; the filename is stored in SQLite. Browser storage is separate from database backups.
 6. **Whole-state saves:** `ManorApp` sends debounced transactional snapshots with revision checks and retains full chat history. Legacy clients omitting revisions can bypass conflict protection; failed unsaved changes can be lost on reload.
 7. **Limits are scoped:** the API has per-stream graph/node budgets and subagent tool-call limits, not global concurrency or lifetime thread budgets. Model-provider calls remain unverified without a configured key.
@@ -47,9 +49,10 @@ Read only the files needed for your task; avoid pulling the entire 2,757-line `m
 | Domain | Authoritative Files | Notes |
 | --- | --- | --- |
 | Domain contracts | `lib/types.ts` | Core interfaces shared by client, API, DB, and exporter |
+| Session & child scope | `lib/adapters/session-auth.ts`, `lib/application/child-scope-contract.ts`, `lib/application/workflow/child-scope.ts` | Signed role sessions, mandatory adult guards, fixed default-only child room/tool/graph scope |
 | Seed data & catalog | `lib/default-data.ts` | 16-item `ITEM_CATALOG`, `DEFAULT_ROOMS`, `OBSERVATORY_ROOM`, 25 `DEFAULT_ITEMS`, `DEFAULT_FAIRY`, `DEFAULT_WORKFLOW`, color swatches |
 | Themes & UI tokens | `lib/themes.ts` | 5 presets (`rosewater`, `matcha`, `autumn`, `twilight`, `mistfjord`) |
-| Persistence schema | `lib/db/schema.ts` | 11 Drizzle SQLite tables |
+| Persistence schema | `lib/db/schema.ts` | 12 Drizzle SQLite tables, including additive `child_threads` metadata |
 | Persistence runtime | `lib/db/index.ts` | libSQL singleton, raw SQL DDL mirror, seed, versioned migrations and guarded legacy upgrades, transactional read/write |
 | Manor API | `app/api/manor/route.ts` | `GET`, `PUT`, `POST { action: 'reset' }` |
 | Agent API | `app/api/agent/route.ts` | `POST` LangGraph/OpenCode streaming workflow (`intake`, `workflow`, `chat`, `hitl_reply`) |
@@ -102,6 +105,8 @@ npm run build
 - `DATABASE_URL` — defaults to `file:./data/manor.db` (or remote libSQL/Turso URL).
 - `LIBSQL_AUTH_TOKEN` — optional token for remote libSQL/Turso.
 - `APP_URL` — optional additional trusted origin for HTTP guards; see `.env.example`.
+- `MANOR_API_TOKEN` — required server-only parent/bearer credential and session-signing key-derivation input. There is no `ALLOW_LOCAL_NO_AUTH` bypass; rotating the token invalidates signed sessions.
+- `MANOR_CHECKPOINT_DB` — persistent adult/child HITL checkpoint store, defaulting to `file:data/langgraph.db`. It may be separate from `DATABASE_URL`; deletion is not cross-database transactional, and child cleanup is request-driven rather than a background-erasure guarantee.
 - When introducing configurable models, read `process.env.OPENCODE_MODEL` and document it in `.env.example`.
 
 ### Required Checks by Change Type
@@ -183,7 +188,7 @@ Additional 3D implementation rules:
 - **MUST NOT** place unreferenced reference art or scratch assets inside `public/`.
 
 ### 3.5 AI Prompt Engineering & LangGraph Standards
-- **MUST** treat prompts like versioned code. Place new/refactored prompts under `lib/prompts/<role>.v<N>.ts` exporting `PROMPT_ID`, `PROMPT_VERSION`, and a `CHANGELOG` array. Never silently mutate a production prompt without bumping its version and logging the delta. The child-facing layers (`lib/prompts/child-mode.v1.ts`, `lib/prompts/child-vision.v1.ts`) are the canonical examples: child mode adds instructions only and must never alter the existing `<untrusted_*>` room-data delimiters; child vision is gated behind `MULTIMODAL_MODEL` and supplies `CHILD_VISION_FALLBACK` for the no-vision path.
+- **MUST** treat prompts like versioned code. Place new/refactored prompts under `lib/prompts/<role>.v<N>.ts` exporting `PROMPT_ID`, `PROMPT_VERSION`, and a `CHANGELOG` array. Never silently mutate a production prompt without bumping its version and logging the delta. The child-facing layers (`lib/prompts/child-mode.v2.ts`, `lib/prompts/child-vision.v1.ts`) are the canonical examples: child mode adds instructions only and must never alter the existing `<untrusted_*>` room-data delimiters; child vision is gated behind `MULTIMODAL_MODEL` and supplies `CHILD_VISION_FALLBACK` for the no-vision path.
 - **MUST** define the expected output format (strict schema) and measurable success criteria **before** writing prompt text.
 - **MUST NOT** use vague qualifiers (`"be helpful"`, `"be concise"`, `"clean markdown"`, `"short headings"`). Replace them with numeric bounds (e.g., `"2 sentences or fewer"`, `"3 to 5 bullets"`, `"max 120 chars per task title"`).
 - **MUST** pass explicit `temperature`, `maxOutputTokens`, and a timeout (`AbortSignal.timeout`) on every model call, and read the model ID from `process.env.OPENCODE_MODEL` (with a single shared default constant) — never hardcode divergent model IDs across files.
@@ -365,6 +370,8 @@ The following is the historical review roadmap, not a current open-issue queue. 
 
 | Version | Date (UTC) | Summary |
 | --- | --- | --- |
+| `0.1.5` | `2026-12-18` | Link CR-001/ADR-0001 and the proposed hosted-verification plan; document persistent checkpoint storage, non-transactional cross-database deletion, explicit-auth supersession, and final adult supervisor/review resume coverage. Hosted/live checks remain NOT RUN and owner acceptance remains pending. |
+| `0.1.4` | `2026-12-18` | Reconcile the operating contract with R-03: mandatory role-scoped sessions, fixed default-only Pip scope, additive child-thread metadata, production `child-mode.v2`, and explicit retention/live-safety caveats. ADR/owner acceptance and later phases remain pending. |
 | `0.1.3` | `2026-12-17` | Document child-friendly mode (P1–P10): kid prompts + greeting, read-aloud, first-run tour, advanced-controls opt-out, safety guard, Big Text/44px tap targets, ambient idle nudges, and multimodal drawing/photo input (`MULTIMODAL_MODEL`-gated with text fallback). Adds `child-mode.v1.ts`/`child-vision.v1.ts` to the prompt-module registry and the new env var. |
 | `0.1.2` | `2026-12-16` | Refresh runtime, persistence, profile, tool-scope and verification caveats; historical audit remains a snapshot. |
 | `0.1.1` | `2026-12-15` | Post-Phase-1 refresh: `typecheck`/`test` scripts documented, test row activated in verification matrix, prototype caveats 3–4 updated (partial HITL persistence, guarded APIs), five Phase 1 traps marked FIXED (`dd93f6a`), backlog Phase 1 marked complete. |

@@ -26,7 +26,7 @@ import {
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'manor-deep-validation-'));
 const TMP_DB = path.join(TMP_DIR, 'manor.db');
 process.env.DATABASE_URL = `file:${TMP_DB}`;
-delete process.env.MANOR_API_TOKEN;
+process.env.MANOR_API_TOKEN = 'test-secret';
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
 const db = await import('@/lib/db');
@@ -57,7 +57,7 @@ function validAgentPayload() {
 function put(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/manor', {
     method: 'PUT',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-secret' },
     body: JSON.stringify(body),
   });
 }

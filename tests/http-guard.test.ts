@@ -30,9 +30,9 @@ afterEach(() => {
 });
 
 describe('checkAuth (Charter A2)', () => {
-  it('passes in dev with no token configured', () => {
+  it('rejects dev requests with no token even when local no-auth is requested', () => {
     const r = req('http://localhost/api/manor', { method: 'PUT' });
-    expect(checkAuth(r).ok).toBe(true);
+    expect(checkAuth(r).ok).toBe(false);
   });
 
   it('rejects missing bearer token when MANOR_API_TOKEN is set', () => {
@@ -63,9 +63,8 @@ describe('checkAuth (Charter A2)', () => {
     expect(checkAuth(r).ok).toBe(true);
   });
 
-  it('fails closed in production without a token unless opted out', () => {
-    Object.assign(process.env, { NODE_ENV: 'production' });
-    delete process.env.ALLOW_LOCAL_NO_AUTH;
+  it('fails closed in production without a token even when opted out', () => {
+    Object.assign(process.env, { NODE_ENV: 'production', ALLOW_LOCAL_NO_AUTH: 'true' });
     const r = req('http://localhost/api/manor', { method: 'PUT' });
     const result = checkAuth(r);
     expect(result.ok).toBe(false);

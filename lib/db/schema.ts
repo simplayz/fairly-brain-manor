@@ -153,3 +153,21 @@ export const profileProposalOperations = sqliteTable('profile_proposal_operation
   operationHash: text('operation_hash').primaryKey(),
   proposalId: text('proposal_id').notNull(),
 });
+
+/**
+ * Operational metadata for scoped child checkpoints. This is intentionally
+ * separate from ManorState and has no FK to saved rooms: child rooms come
+ * only from the shipped default catalog, including on legacy databases.
+ */
+export const childThreads = sqliteTable('child_threads', {
+  threadId: text('thread_id').primaryKey(),
+  sessionId: text('session_id').notNull(),
+  roomId: text('room_id').notNull(),
+  scopeVersion: integer('scope_version').notNull(),
+  scopeFingerprint: text('scope_fingerprint').notNull(),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+}, (t) => [
+  index('idx_child_threads_session').on(t.sessionId),
+  index('idx_child_threads_expiry').on(t.expiresAt),
+]);

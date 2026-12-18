@@ -24,7 +24,6 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import {
-  DEFAULT_MANOR_STATE,
   ITEM_CATALOG,
   OBSERVATORY_ROOM,
 } from '@/lib/default-data';
@@ -75,8 +74,21 @@ import {
   type ChildActivityId,
   type ChildPreferences,
 } from '@/lib/application/child-preferences';
+import {
+  CHILD_DEFAULT_ROOM_ID,
+  CHILD_WORKFLOW_NODE_IDS,
+  isChildRoomId,
+} from '@/lib/application/child-scope-contract';
+import { CHILD_DELETION_CAVEAT } from '@/lib/application/child-privacy-copy';
+import { createChildDefaultState } from '@/lib/application/child-default-state';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
+type ParentGateAction = () => void | Promise<void>;
+
+/** A fresh, non-persisted child surface; never use saved manor chat/history. */
+function makeChildState(): ManorState {
+  return createChildDefaultState();
+}
 
 /** P10 — gentle, kid-only ambient nudge lines shown when the child goes idle. */
 const IDLE_NUDGE_MS = 3 * 60_000;
@@ -90,7 +102,14 @@ const FAIRY_NUDGES = [
 
 export function ManorApp() {
   const viewportRef = useRef<ManorViewportHandle | null>(null);
-  const [state, setState] = useState<ManorState>(DEFAULT_MANOR_STATE);
+  const [state, setState] = useState<ManorState>(() => makeChildState());
+  const childStateRef = useRef<ManorState>(makeChildState());
+  const surfaceRef = useRef<'child' | 'adult'>('child');
+  const surfaceGenerationRef = useRef(0);
+  const [sessionReady, setSessionReady] = useState(false);
+  const [adultAuthenticated, setAdultAuthenticated] = useState(false);
+  const [childSessionExpiresAt, setChildSessionExpiresAt] = useState<number | null>(null);
+  const sessionBootstrapStartedRef = useRef(false);
   /**
    * True ONLY after a successful 2xx hydration (F-02). Auto-save stays
    * disarmed until this flips — a failed GET must never arm a PUT that
@@ -120,8 +139,8 @@ export function ManorApp() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [parentAccessOpen, setParentAccessOpen] = useState(false);
   const [parentGateOpen, setParentGateOpen] = useState(false);
-  const parentGateSuccessRef = useRef<(() => void) | null>(null);
-  const parentGateCancelRef = useRef<(() => void) | null>(null);
+  const parentGateSuccessRef = useRef<ParentGateAction | null>(null);
+  const parentGateCancelRef = useRef<ParentGateAction | null>(null);
   const [launcherPrompt, setLauncherPrompt] = useState<{ id: number; text: string } | null>(null);
   const launcherPromptIdRef = useRef(0);
   const agentRunLockRef = useRef(false);
@@ -140,7 +159,8 @@ export function ManorApp() {
     if (agentCooldownTimerRef.current !== null) window.clearTimeout(agentCooldownTimerRef.current);
   }, []);
 
-  // Child mode remains enabled; a parental challenge only reveals adult tools.
+  // This is a presentation/accessibility flag only. Authorization is derived
+  // by the server from the adult or child session on each API request.
   const kidMode = true;
   const [showTour, setShowTour] = useState(false);
   const comfortableText = childPreferences.bigText;
@@ -272,15 +292,25 @@ export function ManorApp() {
           ? 'happy'
           : 'normal';
 
-  // 1. Hydrate state from SQLite on mount (and on explicit Retry).
-  //    Auto-save is armed ONLY by a successful 2xx parse (F-02).
-  const hydrateManorState = useCallback(async () => {
+  // Adult state is hydrated only after the server has authenticated an adult.
+  // Auto-save is armed ONLY by a successful 2xx parse (F-02).
+  const hydrateManorState = useCallback(async (): Promise<boolean> => {
+    const generation = surfaceGenerationRef.current;
+    const isCurrent = () =>
+      generation === surfaceGenerationRef.current && surfaceRef.current === 'adult';
+    if (!isCurrent()) return false;
     try {
       const res = await fetch('/api/manor', { cache: 'no-store' });
+      if (!isCurrent()) return false;
+      if (res.status === 401) {
+        setAdultAuthenticated(false);
+        throw new Error('Parent authentication is required to load the saved manor.');
+      }
       if (!res.ok) throw new Error('Could not load saved manor from SQLite.');
       const data = (await res.json().catch(() => {
         throw new Error('Saved manor response was not valid JSON.');
       })) as ManorState;
+      if (!isCurrent()) return false;
       if (!Array.isArray(data.rooms) || data.rooms.length === 0) {
         throw new Error('Saved manor state is empty or malformed.');
       }
@@ -294,19 +324,22 @@ export function ManorApp() {
       setSaveLabel('Synced');
       setErrorBanner(null);
       setDbHydrated(true);
-      // Restore the custom .glb binary from IndexedDB (Charter A3).
+      // Restore the custom .glb binary from IndexedDB (Charter A3), but never
+      // let a late read cross back into a newer child surface.
       if (data.fairy.customGlbName) {
         try {
           const buf = await loadCustomGlb();
-          if (buf) setCustomGlbBuffer(buf);
+          if (isCurrent() && buf) setCustomGlbBuffer(buf);
         } catch {
           // IndexedDB unavailable — built-in fairy keeps rendering; the
           // persisted filename stays visible in the drawer.
         }
-      } else {
+      } else if (isCurrent()) {
         setCustomGlbBuffer(null);
       }
+      return isCurrent();
     } catch (err) {
+      if (!isCurrent()) return false;
       setSaveLabel('Offline');
       setDbHydrated(false);
       setErrorBanner(
@@ -314,21 +347,87 @@ export function ManorApp() {
           ? `${err.message} Auto-save is paused to protect your data.`
           : 'Unable to reach SQLite database. Auto-save is paused to protect your data.',
       );
+      return false;
     }
   }, []);
 
+  const bootstrapSession = useCallback(async (): Promise<boolean> => {
+    const generation = ++surfaceGenerationRef.current;
+    sessionBootstrapStartedRef.current = true;
+    saveBlockedRef.current = true;
+    setActiveNodeId(null);
+    scheduleAgentRunUnlock();
+    setSessionReady(false);
+    try {
+      const res = await fetch('/api/session', { cache: 'no-store' });
+      if (generation !== surfaceGenerationRef.current) return false;
+      if (!res.ok) throw new Error('Could not start a scoped Pip session.');
+      const data = await res.json() as {
+        adultAuthenticated?: boolean;
+        childSession?: { expiresAt?: number } | null;
+      };
+      if (generation !== surfaceGenerationRef.current) return false;
+      const fresh = makeChildState();
+      surfaceRef.current = 'child';
+      childStateRef.current = fresh;
+      setState(fresh);
+      setParentAccessOpen(false);
+      setOpenDrawer(null);
+      setFairyChatOpen(false);
+      setDbHydrated(false);
+      setSaveConflict(false);
+      setSaveLabel('Synced');
+      setCustomGlbBuffer(null);
+      setActiveRoomId('atelier');
+      setLightingMood(getManorTheme(fresh.themeId).lightingMood);
+      setFloorView('all');
+      setCameraPreset('diorama');
+      revisionRef.current = 0;
+      skipNextSaveRef.current = true;
+      saveBlockedRef.current = true;
+      saveInFlightRef.current = false;
+      pendingSaveRef.current = null;
+      setAdultAuthenticated(data.adultAuthenticated === true);
+      setChildSessionExpiresAt(
+        typeof data.childSession?.expiresAt === 'number'
+          ? data.childSession.expiresAt
+          : null,
+      );
+      setErrorBanner(null);
+      setSessionReady(true);
+      return true;
+    } catch (err) {
+      if (generation !== surfaceGenerationRef.current) return false;
+      setSessionReady(false);
+      setDbHydrated(false);
+      setSaveLabel('Offline');
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : 'Unable to start a scoped Pip session.',
+      );
+      return false;
+    }
+  }, [scheduleAgentRunUnlock]);
+
   useEffect(() => {
-    // Kick off hydration outside the synchronous effect body (the fetch +
-    // setState chain is fully async); Retry re-invokes the same callback.
-    // The flag keeps StrictMode's double-mount from double-hydrating.
+    // Bootstrap the child session, never the saved adult manor, on mount.
     const cancelled = { value: false };
-    queueMicrotask(() => {
-      if (!cancelled.value) void hydrateManorState();
-    });
+    if (!sessionBootstrapStartedRef.current) {
+      queueMicrotask(() => {
+        if (!cancelled.value) void bootstrapSession();
+      });
+    }
     return () => {
       cancelled.value = true;
     };
-  }, [hydrateManorState]);
+  }, [bootstrapSession]);
+
+  // Preserve the local child surface separately while the adult workspace is
+  // hydrated. This effect never arms or performs a child autosave.
+  useEffect(() => {
+    if (surfaceRef.current === 'child') childStateRef.current = state;
+  }, [state]);
 
   // 2. Serialized, debounced auto-save: pause on conflict rather than
   //    overwriting a newer whole-state snapshot from another client.
@@ -339,6 +438,12 @@ export function ManorApp() {
   );
 
   const flushSave = useCallback(async (payload: ManorState) => {
+    // A stale effect or an in-flight surface switch must never turn a child
+    // local edit into a manor.db write.
+    const generation = surfaceGenerationRef.current;
+    const isCurrent = () =>
+      generation === surfaceGenerationRef.current && surfaceRef.current === 'adult';
+    if (!isCurrent()) return;
     const putOnce = async (): Promise<Response> =>
       fetch('/api/manor', {
         method: 'PUT',
@@ -349,6 +454,7 @@ export function ManorApp() {
     let failed = false;
     try {
       const res = await putOnce();
+      if (!isCurrent()) return;
       if (res.status === 409) {
         failed = true;
         saveBlockedRef.current = true;
@@ -363,10 +469,12 @@ export function ManorApp() {
       const data = (await res.json()) as { revision?: number };
       if (typeof data.revision === 'number') revisionRef.current = data.revision;
     } catch (e) {
+      if (!isCurrent()) return;
       failed = true;
       setSaveLabel('Offline');
       console.warn('[manor] flushSave failed:', e);
     } finally {
+      if (!isCurrent()) return;
       saveInFlightRef.current = false;
       const next = pendingSaveRef.current;
       pendingSaveRef.current = null;
@@ -384,7 +492,7 @@ export function ManorApp() {
   }, [flushSave]);
 
   useEffect(() => {
-    if (!dbHydrated) return;
+    if (!dbHydrated || surfaceRef.current !== 'adult') return;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
       return;
@@ -437,6 +545,7 @@ export function ManorApp() {
 
   const updateRoom = useCallback(
     (roomId: string, updater: (room: ManorRoom) => ManorRoom) => {
+      if (surfaceRef.current !== 'adult' || !parentAccessOpen) return;
       setState((prev) => {
         const oldRoom = prev.rooms.find((room) => room.id === roomId);
         if (!oldRoom) return prev;
@@ -458,10 +567,12 @@ export function ManorApp() {
         };
       });
     },
-    [],
+    [parentAccessOpen],
   );
 
   const handleSelectRoom = useCallback((roomId: string) => {
+    const adultSurface = surfaceRef.current === 'adult' && parentAccessOpen;
+    if (!adultSurface && !isChildRoomId(roomId)) return;
     setActiveRoomId(roomId);
     viewportRef.current?.flyFairyToRoom(roomId);
     if (
@@ -475,76 +586,167 @@ export function ManorApp() {
     } else {
       viewportRef.current?.focusCameraPreset(roomId as CameraPreset);
     }
-  }, []);
+  }, [parentAccessOpen]);
+
+  const openAdultWorkspace = useCallback(async (): Promise<boolean> => {
+    if (surfaceRef.current === 'child') childStateRef.current = state;
+    surfaceRef.current = 'adult';
+    const generation = ++surfaceGenerationRef.current;
+    saveBlockedRef.current = true;
+    setActiveNodeId(null);
+    scheduleAgentRunUnlock();
+    saveInFlightRef.current = false;
+    pendingSaveRef.current = null;
+    const hydrated = await hydrateManorState();
+    if (generation !== surfaceGenerationRef.current) return false;
+    if (!hydrated) {
+      surfaceRef.current = 'child';
+      setParentAccessOpen(false);
+      return false;
+    }
+    setParentAccessOpen(true);
+    setDockOpen(true);
+    return true;
+  }, [hydrateManorState, scheduleAgentRunUnlock, state]);
 
   const requestParentGate = useCallback(
-    (onApprove?: () => void, onCancel?: () => void) => {
-      parentGateSuccessRef.current = onApprove ?? null;
+    (onApprove?: ParentGateAction, onCancel?: ParentGateAction) => {
+      const approve = onApprove ?? (async () => { await openAdultWorkspace(); });
+      if (adultAuthenticated) {
+        void Promise.resolve(approve()).catch(() => {
+          setErrorBanner('The parent action could not be completed.');
+        });
+        return;
+      }
+      parentGateSuccessRef.current = approve;
       parentGateCancelRef.current = onCancel ?? null;
       setParentGateOpen(true);
     },
-    [],
+    [adultAuthenticated, openAdultWorkspace],
   );
 
-  const handleParentGateSuccess = useCallback(() => {
+  const handleParentGateSuccess = useCallback(async () => {
+    setAdultAuthenticated(true);
     setParentGateOpen(false);
     const action = parentGateSuccessRef.current;
     parentGateSuccessRef.current = null;
     parentGateCancelRef.current = null;
-    if (action) action();
-    else {
-      setParentAccessOpen(true);
-      setDockOpen(true);
+    try {
+      if (action) await action();
+      else await openAdultWorkspace();
+    } catch {
+      setErrorBanner('The parent action could not be completed.');
     }
-  }, []);
+  }, [openAdultWorkspace]);
 
   const handleParentGateCancel = useCallback(() => {
     setParentGateOpen(false);
     const cancel = parentGateCancelRef.current;
     parentGateSuccessRef.current = null;
     parentGateCancelRef.current = null;
-    cancel?.();
+    void Promise.resolve(cancel?.()).catch(() => {
+      setErrorBanner('The parent action could not be completed.');
+    });
   }, []);
 
-  const closeParentAccess = useCallback(() => {
+  const closeParentAccess = useCallback(async (): Promise<boolean> => {
+    const generation = surfaceGenerationRef.current;
+    if (surfaceRef.current === 'adult') {
+      try {
+        const res = await fetch('/api/parent/session', {
+          method: 'DELETE',
+          keepalive: true,
+        });
+        if (!res.ok) throw new Error('Parent logout failed.');
+      } catch {
+        if (generation === surfaceGenerationRef.current) {
+          setErrorBanner(
+            'Parent tools are still unlocked because logout failed. Check your connection and try closing again.',
+          );
+        }
+        return false;
+      }
+    }
+    if (generation !== surfaceGenerationRef.current) return false;
+    const child = childStateRef.current;
+    surfaceGenerationRef.current += 1;
+    surfaceRef.current = 'child';
+    // The separate child cookie remains valid only for the scoped child API.
+    setAdultAuthenticated(false);
+    setActiveNodeId(null);
+    scheduleAgentRunUnlock();
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     setParentAccessOpen(false);
+    setState(child);
+    setDbHydrated(false);
+    setSaveConflict(false);
+    setSaveLabel('Synced');
+    setCustomGlbBuffer(null);
+    setActiveRoomId(CHILD_DEFAULT_ROOM_ID);
+    setLightingMood(getManorTheme(child.themeId).lightingMood);
     setOpenDrawer(null);
     setSelectedItemId(null);
     setThemeMenuOpen(false);
     setConfirmReset(false);
     setDockOpen(false);
-  }, []);
+    setErrorBanner(null);
+    skipNextSaveRef.current = true;
+    saveBlockedRef.current = true;
+    saveInFlightRef.current = false;
+    pendingSaveRef.current = null;
+    return true;
+  }, [scheduleAgentRunUnlock]);
+
+  const handleDeleteChildSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/child/session', { method: 'DELETE' });
+      const data = await res.json().catch(() => ({})) as {
+        error?: string;
+        caveat?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Could not delete Pip session data.');
+      // The cookie was cleared by the server. Start a fresh default-only
+      // session before allowing another message, and preserve the caveat.
+      const restarted = await bootstrapSession();
+      if (!restarted) throw new Error('Live data was deleted, but a new Pip session could not be started.');
+      setErrorBanner(`Live Pip session data was deleted. ${data.caveat ?? CHILD_DELETION_CAVEAT}`);
+    } catch (error) {
+      setErrorBanner(
+        error instanceof Error ? error.message : 'Could not delete Pip session data.',
+      );
+    }
+  }, [bootstrapSession]);
 
   const openParentTool = useCallback((drawer: Exclude<OpenDrawer, null>) => {
-    const open = () => {
-      setParentAccessOpen(true);
-      setDockOpen(true);
+    const open = async () => {
+      if (!parentAccessOpen && !(await openAdultWorkspace())) return;
       setFairyChatOpen(false);
       setThemeMenuOpen(false);
       setOpenDrawer(drawer);
     };
-    if (kidMode && !parentAccessOpen) requestParentGate(open);
-    else open();
-  }, [kidMode, parentAccessOpen, requestParentGate]);
+    if (!parentAccessOpen) requestParentGate(open);
+    else void open();
+  }, [parentAccessOpen, requestParentGate, openAdultWorkspace]);
 
   const openParentPanel = useCallback(() => {
-    const open = () => {
-      setParentAccessOpen(true);
-      setDockOpen(true);
+    const open = async () => {
+      if (!parentAccessOpen) await openAdultWorkspace();
     };
-    if (kidMode && !parentAccessOpen) requestParentGate(open);
-    else open();
-  }, [kidMode, parentAccessOpen, requestParentGate]);
+    if (!parentAccessOpen) requestParentGate(open);
+    else void open();
+  }, [parentAccessOpen, requestParentGate, openAdultWorkspace]);
 
   const handleRequestReset = useCallback(() => {
-    const open = () => {
-      setParentAccessOpen(true);
-      setDockOpen(true);
+    const open = async () => {
+      if (!parentAccessOpen && !(await openAdultWorkspace())) return;
       setConfirmReset(true);
     };
-    if (kidMode && !parentAccessOpen) requestParentGate(open);
-    else open();
-  }, [kidMode, parentAccessOpen, requestParentGate]);
+    if (!parentAccessOpen) requestParentGate(open);
+    else void open();
+  }, [parentAccessOpen, requestParentGate, openAdultWorkspace]);
 
   const handleOpenExternalLink = useCallback((href: string) => {
     const safeUrl = safeExternalUrl(href);
@@ -553,9 +755,9 @@ export function ManorApp() {
       const opened = window.open(safeUrl, '_blank', 'noopener,noreferrer');
       if (opened) opened.opener = null;
     };
-    if (kidMode && !parentAccessOpen) requestParentGate(open);
+    if (!parentAccessOpen) requestParentGate(open);
     else open();
-  }, [kidMode, parentAccessOpen, requestParentGate]);
+  }, [parentAccessOpen, requestParentGate]);
 
   const handleSelectItem = useCallback((itemId: string | null, roomId?: string) => {
     const select = () => {
@@ -566,16 +768,14 @@ export function ManorApp() {
         setOpenDrawer('customize');
       }
     };
-    if (itemId && kidMode && !parentAccessOpen) {
-      requestParentGate(() => {
-        setParentAccessOpen(true);
-        setDockOpen(true);
-        select();
+    if (itemId && !parentAccessOpen) {
+      requestParentGate(async () => {
+        if (await openAdultWorkspace()) select();
       });
       return;
     }
     select();
-  }, [kidMode, parentAccessOpen, requestParentGate]);
+  }, [parentAccessOpen, requestParentGate, openAdultWorkspace]);
 
   const handleApplyTheme = useCallback((themeId: ManorThemeId) => {
     const preset = getManorTheme(themeId);
@@ -627,6 +827,7 @@ export function ManorApp() {
   }, [handleClickFairy]);
 
   const handleChildSelectRoom = useCallback((roomId: string) => {
+    if (!isChildRoomId(roomId)) return;
     handleSelectRoom(roomId);
     setRoomPickerOpen(false);
     setFairyChatOpen(false);
@@ -840,6 +1041,10 @@ export function ManorApp() {
   }, [state.fairy.name]);
 
   const handleUploadFairyGlb = useCallback(async (file: File) => {
+    const generation = surfaceGenerationRef.current;
+    const isCurrent = () =>
+      generation === surfaceGenerationRef.current && surfaceRef.current === 'adult';
+    if (!isCurrent() || !parentAccessOpen) return;
     // Strict validation before anything is accepted (F-10 / Charter A3):
     // extension, size cap, and GLB magic bytes.
     if (!file.name.toLowerCase().endsWith('.glb')) {
@@ -849,6 +1054,7 @@ export function ManorApp() {
       throw new Error('GLB file exceeds the 10 MB limit.');
     }
     const buffer = await file.arrayBuffer();
+    if (!isCurrent()) return;
     const magic = new DataView(buffer, 0, Math.min(4, buffer.byteLength));
     const isGlb =
       magic.byteLength === 4 &&
@@ -861,14 +1067,16 @@ export function ManorApp() {
     }
     // Persist bytes client-side so the avatar survives reloads (A3).
     await saveCustomGlb(buffer);
+    if (!isCurrent()) return;
     setCustomGlbBuffer(buffer);
     setState((prev) => ({
       ...prev,
       fairy: { ...prev.fairy, customGlbName: file.name },
     }));
-  }, []);
+  }, [parentAccessOpen]);
 
   const handleResetFairyGlb = useCallback(() => {
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen) return;
     void clearCustomGlb().catch(() => {
       // Best-effort cleanup — state reset below still restores the default.
     });
@@ -877,10 +1085,10 @@ export function ManorApp() {
       ...prev,
       fairy: { ...prev.fairy, customGlbName: null },
     }));
-  }, []);
+  }, [parentAccessOpen]);
 
   const handleRunAgent = useCallback(
-    async (
+    (
       goal: string,
       opts?: {
         mode?: 'chat' | 'workflow' | 'intake' | 'hitl_reply';
@@ -905,7 +1113,21 @@ export function ManorApp() {
         image?: { dataUrl: string; name: string } | null;
       },
     ) => {
-      if (agentRunLockRef.current) return;
+      const adultRun = surfaceRef.current === 'adult';
+      // A render in the middle of a workspace transition must not send the
+      // other surface's snapshot to the selected endpoint. The boolean result
+      // lets HITL mutate its card only when a run was actually accepted.
+      if (adultRun !== parentAccessOpen) return false;
+      if (!sessionReady || (adultRun && !dbHydrated)) return false;
+      if (adultRun && (saveLabel === 'Offline' || saveLabel === 'Conflict')) return false;
+      if (agentRunLockRef.current) return false;
+      const runGeneration = surfaceGenerationRef.current;
+      const childRunRoomId = isChildRoomId(activeRoomId)
+        ? activeRoomId
+        : CHILD_DEFAULT_ROOM_ID;
+      const isCurrentRun = () =>
+        surfaceGenerationRef.current === runGeneration &&
+        surfaceRef.current === (adultRun ? 'adult' : 'child');
       agentRunLockRef.current = true;
       setIsRunningAgent(true);
       setErrorBanner(null);
@@ -923,224 +1145,274 @@ export function ManorApp() {
         }));
       }
 
-      try {
-        const res = await fetch('/api/agent', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            goal,
-            activeRoomId,
-            allowConfirmedProfile: opts?.allowConfirmedProfile === true,
-            allowProfileProposals: opts?.allowProfileProposals === true,
-            fairy: state.fairy,
-            rooms: state.rooms,
-            workflow: state.workflow,
-            mode: opts?.mode ?? 'intake',
-            kidMode,
-            ...(opts?.image ? { image: opts.image } : {}),
-            ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
-            ...(opts?.resume ? { resume: opts.resume } : {}),
-            ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
-          }),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || 'Agent execution failed.');
-        }
-        if (!res.body) {
-          throw new Error('Agent execution failed.');
-        }
-
-        // Stream Server-Sent Events (F-01): the fairy animates per node_start
-        // with real progress; HITL arrives as a persisted interrupt event.
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        const resultRef: {
-          done: {
-            finalResponse: string;
-            steps?: ChatMessage['steps'];
-            visitedRooms?: string[];
-            suggestedTasks?: ChatMessage['suggestedTasks'];
-            suggestedNote?: ChatMessage['suggestedNote'];
-            suggestedTaskUpdates?: ChatMessage['suggestedTaskUpdates'];
-            suggestedNoteUpdates?: ChatMessage['suggestedNoteUpdates'];
-            threadId?: string;
-          } | null;
-        } = { done: null };
-        let sawInterrupt = false;
-
-        const handleSseEvent = async (
-          eventType: string,
-          data: Record<string, unknown>,
-        ) => {
-          if (eventType === 'node_start') {
-            const nodeId = String(data.nodeId ?? '');
-            const roomId = data.roomId ? String(data.roomId) : undefined;
-            setActiveNodeId(nodeId);
-            if (roomId) {
-              setActiveRoomId(roomId);
-              viewportRef.current?.flyFairyToRoom(roomId);
-            }
-            // Give the fairy a beat to fly even on fast nodes.
-            await new Promise((resolve) => setTimeout(resolve, 900));
-            return;
-          }
-          if (eventType === 'interrupt') {
-            sawInterrupt = true;
-            const payload = (data.payload ?? {}) as {
-              kind?: 'supervisor' | 'review';
-              hitlRequest?: { title?: string; reason?: string } & Record<
-                string,
-                unknown
-              >;
-              title?: string;
-              plan?: string;
-            };
-            const threadId =
-              typeof data.threadId === 'string' ? data.threadId : undefined;
-            const supervisorReq = payload.hitlRequest;
-            let hitl: NonNullable<ChatMessage['hitl']>;
-            if (payload.kind === 'review') {
-              hitl = {
-                id: `hitl-${crypto.randomUUID()}`,
-                title: payload.title || 'Review gate',
-                reason: payload.plan
-                  ? `Plan awaiting approval: ${String(payload.plan).slice(0, 160)}`
-                  : 'Approve or reject the assembled plan.',
-                requiredInputs: [],
-                options: [
-                  { label: 'Approve', value: 'approve' },
-                  { label: 'Reject', value: 'reject' },
-                ],
-                approvalLabel: 'Approve plan',
-                status: 'pending',
-                kind: 'review',
-                ...(threadId ? { threadId } : {}),
-              };
-            } else {
-              if (!supervisorReq || typeof supervisorReq.title !== 'string') {
-                return; // malformed supervisor interrupt — ignore
+      void (async () => {
+        try {
+          const childResume = !adultRun && opts?.threadId && opts?.resume
+            ? {
+                threadId: opts.threadId,
+                resume: {
+                  kind: 'supervisor' as const,
+                  ...(opts.resume.reply !== undefined ? { reply: opts.resume.reply } : {}),
+                  ...(opts.resume.selectedOption !== undefined
+                    ? { selectedOption: opts.resume.selectedOption }
+                    : {}),
+                },
               }
-              hitl = {
-                id: `hitl-${crypto.randomUUID()}`,
-                ...supervisorReq,
-                title: supervisorReq.title,
-                reason: supervisorReq.reason || 'A quick decision is needed.',
-                requiredInputs: Array.isArray(supervisorReq.requiredInputs)
-                  ? supervisorReq.requiredInputs
-                  : [],
-                options: Array.isArray(supervisorReq.options)
-                  ? supervisorReq.options
-                  : [],
-                status: 'pending',
-                kind: 'supervisor',
+            : null;
+          const res = await fetch(adultRun ? '/api/agent' : '/api/child/agent', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(adultRun ? {
+              goal,
+              activeRoomId,
+              allowConfirmedProfile: opts?.allowConfirmedProfile === true,
+              allowProfileProposals: opts?.allowProfileProposals === true,
+              fairy: state.fairy,
+              rooms: state.rooms,
+              workflow: state.workflow,
+              mode: opts?.mode ?? 'intake',
+              kidMode,
+              ...(opts?.image ? { image: opts.image } : {}),
+              ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
+              ...(opts?.resume ? { resume: opts.resume } : {}),
+              ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
+            } : childResume ?? {
+              goal,
+              roomId: childRunRoomId,
+              ...(opts?.image ? { image: opts.image } : {}),
+            }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.error || 'Agent execution failed.');
+          }
+          if (!res.body) {
+            throw new Error('Agent execution failed.');
+          }
+
+          // Stream Server-Sent Events (F-01): the fairy animates per node_start
+          // with real progress; HITL arrives as a persisted interrupt event.
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          const resultRef: {
+            done: {
+              finalResponse: string;
+              steps?: ChatMessage['steps'];
+              visitedRooms?: string[];
+              suggestedTasks?: ChatMessage['suggestedTasks'];
+              suggestedNote?: ChatMessage['suggestedNote'];
+              suggestedTaskUpdates?: ChatMessage['suggestedTaskUpdates'];
+              suggestedNoteUpdates?: ChatMessage['suggestedNoteUpdates'];
+              threadId?: string;
+            } | null;
+          } = { done: null };
+          let sawInterrupt = false;
+
+          const handleSseEvent = async (
+            eventType: string,
+            data: Record<string, unknown>,
+          ) => {
+            // Do not render an adult response into a child surface (or vice
+            // versa) if the user switched workspaces while the stream was open.
+            if (!isCurrentRun()) return;
+            if (eventType === 'node_start') {
+              const nodeId = String(data.nodeId ?? '');
+              const roomId = data.roomId ? String(data.roomId) : undefined;
+              if (
+                !adultRun &&
+                (!(CHILD_WORKFLOW_NODE_IDS as readonly string[]).includes(nodeId) ||
+                  (roomId !== undefined && roomId !== childRunRoomId))
+              ) return;
+              setActiveNodeId(nodeId);
+              if (roomId && (adultRun || roomId === childRunRoomId)) {
+                setActiveRoomId(roomId);
+                viewportRef.current?.flyFairyToRoom(roomId);
+              }
+              // Give the fairy a beat to fly even on fast nodes.
+              await new Promise((resolve) => setTimeout(resolve, 900));
+              return;
+            }
+            if (eventType === 'interrupt') {
+              sawInterrupt = true;
+              const payload = (data.payload ?? {}) as {
+                kind?: 'supervisor' | 'review';
+                hitlRequest?: { title?: string; reason?: string } & Record<
+                  string,
+                  unknown
+                >;
+                title?: string;
+                plan?: string;
+              };
+              if (!adultRun && payload.kind !== 'supervisor') return;
+              const threadId =
+                typeof data.threadId === 'string' ? data.threadId : undefined;
+              const supervisorReq = payload.hitlRequest;
+              let hitl: NonNullable<ChatMessage['hitl']>;
+              if (payload.kind === 'review') {
+                hitl = {
+                  id: `hitl-${crypto.randomUUID()}`,
+                  title: payload.title || 'Review gate',
+                  reason: payload.plan
+                    ? `Plan awaiting approval: ${String(payload.plan).slice(0, 160)}`
+                    : 'Approve or reject the assembled plan.',
+                  requiredInputs: [],
+                  options: [
+                    { label: 'Approve', value: 'approve' },
+                    { label: 'Reject', value: 'reject' },
+                  ],
+                  approvalLabel: 'Approve plan',
+                  status: 'pending',
+                  kind: 'review',
+                  ...(threadId ? { threadId } : {}),
+                };
+              } else {
+                if (!supervisorReq || typeof supervisorReq.title !== 'string') {
+                  return; // malformed supervisor interrupt — ignore
+                }
+                hitl = {
+                  id: `hitl-${crypto.randomUUID()}`,
+                  ...supervisorReq,
+                  title: supervisorReq.title,
+                  reason: supervisorReq.reason || 'A quick decision is needed.',
+                  requiredInputs: Array.isArray(supervisorReq.requiredInputs)
+                    ? supervisorReq.requiredInputs
+                    : [],
+                  options: Array.isArray(supervisorReq.options)
+                    ? supervisorReq.options
+                    : [],
+                  status: 'pending',
+                  kind: 'supervisor',
+                  ...(threadId ? { threadId } : {}),
+                };
+              }
+              if (!hitl.title) return;
+              const assistantMsg: ChatMessage = {
+                id: `msg-${crypto.randomUUID()}`,
+                role: 'assistant',
+                content:
+                  payload.kind === 'review'
+                    ? 'The plan is waiting at a review gate.'
+                    : (payload.hitlRequest?.reason as string | undefined) ||
+                      'I need a quick decision before continuing.',
+                timestamp: new Date().toISOString(),
+                hitl,
                 ...(threadId ? { threadId } : {}),
               };
+              setState((prev) => ({
+                ...prev,
+                chatHistory: [...prev.chatHistory, assistantMsg],
+              }));
+              // Bring the fairy close with a curious face and open the chat box.
+              setOpenDrawer(null);
+              setThemeMenuOpen(false);
+              setFairyChatOpen(true);
+              return;
             }
-            if (!hitl.title) return;
+            if (eventType === 'done') {
+              resultRef.done = data as typeof resultRef.done;
+              // P7: celebrate a finished run so learning feels rewarding.
+              celebrate();
+              return;
+            }
+            if (eventType === 'error') {
+              throw new Error(
+                typeof data.error === 'string'
+                  ? data.error
+                  : 'Agent execution failed.',
+              );
+            }
+            // 'token' events stream live synthesizer output; rendering is
+            // reserved for a future pass — consumed here so the stream drains.
+          };
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let sep = buffer.indexOf('\n\n');
+            while (sep !== -1) {
+              const frame = buffer.slice(0, sep);
+              buffer = buffer.slice(sep + 2);
+              let eventType = 'message';
+              let dataLine = '';
+              for (const line of frame.split('\n')) {
+                if (line.startsWith('event: ')) eventType = line.slice(7).trim();
+                else if (line.startsWith('data: ')) dataLine += line.slice(6);
+              }
+              if (dataLine) {
+                let parsed: Record<string, unknown>;
+                try {
+                  parsed = JSON.parse(dataLine);
+                } catch {
+                  parsed = {};
+                }
+                await handleSseEvent(eventType, parsed);
+              }
+              sep = buffer.indexOf('\n\n');
+            }
+          }
+
+          if (!isCurrentRun()) return;
+          const data = resultRef.done;
+          if (data) {
+            if (typeof data.finalResponse !== 'string') {
+              throw new Error('Agent execution returned an invalid response.');
+            }
             const assistantMsg: ChatMessage = {
               id: `msg-${crypto.randomUUID()}`,
               role: 'assistant',
-              content:
-                payload.kind === 'review'
-                  ? 'The plan is waiting at a review gate.'
-                  : (payload.hitlRequest?.reason as string | undefined) ||
-                    'I need a quick decision before continuing.',
+              content: data.finalResponse,
               timestamp: new Date().toISOString(),
-              hitl,
-              ...(threadId ? { threadId } : {}),
+              steps: adultRun ? data.steps : [],
+              visitedRooms: adultRun ? data.visitedRooms : [childRunRoomId],
+              suggestedTasks: adultRun
+                ? data.suggestedTasks?.map((task) => ({ ...task, accepted: false }))
+                : [],
+              suggestedNote: adultRun && data.suggestedNote
+                ? { ...data.suggestedNote, accepted: false }
+                : undefined,
+              suggestedTaskUpdates: adultRun
+                ? data.suggestedTaskUpdates?.map((entry) => ({ ...entry, accepted: false }))
+                : [],
+              suggestedNoteUpdates: adultRun
+                ? data.suggestedNoteUpdates?.map((entry) => ({ ...entry, accepted: false }))
+                : [],
+              ...(data.threadId ? { threadId: data.threadId } : {}),
             };
             setState((prev) => ({
               ...prev,
               chatHistory: [...prev.chatHistory, assistantMsg],
             }));
-            // Bring the fairy close with a curious face and open the chat box.
-            setOpenDrawer(null);
-            setThemeMenuOpen(false);
-            setFairyChatOpen(true);
-            return;
+          } else if (!sawInterrupt) {
+            throw new Error('Agent execution failed.');
           }
-          if (eventType === 'done') {
-            resultRef.done = data as typeof resultRef.done;
-            // P7: celebrate a finished run so learning feels rewarding.
-            celebrate();
-            return;
-          }
-          if (eventType === 'error') {
-            throw new Error(
-              typeof data.error === 'string'
-                ? data.error
-                : 'Agent execution failed.',
-            );
-          }
-          // 'token' events stream live synthesizer output; rendering is
-          // reserved for a future pass — consumed here so the stream drains.
-        };
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let sep = buffer.indexOf('\n\n');
-          while (sep !== -1) {
-            const frame = buffer.slice(0, sep);
-            buffer = buffer.slice(sep + 2);
-            let eventType = 'message';
-            let dataLine = '';
-            for (const line of frame.split('\n')) {
-              if (line.startsWith('event: ')) eventType = line.slice(7).trim();
-              else if (line.startsWith('data: ')) dataLine += line.slice(6);
-            }
-            if (dataLine) {
-              let parsed: Record<string, unknown>;
-              try {
-                parsed = JSON.parse(dataLine);
-              } catch {
-                parsed = {};
-              }
-              await handleSseEvent(eventType, parsed);
-            }
-            sep = buffer.indexOf('\n\n');
+        } catch (err) {
+          if (!isCurrentRun()) return;
+          const msg =
+            err instanceof Error ? err.message : 'Unable to run DeepAgent workflow.';
+          setErrorBanner(msg);
+        } finally {
+          if (isCurrentRun()) {
+            setActiveNodeId(null);
+            scheduleAgentRunUnlock();
           }
         }
-
-        const data = resultRef.done;
-        if (data) {
-          const assistantMsg: ChatMessage = {
-            id: `msg-${crypto.randomUUID()}`,
-            role: 'assistant',
-            content: data.finalResponse,
-            timestamp: new Date().toISOString(),
-            steps: data.steps,
-            visitedRooms: data.visitedRooms,
-            suggestedTasks: data.suggestedTasks?.map((task) => ({ ...task, accepted: false })),
-            suggestedNote: data.suggestedNote ? { ...data.suggestedNote, accepted: false } : undefined,
-            suggestedTaskUpdates: data.suggestedTaskUpdates?.map((entry) => ({ ...entry, accepted: false })),
-            suggestedNoteUpdates: data.suggestedNoteUpdates?.map((entry) => ({ ...entry, accepted: false })),
-            ...(data.threadId ? { threadId: data.threadId } : {}),
-          };
-          setState((prev) => ({
-            ...prev,
-            chatHistory: [...prev.chatHistory, assistantMsg],
-          }));
-        } else if (!sawInterrupt) {
-          throw new Error('Agent execution failed.');
-        }
-      } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Unable to run DeepAgent workflow.';
-        setErrorBanner(msg);
-      } finally {
-        setActiveNodeId(null);
-        scheduleAgentRunUnlock();
-      }
+      })();
+      return true;
     },
-    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode, celebrate, scheduleAgentRunUnlock],
+    [activeRoomId, state.fairy, state.rooms, state.workflow, kidMode, parentAccessOpen, sessionReady, dbHydrated, saveLabel, celebrate, scheduleAgentRunUnlock],
   );
 
   const handleScopedPlanning = useCallback(async (message: string) => {
+    const adultRun = surfaceRef.current === 'adult';
+    if (adultRun !== parentAccessOpen) return;
+    if (!sessionReady || (adultRun && !dbHydrated)) return;
     if (agentRunLockRef.current) return;
+    const generation = surfaceGenerationRef.current;
+    const isCurrentRun = () =>
+      surfaceGenerationRef.current === generation &&
+      surfaceRef.current === (adultRun ? 'adult' : 'child');
     agentRunLockRef.current = true;
     setIsRunningAgent(true);
     setErrorBanner(null);
@@ -1152,21 +1424,25 @@ export function ManorApp() {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message }),
       });
       const data = await res.json();
+      if (!isCurrentRun()) return;
       if (!res.ok || typeof data.response !== 'string') throw new Error(typeof data.error === 'string' ? data.error : 'Planning request failed.');
       setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
         id: `msg-${crypto.randomUUID()}`, role: 'assistant', content: data.response, timestamp: new Date().toISOString(),
       }] }));
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Planning request failed.');
+      if (isCurrentRun()) {
+        setErrorBanner(err instanceof Error ? err.message : 'Planning request failed.');
+      }
     } finally {
-      scheduleAgentRunUnlock();
+      if (isCurrentRun()) scheduleAgentRunUnlock();
     }
-  }, [scheduleAgentRunUnlock]);
+  }, [scheduleAgentRunUnlock, sessionReady, parentAccessOpen, dbHydrated]);
 
   const handleResolveHitl = useCallback(
     (messageId: string, replyText: string, selectedOption?: string) => {
       const targetMsg = state.chatHistory.find((m) => m.id === messageId);
       if (!targetMsg?.hitl) return;
+      if (!parentAccessOpen && targetMsg.hitl.kind === 'review') return;
 
       const questionTitle = targetMsg.hitl.title;
       const resolutionSummary = selectedOption
@@ -1191,7 +1467,30 @@ export function ManorApp() {
               ...(selectedOption ? { selectedOption } : {}),
             };
 
-      // Mark HITL prompt as resolved immediately
+      // Find the original user goal preceding this HITL prompt
+      const idx = state.chatHistory.findIndex((m) => m.id === messageId);
+      const priorUserMsg =
+        [...state.chatHistory.slice(0, idx)]
+          .reverse()
+          .find((m) => m.role === 'user')?.content ?? replyText;
+
+      const started = handleRunAgent(priorUserMsg, {
+        mode: 'hitl_reply',
+        // Don't re-append the original goal as a duplicate user bubble (F-10);
+        // the resolution summary already renders on the HITL card.
+        skipUserBubble: true,
+        ...(targetMsg.hitl.threadId
+          ? { threadId: targetMsg.hitl.threadId, resume: resumePayload }
+          : {}),
+        hitlContext: {
+          questionTitle,
+          userReply: replyText,
+          selectedOption,
+        },
+      });
+      if (!started) return;
+      // Mark resolved only after the run passed the same session, surface,
+      // save-health and lock guards as every other agent request.
       setState((prev) => ({
         ...prev,
         chatHistory: prev.chatHistory.map((m) =>
@@ -1207,33 +1506,14 @@ export function ManorApp() {
             : m,
         ),
       }));
-
-      // Find the original user goal preceding this HITL prompt
-      const idx = state.chatHistory.findIndex((m) => m.id === messageId);
-      const priorUserMsg =
-        [...state.chatHistory.slice(0, idx)]
-          .reverse()
-          .find((m) => m.role === 'user')?.content ?? replyText;
-
-      void handleRunAgent(priorUserMsg, {
-        mode: 'hitl_reply',
-        // Don't re-append the original goal as a duplicate user bubble (F-10);
-        // the resolution summary already renders on the HITL card.
-        skipUserBubble: true,
-        ...(targetMsg.hitl.threadId
-          ? { threadId: targetMsg.hitl.threadId, resume: resumePayload }
-          : {}),
-        hitlContext: {
-          questionTitle,
-          userReply: replyText,
-          selectedOption,
-        },
-      });
     },
-    [state.chatHistory, handleRunAgent],
+    [state.chatHistory, handleRunAgent, parentAccessOpen],
   );
 
   const handleDismissHitl = useCallback((messageId: string) => {
+    const adultSurface = surfaceRef.current === 'adult';
+    if (adultSurface !== parentAccessOpen || !sessionReady) return;
+    if (adultSurface && (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict')) return;
     setState((prev) => ({
       ...prev,
       chatHistory: prev.chatHistory.map((m) =>
@@ -1249,47 +1529,47 @@ export function ManorApp() {
           : m,
       ),
     }));
-  }, []);
+  }, [parentAccessOpen, sessionReady, dbHydrated, saveLabel]);
 
   const handleAcceptTask = useCallback((messageId: string, index: number) => {
-    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'task', messageId, index }, id, now));
     celebrate();
-  }, [dbHydrated, saveLabel, celebrate]);
+  }, [dbHydrated, saveLabel, parentAccessOpen, celebrate]);
 
   const handleAcceptNote = useCallback((messageId: string) => {
-    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const id = `note-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
     celebrate();
-  }, [dbHydrated, saveLabel, celebrate]);
+  }, [dbHydrated, saveLabel, parentAccessOpen, celebrate]);
 
   const handleAcceptTaskUpdate = useCallback((messageId: string, index: number) => {
-    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedUpdate(prev, { type: 'taskUpdate', messageId, index }, now));
     celebrate();
-  }, [dbHydrated, saveLabel, celebrate]);
+  }, [dbHydrated, saveLabel, parentAccessOpen, celebrate]);
 
   const handleAcceptNoteUpdate = useCallback((messageId: string, index: number) => {
-    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedUpdate(prev, { type: 'noteUpdate', messageId, index }, now));
     celebrate();
-  }, [dbHydrated, saveLabel, celebrate]);
+  }, [dbHydrated, saveLabel, parentAccessOpen, celebrate]);
 
   /** Diff-reviewed xyflow fence rewrite; pure update + revision-checked autosave. */
   const handleApplyGraphEdit = useCallback((messageId: string, originalSource: string, newSource: string) => {
-    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     setState((prev) => applyGraphEdit(prev, { messageId, originalSource, newSource }));
-  }, [dbHydrated, saveLabel]);
+  }, [dbHydrated, saveLabel, parentAccessOpen]);
 
   /** Validates a local .svg (via the composer) and posts it as a fenced chat diagram. */
   const handleAttachSvg = useCallback((svgSource: string) => {
-    if (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
+    if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
     const now = new Date().toISOString();
     setState((prev) => ({
       ...prev,
@@ -1300,7 +1580,7 @@ export function ManorApp() {
         timestamp: now,
       }],
     }));
-  }, [dbHydrated, saveLabel]);
+  }, [dbHydrated, saveLabel, parentAccessOpen]);
 
   const handleResetManor = useCallback(async () => {
     if (kidMode && !parentAccessOpen) {
@@ -1308,6 +1588,10 @@ export function ManorApp() {
       return;
     }
     if (!confirmReset) return;
+    const generation = surfaceGenerationRef.current;
+    const isCurrent = () =>
+      generation === surfaceGenerationRef.current && surfaceRef.current === 'adult';
+    if (!isCurrent() || !parentAccessOpen) return;
     try {
       const res = await fetch('/api/manor', {
         method: 'POST',
@@ -1318,6 +1602,7 @@ export function ManorApp() {
       const fresh = (await res.json().catch(() => {
         throw new Error('Reset response was not valid JSON.');
       })) as ManorState;
+      if (!isCurrent()) return;
       skipNextSaveRef.current = true;
       setState(fresh);
       revisionRef.current = fresh.revision ?? 0;
@@ -1332,7 +1617,7 @@ export function ManorApp() {
       setActiveRoomId('atelier');
       setConfirmReset(false);
     } catch {
-      setErrorBanner('Failed to reset manor database.');
+      if (isCurrent()) setErrorBanner('Failed to reset manor database.');
     }
   }, [kidMode, parentAccessOpen, handleRequestReset, confirmReset]);
 
@@ -1343,9 +1628,15 @@ export function ManorApp() {
   const totalNotes = state.rooms.reduce((acc, r) => acc + r.notes.length, 0);
 
   const ui = activeTheme.ui;
+  const visibleRooms = parentAccessOpen
+    ? state.rooms
+    : state.rooms.filter((room) => !room.hidden && isChildRoomId(room.id));
   return (
     <div
       data-testid="manor-app"
+      data-session-ready={sessionReady ? 'true' : 'false'}
+      data-adult-authenticated={adultAuthenticated ? 'true' : 'false'}
+      data-parent-access={parentAccessOpen ? 'true' : 'false'}
       data-db-hydrated={dbHydrated ? 'true' : 'false'}
       data-save-label={saveLabel}
       className={`relative w-full h-[100dvh] min-h-[100dvh] overflow-hidden${comfortableText ? ' text-comfortable' : ''}`}
@@ -1381,7 +1672,9 @@ export function ManorApp() {
         fairyExpression={fairyExpression}
         fairyInteractionMode={fairyInteractionMode}
         onSelectRoom={(rid) => {
-          setActiveRoomId(rid);
+          const adultSurface = surfaceRef.current === 'adult' && parentAccessOpen;
+          if (!adultSurface && !isChildRoomId(rid)) return;
+          handleSelectRoom(rid);
           if (!openDrawer && !fairyChatOpen) setOpenDrawer('knowledge');
         }}
         onSelectItem={handleSelectItem}
@@ -1464,7 +1757,7 @@ export function ManorApp() {
 
       {kidMode && childPreferencesLoaded && !parentAccessOpen && !fairyChatOpen && openDrawer === null && !showTour && (
         <ChildLauncher
-          rooms={state.rooms.filter((room) => !room.hidden)}
+          rooms={visibleRooms}
           activeRoomId={activeRoomId}
           roomPickerOpen={roomPickerOpen}
           avatar={childPreferences.avatar}
@@ -1488,7 +1781,7 @@ export function ManorApp() {
           <span className="flex items-center gap-2 shrink-0">
             {!dbHydrated && (
               <button
-                onClick={() => void hydrateManorState()}
+                onClick={() => void (surfaceRef.current === 'adult' ? hydrateManorState() : bootstrapSession())}
                 className="font-medium underline"
               >
                 {saveConflict ? 'Reload saved manor' : 'Retry'}
@@ -1509,10 +1802,10 @@ export function ManorApp() {
       {/* Side Drawers */}
       {openDrawer === 'knowledge' && (
         <KnowledgeDrawer
-          rooms={state.rooms}
+          rooms={visibleRooms}
           activeRoomId={activeRoomId}
           onSelectRoom={handleSelectRoom}
-          onUpdateRoom={updateRoom}
+          onUpdateRoom={parentAccessOpen ? updateRoom : undefined}
           onClose={() => {
             if (parentAccessOpen) closeParentAccess();
             else setOpenDrawer(null);
@@ -1586,7 +1879,7 @@ export function ManorApp() {
       {fairyChatOpen && (
         <FairyChatBox
           fairy={state.fairy}
-          rooms={state.rooms}
+          rooms={visibleRooms}
           chatHistory={state.chatHistory}
           isRunning={isRunningAgent}
           theme={activeTheme}
@@ -1601,7 +1894,7 @@ export function ManorApp() {
           onAcceptNoteUpdate={handleAcceptNoteUpdate}
           onApplyGraphEdit={handleApplyGraphEdit}
           onAttachSvg={handleAttachSvg}
-          actionsDisabled={!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'}
+          actionsDisabled={!sessionReady || (parentAccessOpen && (!dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict'))}
           onFocusRoom={handleSelectRoom}
           onOpenWorkflow={() => openParentTool('workflow')}
           onClose={() => setFairyChatOpen(false)}
@@ -1610,6 +1903,8 @@ export function ManorApp() {
           soundEnabled={soundEnabled}
           privacyNoticeAcknowledged={childPreferences.privacyNoticeAcknowledged}
           onAcknowledgePrivacyNotice={handleAcknowledgePrivacyNotice}
+          childSessionExpiresAt={childSessionExpiresAt}
+          onDeleteChildSession={() => void handleDeleteChildSession()}
           onRequestParentAccess={openParentPanel}
           onRequestParentalApproval={requestParentGate}
           onExternalLink={handleOpenExternalLink}

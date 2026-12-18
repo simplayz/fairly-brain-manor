@@ -4,6 +4,10 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { AIMessage } from '@langchain/core/messages';
+import {
+  INTERRUPT,
+  type CheckpointTuple,
+} from '@langchain/langgraph-checkpoint';
 import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
 
 // Isolated SQLite files — set before db/checkpointer modules load.
@@ -12,7 +16,7 @@ process.env.DATABASE_URL = `file:${path.join(TMP, 'manor.db')}`;
 process.env.MANOR_CHECKPOINT_DB = `file:${path.join(TMP, 'ckpt.db')}`;
 process.env.OPENCODE_API_KEY = 'test-key';
 process.env.OPENCODE_MODEL = 'test-model-2026';
-delete process.env.MANOR_API_TOKEN;
+process.env.MANOR_API_TOKEN = 'test-secret';
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
 const { chatModelMock } = vi.hoisted(() => ({
@@ -67,6 +71,7 @@ vi.mock('@langchain/openai', () => ({
 const agentRoute = await import('@/app/api/agent/route');
 const { resetRateLimits } = await import('@/lib/adapters/http-guard');
 const { ensureManorDb } = await import('@/lib/db');
+const { getManorCheckpointer } = await import('@/lib/ai/checkpointer');
 const dbSchema = await import('@/lib/db/schema');
 
 const basePayload = {
@@ -165,10 +170,74 @@ const basePayload = {
   mode: 'workflow',
 };
 
+function makeReviewPayload() {
+  const payload = structuredClone(basePayload);
+  const endNode = payload.workflow.nodes.at(-1)!;
+  return {
+    ...payload,
+    workflow: {
+      ...payload.workflow,
+      nodes: [
+        ...payload.workflow.nodes.slice(0, -1),
+        {
+          id: 'review',
+          label: 'Plan Review',
+          type: 'review',
+          description: 'Review the synthesized plan',
+          systemPrompt: 'judge',
+          tools: [],
+          x: 0,
+          y: 0,
+        },
+        endNode,
+      ],
+      edges: [
+        ...payload.workflow.edges.filter((edge) => edge.id !== 'e4'),
+        { id: 'e4', source: 'synthesizer', target: 'review' },
+        { id: 'e5', source: 'review', target: 'end' },
+      ],
+    },
+  };
+}
+
+function modelCallCounts() {
+  return {
+    structured: chatModelMock.structured.mock.calls.length,
+    invoke: chatModelMock.invoke.mock.calls.length,
+    stream: chatModelMock.stream.mock.calls.length,
+  };
+}
+
+async function replacePendingInterrupt(threadId: string, value: unknown) {
+  const checkpointer = getManorCheckpointer();
+  let latest: CheckpointTuple | undefined;
+  for await (const tuple of checkpointer.list(
+    { configurable: { thread_id: threadId } },
+    { limit: 1 },
+  )) {
+    latest = tuple;
+    break;
+  }
+  if (!latest) throw new Error('Expected a persisted checkpoint.');
+  const pending = latest.pendingWrites?.find((entry) => entry[1] === INTERRUPT);
+  if (!pending) throw new Error('Expected a persisted interrupt write.');
+
+  await checkpointer.putWrites(
+    latest.config,
+    [[INTERRUPT, [value]]],
+    pending[0],
+  );
+  const persisted = await checkpointer.getTuple(latest.config);
+  const persistedValue = persisted?.pendingWrites?.find(
+    (entry) => entry[0] === pending[0] && entry[1] === INTERRUPT,
+  )?.[2];
+  expect(persistedValue).toEqual([value]);
+}
+
 function post(payload: unknown): NextRequest {
   return new NextRequest('http://localhost/api/agent', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-secret' },
     body: JSON.stringify(payload),
   });
 }
@@ -289,7 +358,7 @@ beforeEach(async () => {
 describe('agent actual request byte limit', () => {
   it('rejects oversized body streams even without or with a false Content-Length, before model construction', async () => {
     for (const length of [undefined, '1']) {
-      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      const headers: Record<string, string> = { 'content-type': 'application/json', authorization: 'Bearer test-secret' };
       if (length) headers['content-length'] = length;
       const request = new NextRequest('http://localhost/api/agent', {
         method: 'POST', headers, body: JSON.stringify({ ...basePayload, padding: 'x'.repeat(2_000_000) }),
@@ -542,13 +611,15 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(doneOf(events).steps).toEqual([]);
   });
 
-  it('resumes the persisted thread and completes the run', async () => {
+  it('resumes the persisted thread and passes the reply to the router before completing', async () => {
     let routerCalls = 0;
+    const routerInputs: unknown[] = [];
     chatModelMock.structured.mockImplementation(
-      async (_input, _config, opts?: { name?: string }) => {
+      async (input, _config, opts?: { name?: string }) => {
         if (opts?.name === 'suggestion_extract') {
           return { suggestedTasks: [] };
         }
+        if (opts?.name === 'router_decision') routerInputs.push(input);
         routerCalls += 1;
         return routerCalls === 1 ? pauseRouterDecision : okRouterDecision;
       },
@@ -570,6 +641,184 @@ describe('POST /api/agent F-06 contract over SSE (mocked model, real graph)', ()
     expect(steps.some((s) => s.nodeId === 'router')).toBe(true);
     expect(steps.some((s) => s.nodeId === 'librarian')).toBe(true);
     expect(steps.some((s) => s.nodeId === 'synthesizer')).toBe(true);
+    expect(routerCalls).toBe(2);
+    expect(routerInputs).toHaveLength(2);
+    const resumedMessages = routerInputs[1] as { role: string; content: string }[];
+    const resumedUserMessage = resumedMessages.find((message) => message.role === 'user');
+    expect(resumedUserMessage?.content).toContain('Confirm your weekly focus');
+    expect(resumedUserMessage?.content).toContain('research please');
+  });
+
+  it('rejects a completed-thread resume before any additional model invocation', async () => {
+    const first = await postSse(basePayload);
+    const threadId = doneOf(first.events).threadId as string;
+    const callsBeforeResume = {
+      structured: chatModelMock.structured.mock.calls.length,
+      invoke: chatModelMock.invoke.mock.calls.length,
+      stream: chatModelMock.stream.mock.calls.length,
+    };
+
+    const resumed = await postSse({
+      ...basePayload,
+      mode: 'hitl_reply',
+      threadId,
+      resume: { kind: 'supervisor', reply: 'Too late' },
+    });
+    expect(resumed.events).toEqual([{
+      type: 'error',
+      data: { error: 'Agent workflow execution failed.' },
+    }]);
+    expect(chatModelMock.structured.mock.calls).toHaveLength(callsBeforeResume.structured);
+    expect(chatModelMock.invoke.mock.calls).toHaveLength(callsBeforeResume.invoke);
+    expect(chatModelMock.stream.mock.calls).toHaveLength(callsBeforeResume.stream);
+  });
+
+  it('rejects a review reply for a persisted supervisor interrupt before another model call', async () => {
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') return { suggestedTasks: [] };
+        return pauseRouterDecision;
+      },
+    );
+    const first = await postSse(basePayload);
+    const interrupt = first.events.find((event) => event.type === 'interrupt')!.data;
+    const callsBeforeResume = chatModelMock.structured.mock.calls.length;
+
+    const resumed = await postSse({
+      ...basePayload,
+      mode: 'hitl_reply',
+      threadId: interrupt.threadId,
+      resume: { kind: 'review', action: 'approve' },
+    });
+    expect(resumed.events).toEqual([{
+      type: 'error',
+      data: { error: 'Agent workflow execution failed.' },
+    }]);
+    expect(chatModelMock.structured.mock.calls).toHaveLength(callsBeforeResume);
+    expect(chatModelMock.invoke).not.toHaveBeenCalled();
+    expect(chatModelMock.stream).not.toHaveBeenCalled();
+  });
+
+  it('rejects a supervisor resume with no persisted checkpoint before any model invocation', async () => {
+    const resumed = await postSse({
+      ...basePayload,
+      mode: 'hitl_reply',
+      threadId: crypto.randomUUID(),
+      resume: { kind: 'supervisor', reply: 'No checkpoint exists' },
+    });
+
+    expect(resumed.events).toEqual([{
+      type: 'error',
+      data: { error: 'Agent workflow execution failed.' },
+    }]);
+    expect(modelCallCounts()).toEqual({ structured: 0, invoke: 0, stream: 0 });
+  });
+
+  it('rejects a malformed persisted supervisor interrupt before another model invocation', async () => {
+    chatModelMock.structured.mockImplementation(
+      async (_input, _config, opts?: { name?: string }) => {
+        if (opts?.name === 'suggestion_extract') return { suggestedTasks: [] };
+        return pauseRouterDecision;
+      },
+    );
+    const first = await postSse(basePayload);
+    const interrupt = first.events.find((event) => event.type === 'interrupt')!.data;
+    expect(interrupt.payload).toMatchObject({ kind: 'supervisor' });
+    const threadId = interrupt.threadId as string;
+    const callsBeforeResume = modelCallCounts();
+    expect(callsBeforeResume.structured).toBeGreaterThan(0);
+
+    await replacePendingInterrupt(threadId, {
+      kind: 'supervisor',
+      hitlRequest: { title: 'Incomplete' },
+    });
+    const resumed = await postSse({
+      ...basePayload,
+      mode: 'hitl_reply',
+      threadId,
+      resume: { kind: 'supervisor', reply: 'Must not execute' },
+    });
+
+    expect(resumed.events).toEqual([{
+      type: 'error',
+      data: { error: 'Agent workflow execution failed.' },
+    }]);
+    expect(modelCallCounts()).toEqual(callsBeforeResume);
+  });
+
+  it('resumes a genuine review interrupt with approval and a note without rerunning earlier model nodes', async () => {
+    const payload = makeReviewPayload();
+    const first = await postSse(payload);
+    const interrupt = first.events.find((event) => event.type === 'interrupt')!.data;
+    expect(interrupt.payload).toMatchObject({
+      kind: 'review',
+      type: 'review',
+      title: 'Plan Review',
+    });
+    expect(JSON.stringify(interrupt.payload)).toContain('## Plan');
+    const callsBeforeResume = modelCallCounts();
+
+    const resumed = await postSse({
+      ...payload,
+      mode: 'hitl_reply',
+      threadId: interrupt.threadId,
+      resume: {
+        kind: 'review',
+        action: 'approve',
+        note: 'Add a quiet break',
+      },
+    });
+    const done = doneOf(resumed.events);
+    expect(done.threadId).toBe(interrupt.threadId);
+    expect(done.finalResponse).toContain('## Plan');
+    expect(done.finalResponse).toContain('Reviewer note: Add a quiet break');
+    const steps = done.steps as { nodeId: string; summary: string }[];
+    expect(steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        nodeId: 'review',
+        summary: 'Plan approved with reviewer note',
+      }),
+    ]));
+    expect(modelCallCounts()).toEqual(callsBeforeResume);
+  });
+
+  it('rejects a supervisor reply for a genuine review interrupt and preserves the review for rejection', async () => {
+    const payload = makeReviewPayload();
+    const first = await postSse(payload);
+    const interrupt = first.events.find((event) => event.type === 'interrupt')!.data;
+    expect(interrupt.payload).toMatchObject({ kind: 'review' });
+    const callsBeforeResume = modelCallCounts();
+
+    const wrongKind = await postSse({
+      ...payload,
+      mode: 'hitl_reply',
+      threadId: interrupt.threadId,
+      resume: { kind: 'supervisor', reply: 'Bypass the review' },
+    });
+    expect(wrongKind.events).toEqual([{
+      type: 'error',
+      data: { error: 'Agent workflow execution failed.' },
+    }]);
+    expect(modelCallCounts()).toEqual(callsBeforeResume);
+
+    const rejected = await postSse({
+      ...payload,
+      mode: 'hitl_reply',
+      threadId: interrupt.threadId,
+      resume: { kind: 'review', action: 'reject' },
+    });
+    const done = doneOf(rejected.events);
+    expect(done.finalResponse).toBe(
+      'I reviewed your manor rooms and assembled an action plan.',
+    );
+    const steps = done.steps as { nodeId: string; summary: string }[];
+    expect(steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        nodeId: 'review',
+        summary: 'Plan rejected at review gate',
+      }),
+    ]));
+    expect(modelCallCounts()).toEqual(callsBeforeResume);
   });
 
   it('records actual tool-call arguments and SQLite-backed results', async () => {

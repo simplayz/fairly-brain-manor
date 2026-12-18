@@ -10,7 +10,7 @@ const TMP_DB = path.join(
   `manor-test-${process.pid}-${Date.now()}.db`,
 );
 process.env.DATABASE_URL = `file:${TMP_DB}`;
-delete process.env.MANOR_API_TOKEN;
+process.env.MANOR_API_TOKEN = 'test-manor-token';
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
 
 const { readManorStateFromDb, writeManorStateToDb } = await import('@/lib/db');
@@ -21,7 +21,7 @@ const { DEFAULT_MANOR_STATE } = await import('@/lib/default-data');
 function putRequest(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/manor', {
     method: 'PUT',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-manor-token' },
     body: JSON.stringify(body),
   });
 }
@@ -29,8 +29,14 @@ function putRequest(body: unknown): NextRequest {
 function postRequest(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/manor', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-manor-token' },
     body: JSON.stringify(body),
+  });
+}
+
+function getRequest(): NextRequest {
+  return new NextRequest('http://localhost/api/manor', {
+    headers: { authorization: 'Bearer test-manor-token' },
   });
 }
 
@@ -172,7 +178,7 @@ describe('PUT /api/manor route (F-02/F-03/F-04)', () => {
   it('returns 400 for malformed JSON', async () => {
     const req = new NextRequest('http://localhost/api/manor', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: 'Bearer test-manor-token' },
       body: '{not-json',
     });
     const res = await manorRoute.PUT(req);
@@ -241,7 +247,7 @@ describe('PUT /api/manor route (F-02/F-03/F-04)', () => {
 
 describe('GET/POST /api/manor route', () => {
   it('GET returns 200 with a full state including revision', async () => {
-    const res = await manorRoute.GET(new NextRequest('http://localhost/api/manor'));
+    const res = await manorRoute.GET(getRequest());
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(Array.isArray(body.rooms)).toBe(true);
@@ -266,7 +272,7 @@ describe('GET/POST /api/manor route', () => {
 
 describe('GET /api/manor never leaks internals on failure', () => {
   it('returns a generic message shape', async () => {
-    const res = await manorRoute.GET(new NextRequest('http://localhost/api/manor'));
+    const res = await manorRoute.GET(getRequest());
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text).not.toContain('sqlite3');
@@ -278,7 +284,7 @@ describe('actual request byte limits', () => {
   it('rejects oversized saves and resets without or with a false Content-Length and leaves state untouched', async () => {
     const before = await readManorStateFromDb();
     for (const reportedLength of [undefined, '1']) {
-      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      const headers: Record<string, string> = { 'content-type': 'application/json', authorization: 'Bearer test-manor-token' };
       if (reportedLength) headers['content-length'] = reportedLength;
       const tooLargeSave = new NextRequest('http://localhost/api/manor', {
         method: 'PUT', headers, body: JSON.stringify({ padding: 'x'.repeat(5_000_000) }),
@@ -309,7 +315,7 @@ describe('GET /api/manor authentication with SQLite', () => {
       const state = await readManorStateFromDb();
       expect(await authorized.json()).toEqual(state);
     } finally {
-      delete process.env.MANOR_API_TOKEN;
+      process.env.MANOR_API_TOKEN = 'test-manor-token';
     }
   });
 });

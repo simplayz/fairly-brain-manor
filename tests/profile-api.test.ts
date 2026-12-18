@@ -8,26 +8,32 @@ import { eq } from 'drizzle-orm';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manor-profile-api-'));
 process.env.DATABASE_URL = `file:${path.join(dir, 'manor.db')}`;
 process.env.ALLOW_LOCAL_NO_AUTH = 'true';
-delete process.env.MANOR_API_TOKEN;
+process.env.MANOR_API_TOKEN = 'test-secret';
 const route = await import('@/app/api/profile/route');
 const { resetRateLimits } = await import('@/lib/adapters/http-guard');
 const { getLibsqlClient, ensureManorDb } = await import('@/lib/db');
 const { profileProposals } = await import('@/lib/db/schema');
 
-function post(payload: unknown, headers: Record<string, string> = {}) {
-  return new NextRequest('http://localhost/api/profile', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
+function post(payload: unknown, headers: Record<string, string> = {}, authenticated = true) {
+  const authorization: Record<string, string> = authenticated && !Object.hasOwn(headers, 'authorization')
+    ? { authorization: 'Bearer test-secret' }
+    : {};
+  return new NextRequest('http://localhost/api/profile', { method: 'POST', headers: { 'content-type': 'application/json', ...authorization, ...headers }, body: JSON.stringify(payload) });
 }
-function get(headers: Record<string, string> = {}) {
-  return new NextRequest('http://localhost/api/profile', { headers });
+function get(headers: Record<string, string> = {}, authenticated = true) {
+  const authorization: Record<string, string> = authenticated && !Object.hasOwn(headers, 'authorization')
+    ? { authorization: 'Bearer test-secret' }
+    : {};
+  return new NextRequest('http://localhost/api/profile', { headers: { ...authorization, ...headers } });
 }
-beforeEach(() => { resetRateLimits(); delete process.env.MANOR_API_TOKEN; });
+beforeEach(() => { resetRateLimits(); process.env.MANOR_API_TOKEN = 'test-secret'; });
 afterAll(() => { getLibsqlClient().close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('profile API', () => {
   it('requires configured auth for reads and changes and applies origin checks', async () => {
     process.env.MANOR_API_TOKEN = 'test-secret';
-    expect((await route.GET(get())).status).toBe(401);
-    expect((await route.POST(post({ action: 'propose', key: 'goal', value: 'x' }))).status).toBe(401);
+    expect((await route.GET(get({}, false))).status).toBe(401);
+    expect((await route.POST(post({ action: 'propose', key: 'goal', value: 'x' }, {}, false))).status).toBe(401);
     expect((await route.GET(get({ authorization: 'Bearer test-secret' }))).status).toBe(200);
     expect((await route.POST(post({ action: 'propose', key: 'goal', value: 'x' }, { authorization: 'Bearer test-secret', origin: 'https://attacker.test' }))).status).toBe(403);
   });

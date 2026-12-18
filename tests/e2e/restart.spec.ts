@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createServer } from 'node:net';
 import path from 'node:path';
+import { E2E_MANOR_TOKEN } from './test-config';
 
 // Separate server and database: the regular webServer stays alive throughout.
 test('room and furniture edits survive a server process restart', async () => {
@@ -23,10 +24,11 @@ test('room and furniture edits survive a server process restart', async () => {
     });
   });
   const base = `http://127.0.0.1:${port}`;
+  const authHeaders = { authorization: `Bearer ${E2E_MANOR_TOKEN}` };
   let server: ChildProcess | undefined;
   const start = async () => {
     const child = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(port), '-H', '127.0.0.1'], {
-      env: { ...process.env, DATABASE_URL: `file:${path.join(dir, 'manor.db')}`, ALLOW_LOCAL_NO_AUTH: 'true', NEXT_TELEMETRY_DISABLED: '1' },
+      env: { ...process.env, DATABASE_URL: `file:${path.join(dir, 'manor.db')}`, MANOR_API_TOKEN: E2E_MANOR_TOKEN, NEXT_TELEMETRY_DISABLED: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     server = child;
@@ -55,7 +57,7 @@ test('room and furniture edits survive a server process restart', async () => {
   };
   try {
     await start();
-    const initialResponse = await fetch(`${base}/api/manor`);
+    const initialResponse = await fetch(`${base}/api/manor`, { headers: authHeaders });
     expect(initialResponse.ok).toBe(true);
     const state = await initialResponse.json();
     const room = state.rooms.find((r: { id: string }) => r.id === 'observatory');
@@ -68,12 +70,12 @@ test('room and furniture edits survive a server process restart', async () => {
     item.rotationY = 0.8;
     item.scale = 1.3;
     const save = await fetch(`${base}/api/manor`, {
-      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state),
+      method: 'PUT', headers: { ...authHeaders, 'content-type': 'application/json' }, body: JSON.stringify(state),
     });
     expect(save.ok).toBe(true);
     await stop();
     await start();
-    const reloaded = await (await fetch(`${base}/api/manor`)).json();
+    const reloaded = await (await fetch(`${base}/api/manor`, { headers: authHeaders })).json();
     expect(reloaded.rooms.find((r: { id: string }) => r.id === room.id)).toMatchObject({ name: room.name, hidden: true });
     expect(reloaded.items.find((i: { id: string }) => i.id === item.id)).toMatchObject({
       label: item.label, roomId: room.id, x: 1.35, rotationY: 0.8, scale: 1.3,

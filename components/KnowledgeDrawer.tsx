@@ -24,7 +24,8 @@ interface KnowledgeDrawerProps {
   rooms: ManorRoom[];
   activeRoomId: string;
   onSelectRoom: (roomId: string) => void;
-  onUpdateRoom: (roomId: string, updater: (room: ManorRoom) => ManorRoom) => void;
+  /** Omitted on the child surface: viewing shipped content is read-only. */
+  onUpdateRoom?: (roomId: string, updater: (room: ManorRoom) => ManorRoom) => void;
   onClose: () => void;
   kidMode?: boolean;
   parentAccessOpen?: boolean;
@@ -83,6 +84,7 @@ export function KnowledgeDrawer({
     .sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
   const handleAddNote = () => {
+    if (!canEdit) return;
     const newNote: KnowledgeNote = {
       id: `note-${crypto.randomUUID()}`,
       title: 'Untitled Note',
@@ -91,13 +93,13 @@ export function KnowledgeDrawer({
       pinned: false,
       updatedAt: new Date().toISOString(),
     };
-    onUpdateRoom(room.id, (r) => ({ ...r, notes: [newNote, ...r.notes] }));
+    updateRoom(room.id, (r) => ({ ...r, notes: [newNote, ...r.notes] }));
     setEditingNoteId(newNote.id);
   };
 
   const handleAddResource = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resTitle.trim() || !resUrl.trim()) return;
+    if (!canEdit || !resTitle.trim() || !resUrl.trim()) return;
     const item: KnowledgeResource = {
       id: `res-${crypto.randomUUID()}`,
       title: resTitle.trim(),
@@ -105,7 +107,7 @@ export function KnowledgeDrawer({
       urlOrRef: resUrl.trim(),
       summary: resSummary.trim(),
     };
-    onUpdateRoom(room.id, (r) => ({ ...r, resources: [item, ...r.resources] }));
+    updateRoom(room.id, (r) => ({ ...r, resources: [item, ...r.resources] }));
     setResTitle('');
     setResUrl('');
     setResSummary('');
@@ -113,7 +115,7 @@ export function KnowledgeDrawer({
 
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!taskTitle.trim()) return;
+    if (!canEdit || !taskTitle.trim()) return;
     const t: RoomTask = {
       id: `task-${crypto.randomUUID()}`,
       title: taskTitle.trim(),
@@ -121,7 +123,7 @@ export function KnowledgeDrawer({
       priority: taskPriority,
       ...(taskDue ? { dueDate: taskDue } : {}),
     };
-    onUpdateRoom(room.id, (r) => ({ ...r, tasks: [t, ...r.tasks] }));
+    updateRoom(room.id, (r) => ({ ...r, tasks: [t, ...r.tasks] }));
     setTaskTitle('');
     setTaskDue('');
   };
@@ -136,6 +138,12 @@ export function KnowledgeDrawer({
 
   const openTaskCount = room.tasks.filter((t) => !t.completed).length;
   const isChildSurface = kidMode && !parentAccessOpen;
+  const canEdit = Boolean(onUpdateRoom) && !isChildSurface;
+  // Keep mutation handlers inert even if a stale event fires during a surface
+  // transition. The child caller omits onUpdateRoom entirely.
+  const updateRoom: NonNullable<KnowledgeDrawerProps['onUpdateRoom']> = canEdit
+    ? onUpdateRoom!
+    : () => undefined;
 
   return (
     <aside className={`fixed top-4 right-4 bottom-24 w-[min(430px,calc(100vw-2rem))] bg-[var(--m-surface)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30${isChildSurface ? ' child-mode-surface child-knowledge-drawer' : ''}`}>
@@ -220,13 +228,15 @@ export function KnowledgeDrawer({
                   className="w-full pl-8 pr-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none focus:border-[var(--m-border)]"
                 />
               </div>
-              <button
-                onClick={handleAddNote}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#6e8a64] text-[#faf7f2] rounded-lg hover:bg-[#5e7855] transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                New Note
-              </button>
+              {canEdit && (
+                <button
+                  onClick={handleAddNote}
+                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#6e8a64] text-[#faf7f2] rounded-lg hover:bg-[#5e7855] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New Note
+                </button>
+              )}
             </div>
 
             {filteredNotes.length === 0 && (
@@ -237,7 +247,7 @@ export function KnowledgeDrawer({
 
             <div className="space-y-3">
               {filteredNotes.map((note) => {
-                const isEditing = editingNoteId === note.id;
+                const isEditing = canEdit && editingNoteId === note.id;
                 return (
                   <div
                     key={note.id}
@@ -248,7 +258,7 @@ export function KnowledgeDrawer({
                         <input
                           value={note.title}
                           onChange={(e) =>
-                            onUpdateRoom(room.id, (r) => ({
+                            updateRoom(room.id, (r) => ({
                               ...r,
                               notes: r.notes.map((n) =>
                                 n.id === note.id
@@ -267,7 +277,7 @@ export function KnowledgeDrawer({
                           rows={5}
                           value={note.content}
                           onChange={(e) =>
-                            onUpdateRoom(room.id, (r) => ({
+                            updateRoom(room.id, (r) => ({
                               ...r,
                               notes: r.notes.map((n) =>
                                 n.id === note.id
@@ -286,7 +296,7 @@ export function KnowledgeDrawer({
                         <input
                           value={note.tags.join(', ')}
                           onChange={(e) =>
-                            onUpdateRoom(room.id, (r) => ({
+                            updateRoom(room.id, (r) => ({
                               ...r,
                               notes: r.notes.map((n) =>
                                 n.id === note.id
@@ -317,7 +327,7 @@ export function KnowledgeDrawer({
                       <>
                         <div className={`flex items-start justify-between${isChildSurface ? ' gap-4' : ' gap-2'}`}>
                           <button
-                            onClick={() => setEditingNoteId(note.id)}
+                            onClick={() => { if (canEdit) setEditingNoteId(note.id); }}
                             className="text-left min-w-0 flex-1"
                           >
                             <h3 className="text-sm font-semibold text-[var(--m-text)] truncate">
@@ -328,10 +338,11 @@ export function KnowledgeDrawer({
                               {note.pinned ? ' · Pinned' : ''}
                             </p>
                           </button>
+                          {canEdit && (
                           <div className={`flex items-center shrink-0${isChildSurface ? ' child-note-action-buttons gap-4' : ' gap-1'}`}>
                             <button
                               onClick={() =>
-                                onUpdateRoom(room.id, (r) => ({
+                                updateRoom(room.id, (r) => ({
                                   ...r,
                                   notes: r.notes.map((n) =>
                                     n.id === note.id ? { ...n, pinned: !n.pinned } : n,
@@ -350,7 +361,7 @@ export function KnowledgeDrawer({
                             <button
                               onClick={() =>
                                 requestDestructiveAction(() =>
-                                  onUpdateRoom(room.id, (r) => ({
+                                  updateRoom(room.id, (r) => ({
                                     ...r,
                                     notes: r.notes.filter((n) => n.id !== note.id),
                                   })),
@@ -362,10 +373,11 @@ export function KnowledgeDrawer({
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
+                          )}
                         </div>
                         <div
-                          onClick={() => setEditingNoteId(note.id)}
-                          className="cursor-text pt-0.5"
+                          onClick={() => { if (canEdit) setEditingNoteId(note.id); }}
+                          className={`${canEdit ? 'cursor-text' : ''} pt-0.5`}
                         >
                           <MarkdownText
                             content={note.content || 'Click to write...'}
@@ -384,6 +396,7 @@ export function KnowledgeDrawer({
 
         {tab === 'resources' && (
           <>
+            {canEdit && (
             <form
               onSubmit={handleAddResource}
               className="p-3.5 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] space-y-2.5"
@@ -428,6 +441,7 @@ export function KnowledgeDrawer({
                 Save Resource
               </button>
             </form>
+            )}
 
             <div className="space-y-2.5">
               {room.resources.map((res) => (
@@ -448,20 +462,22 @@ export function KnowledgeDrawer({
                       </p>
                     )}
                   </div>
-                  <button
-                    onClick={() =>
-                      requestDestructiveAction(() =>
-                        onUpdateRoom(room.id, (r) => ({
-                          ...r,
-                          resources: r.resources.filter((x) => x.id !== res.id),
-                        })),
-                      )
-                    }
-                    aria-label="Delete resource"
-                    className="p-1.5 text-[var(--m-text-muted)] hover:text-[#b44b4b] rounded-md shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {canEdit && (
+                    <button
+                      onClick={() =>
+                        requestDestructiveAction(() =>
+                          updateRoom(room.id, (r) => ({
+                            ...r,
+                            resources: r.resources.filter((x) => x.id !== res.id),
+                          })),
+                        )
+                      }
+                      aria-label="Delete resource"
+                      className="p-1.5 text-[var(--m-text-muted)] hover:text-[#b44b4b] rounded-md shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -470,6 +486,7 @@ export function KnowledgeDrawer({
 
         {tab === 'tasks' && (
           <>
+            {canEdit && (
             <form
               onSubmit={handleAddTask}
               className={`p-3.5 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] space-y-2${isChildSurface ? ' child-task-form' : ''}`}
@@ -506,6 +523,7 @@ export function KnowledgeDrawer({
                 </button>
               </div>
             </form>
+            )}
 
             <div className="space-y-2">
               {room.tasks.map((task) => (
@@ -513,24 +531,30 @@ export function KnowledgeDrawer({
                   key={task.id}
                   className={`p-3 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] flex items-start${isChildSurface ? ' child-task-row gap-4' : ' gap-2.5'}`}
                 >
-                  <button
-                    onClick={() =>
-                      onUpdateRoom(room.id, (r) => ({
-                        ...r,
-                        tasks: r.tasks.map((t) =>
-                          t.id === task.id ? { ...t, completed: !t.completed } : t,
-                        ),
-                      }))
-                    }
-                    aria-label="Toggle task complete"
-                    className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-                      task.completed
-                        ? 'bg-[#6e8a64] border-[#6e8a64] text-white'
-                        : 'border-[var(--m-border)] bg-[var(--m-surface-muted)]'
-                    }`}
-                  >
-                    {task.completed && <Check className="w-3 h-3" />}
-                  </button>
+                  {canEdit ? (
+                    <button
+                      onClick={() =>
+                        updateRoom(room.id, (r) => ({
+                          ...r,
+                          tasks: r.tasks.map((t) =>
+                            t.id === task.id ? { ...t, completed: !t.completed } : t,
+                          ),
+                        }))
+                      }
+                      aria-label="Toggle task complete"
+                      className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                        task.completed
+                          ? 'bg-[#6e8a64] border-[#6e8a64] text-white'
+                          : 'border-[var(--m-border)] bg-[var(--m-surface-muted)]'
+                      }`}
+                    >
+                      {task.completed && <Check className="w-3 h-3" />}
+                    </button>
+                  ) : (
+                    <span aria-hidden="true" className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${task.completed ? 'bg-[#6e8a64] border-[#6e8a64] text-white' : 'border-[var(--m-border)]'}`}>
+                      {task.completed && <Check className="w-3 h-3" />}
+                    </span>
+                  )}
                   <div className="min-w-0 flex-1">
                     <p
                       className={`text-xs font-medium ${
@@ -546,20 +570,22 @@ export function KnowledgeDrawer({
                       {task.dueDate ? ` · Due ${task.dueDate}` : ''}
                     </p>
                   </div>
-                  <button
-                    onClick={() =>
-                      requestDestructiveAction(() =>
-                        onUpdateRoom(room.id, (r) => ({
-                          ...r,
-                          tasks: r.tasks.filter((t) => t.id !== task.id),
-                        })),
-                      )
-                    }
-                    aria-label="Delete task"
-                    className="p-1 text-[var(--m-text-muted)] hover:text-[#b44b4b]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {canEdit && (
+                    <button
+                      onClick={() =>
+                        requestDestructiveAction(() =>
+                          updateRoom(room.id, (r) => ({
+                            ...r,
+                            tasks: r.tasks.filter((t) => t.id !== task.id),
+                          })),
+                        )
+                      }
+                      aria-label="Delete task"
+                      className="p-1 text-[var(--m-text-muted)] hover:text-[#b44b4b]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -578,7 +604,7 @@ export function KnowledgeDrawer({
               <input
                 value={room.subAgentName}
                 onChange={(e) =>
-                  onUpdateRoom(room.id, (r) => ({ ...r, subAgentName: e.target.value }))
+                  updateRoom(room.id, (r) => ({ ...r, subAgentName: e.target.value }))
                 }
                 className="w-full px-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
               />
@@ -588,7 +614,7 @@ export function KnowledgeDrawer({
               <input
                 value={room.subAgentRole}
                 onChange={(e) =>
-                  onUpdateRoom(room.id, (r) => ({ ...r, subAgentRole: e.target.value }))
+                  updateRoom(room.id, (r) => ({ ...r, subAgentRole: e.target.value }))
                 }
                 className="w-full px-3 py-2 text-xs bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
               />
@@ -601,7 +627,7 @@ export function KnowledgeDrawer({
                 rows={7}
                 value={room.systemPrompt}
                 onChange={(e) =>
-                  onUpdateRoom(room.id, (r) => ({ ...r, systemPrompt: e.target.value }))
+                  updateRoom(room.id, (r) => ({ ...r, systemPrompt: e.target.value }))
                 }
                 className="w-full px-3 py-2 text-xs leading-relaxed bg-[var(--m-surface-muted)] border border-[var(--m-border)] rounded-lg focus:outline-none"
               />

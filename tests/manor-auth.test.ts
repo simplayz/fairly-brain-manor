@@ -36,14 +36,14 @@ describe('manor GET authentication and caching', () => {
     expect(hydrate).toHaveBeenCalledOnce();
   });
 
-  it('fails closed without a token in production unless local opt-out is explicit', async () => {
+  it('fails closed without a token even when local opt-out is explicit', async () => {
     vi.stubEnv('MANOR_API_TOKEN', '');
     const denied = await route.GET(get());
     expect(denied.status).toBe(401);
     expect(hydrate).not.toHaveBeenCalled();
     vi.stubEnv('ALLOW_LOCAL_NO_AUTH', 'true');
-    expect((await route.GET(get())).status).toBe(200);
-    expect(hydrate).toHaveBeenCalledOnce();
+    expect((await route.GET(get())).status).toBe(401);
+    expect(hydrate).not.toHaveBeenCalled();
   });
 
   it('marks write, reset and error responses as no-store', async () => {

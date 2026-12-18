@@ -46,7 +46,7 @@ interface WorkflowDrawerProps {
   onRunAgent: (
     goal: string,
     opts?: { mode?: 'chat' | 'workflow' | 'intake' | 'hitl_reply' },
-  ) => Promise<void>;
+  ) => boolean | Promise<void>;
   onAcceptTask: (messageId: string, index: number) => void;
   onAcceptNote: (messageId: string) => void;
   onAcceptTaskUpdate: (messageId: string, index: number) => void;

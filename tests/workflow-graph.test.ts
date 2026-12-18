@@ -11,6 +11,7 @@ import {
   compileManorWorkflow,
   type CompileManorWorkflowOptions,
 } from '@/lib/application/workflow/compile';
+import { findPendingSupervisorInterrupt } from '@/lib/application/workflow/supervisor-hitl';
 import type { KnowledgeReader } from '@/lib/application/workflow/tools';
 import type { ManorRoom, StateGraphWorkflow } from '@/lib/types';
 
@@ -70,14 +71,16 @@ const reader: KnowledgeReader = {
 function makeModel(overrides: {
   route?: string;
   pauseFirst?: boolean;
+  onRouterInput?: (input: unknown) => void;
 }): BaseChatModel {
   let routerCalls = 0;
   const model = {
     withStructuredOutput: (_schema: unknown, opts?: { name?: string }) => ({
-      invoke: async () => {
+      invoke: async (input: unknown) => {
         if (opts?.name === 'suggestion_extract') {
           return { suggestedTasks: [] };
         }
+        overrides.onRouterInput?.(input);
         routerCalls += 1;
         if (overrides.pauseFirst && routerCalls === 1) {
           return {
@@ -203,10 +206,17 @@ describe('F-01 compileManorWorkflow contracts', () => {
 
     // --- run 2: simulated restart — brand-new client, saver, and graph ---
     const saver2 = new LibSqlCheckpointer(createClient({ url: `file:${dbPath}` }));
-    const graph2 = compileManorWorkflow(
-      options(linearWorkflow(), { checkpointer: saver2 }),
-    );
     const config = { configurable: { thread_id: threadId } };
+    const resumeInterrupt = findPendingSupervisorInterrupt(await graph1.getState(config));
+    expect(resumeInterrupt).not.toBeNull();
+    const routerInputs: unknown[] = [];
+    const graph2 = compileManorWorkflow(
+      options(linearWorkflow(), {
+        checkpointer: saver2,
+        model: makeModel({ onRouterInput: (input) => routerInputs.push(input) }),
+        supervisorResumeInterrupt: resumeInterrupt ?? undefined,
+      }),
+    );
     const iterator = await graph2.stream(
       new Command({ resume: { reply: 'go ahead' } }),
       { ...config, streamMode: 'updates' } as never,
@@ -226,6 +236,8 @@ describe('F-01 compileManorWorkflow contracts', () => {
     expect(values.runLog.map((s) => s.nodeId)).toContain('synthesizer');
     expect(values.finalPlan).toContain('## Answer');
     expect(values.route).toBe('research');
+    expect(routerInputs).toHaveLength(1);
+    expect(JSON.stringify(routerInputs[0])).toContain('go ahead');
     expect(values.runLog.every((s) => s.durationMs >= 0)).toBe(true);
   });
 

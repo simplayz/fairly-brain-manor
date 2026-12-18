@@ -22,8 +22,10 @@ import { withHttpTrace, withSpan, logEvent } from '@/lib/observability/tracing';
 import { getManorCheckpointer } from '@/lib/ai/checkpointer';
 import {
   compileManorWorkflow,
+  type CompileManorWorkflowOptions,
   type SupervisorResume,
 } from '@/lib/application/workflow/compile';
+import { findPendingSupervisorInterrupt } from '@/lib/application/workflow/supervisor-hitl';
 import { MAX_WORKFLOW_GRAPH_STEPS, WorkflowExecutionBudget } from '@/lib/application/workflow/execution-budget';
 import { createKnowledgeReader } from '@/lib/adapters/knowledge-reader';
 import { createRoomVfsTools } from '@/lib/adapters/vfs/workflow-tools';
@@ -206,7 +208,7 @@ async function handlePost(req: NextRequest) {
       try {
         const executionBudget = new WorkflowExecutionBudget();
         let childOutputBlocked = false;
-        const graph = compileManorWorkflow({
+        const graphOptions: CompileManorWorkflowOptions = {
           workflow: body.workflow,
           rooms: body.rooms,
           model: createChatModel(),
@@ -245,9 +247,23 @@ async function handlePost(req: NextRequest) {
             }
             send(event.type, event);
           },
-        });
-
+        };
+        let graph = compileManorWorkflow(graphOptions);
         const config = { configurable: { thread_id: threadId } };
+        if (isResume) {
+          const pendingSupervisor = findPendingSupervisorInterrupt(
+            await graph.getState(config),
+          );
+          if (body.resume?.kind === 'review') {
+            if (pendingSupervisor) throw new Error('Resume kind does not match the checkpoint.');
+          } else {
+            if (!pendingSupervisor) throw new Error('Supervisor resume point is unavailable.');
+            graph = compileManorWorkflow({
+              ...graphOptions,
+              supervisorResumeInterrupt: pendingSupervisor,
+            });
+          }
+        }
         const input = (
           isResume
             ? new Command({ resume: body.resume as SupervisorResume })
