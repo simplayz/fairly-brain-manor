@@ -8,6 +8,8 @@ export interface ChildPreferences {
   avatar: ChildAvatar;
   activityCounts: Partial<Record<ChildActivityId, number>>;
   privacyNoticeAcknowledged: boolean;
+  /** Manual touch-pad choice; null follows automatic device detection. */
+  navigationPadVisible: boolean | null;
 }
 
 export const CHILD_PREFERENCES_KEY = 'manor.childPrefs.v1';
@@ -17,6 +19,7 @@ export const DEFAULT_CHILD_PREFERENCES: ChildPreferences = {
   avatar: 'owl',
   activityCounts: {},
   privacyNoticeAcknowledged: false,
+  navigationPadVisible: null,
 };
 
 const AVATARS = new Set<ChildAvatar>(['bunny', 'fox', 'owl', 'cat']);
@@ -50,6 +53,10 @@ export function parseChildPreferences(raw: string | null): ChildPreferences {
       avatar,
       activityCounts,
       privacyNoticeAcknowledged: stored.privacyNoticeAcknowledged === true,
+      navigationPadVisible:
+        typeof stored.navigationPadVisible === 'boolean'
+          ? stored.navigationPadVisible
+          : null,
     };
   } catch {
     return DEFAULT_CHILD_PREFERENCES;

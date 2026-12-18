@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { BookOpen, Brain, Home, Lightbulb, Sparkles, X } from 'lucide-react';
+import { BookOpen, Brain, Home, Lightbulb, RotateCcw, Sparkles, X } from 'lucide-react';
 import type { ChildAvatar } from '@/lib/application/child-preferences';
 import type { ManorRoom } from '@/lib/types';
 import type { ManorThemePreset } from '@/lib/themes';
@@ -41,6 +41,7 @@ interface ChildLauncherProps {
   onBackToActivities: () => void;
   onCycleAvatar: () => void;
   onToggleBigText: () => void;
+  onResetItemLayout: () => void;
   onHide: () => void;
 }
 
@@ -64,6 +65,7 @@ export function ChildLauncher({
   onBackToActivities,
   onCycleAvatar,
   onToggleBigText,
+  onResetItemLayout,
   onHide,
 }: ChildLauncherProps) {
   const ui = theme.ui;
@@ -197,23 +199,37 @@ export function ChildLauncher({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <p className="child-copy" style={{ color: ui.textMuted }}>
+          <div className="child-launcher-footer flex items-center justify-between gap-3">
+            <p className="child-copy child-activity-count" style={{ color: ui.textMuted }}>
               {activityCount ? `${activityCount} activities tried` : 'Ready when you are!'}
             </p>
-            <button
-              type="button"
-              onClick={onToggleBigText}
-              aria-pressed={comfortableText}
-              className="child-secondary rounded-xl border px-3 font-bold"
-              style={{
-                backgroundColor: comfortableText ? ui.accent : ui.surface,
-                borderColor: ui.border,
-                color: comfortableText ? childAccentTextColor(ui.accent) : ui.text,
-              }}
-            >
-              Big Text
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={onToggleBigText}
+                aria-pressed={comfortableText}
+                className="child-secondary rounded-xl border px-3 font-bold"
+                style={{
+                  backgroundColor: comfortableText ? ui.accent : ui.surface,
+                  borderColor: ui.border,
+                  color: comfortableText ? childAccentTextColor(ui.accent) : ui.text,
+                }}
+              >
+                Big Text
+              </button>
+              <button
+                type="button"
+                onClick={onResetItemLayout}
+                aria-label="Reset furniture positions"
+                className="child-secondary inline-flex items-center justify-center gap-2 rounded-xl border px-3 font-bold"
+                style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+                title="Put built-in furniture back in its original place. Notes, tasks, colors, and custom items are kept."
+              >
+                <RotateCcw aria-hidden="true" size={22} />
+                <span aria-hidden="true" className="child-reset-label">Reset</span>
+                <span aria-hidden="true" className="child-reset-label-wide">Reset furniture positions</span>
+              </button>
+            </div>
           </div>
         </>
       )}

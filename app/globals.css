@@ -190,6 +190,94 @@ body {
   font-size: 18px;
 }
 
+/* Bottom-left touch movement stays clear of the bottom-right companion dock.
+   The small eye button remains available when the pad is manually hidden. */
+.touch-navigation {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 30;
+  width: 176px;
+  height: 176px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.touch-navigation-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 52px);
+  grid-template-rows: repeat(3, 52px);
+  gap: 3px;
+  width: 176px;
+  height: 176px;
+  padding: 6px;
+  border: 1px solid;
+  border-radius: 24px;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 18%);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-navigation-direction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  min-width: 52px;
+  min-height: 52px;
+  padding: 0;
+  border: 1px solid;
+  border-radius: 15px;
+  box-shadow: 0 3px 10px rgb(0 0 0 / 12%);
+  touch-action: none;
+}
+
+.touch-navigation-direction:active {
+  transform: scale(0.94);
+  filter: brightness(0.94);
+}
+
+.touch-navigation-up { grid-column: 2; grid-row: 1; }
+.touch-navigation-left { grid-column: 1; grid-row: 2; }
+.touch-navigation-right { grid-column: 3; grid-row: 2; }
+.touch-navigation-down { grid-column: 2; grid-row: 3; }
+
+.touch-navigation-center {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.touch-navigation-toggle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 1px solid;
+  border-radius: 16px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 16%);
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.touch-navigation.is-visible .touch-navigation-toggle {
+  top: -60px;
+  right: 0;
+  bottom: auto;
+}
+
 @media (max-width: 359px) {
   /* Icon-only header controls keep every 52px target inside narrow phones;
      each button retains its explicit accessible name. */
@@ -200,6 +288,31 @@ body {
 
 .child-choice-grid {
   gap: 16px;
+}
+
+.child-reset-label-wide {
+  display: none;
+}
+
+@media (max-width: 479px) {
+  /* The two 52px footer actions remain readable without squeezing the card. */
+  .child-activity-count {
+    display: none;
+  }
+
+  .child-launcher-footer {
+    justify-content: flex-end;
+  }
+}
+
+@media (min-width: 768px) {
+  .child-reset-label {
+    display: none;
+  }
+
+  .child-reset-label-wide {
+    display: inline;
+  }
 }
 
 /* Keep the landing card compact and reserve a real, unobstructed bottom-right
