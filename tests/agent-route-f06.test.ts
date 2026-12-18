@@ -4,6 +4,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { AIMessage } from '@langchain/core/messages';
+import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
 
 // Isolated SQLite files — set before db/checkpointer modules load.
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'f06-agent-'));
@@ -70,12 +71,17 @@ const dbSchema = await import('@/lib/db/schema');
 
 const basePayload = {
   goal: 'Plan my week, ask me first',
-  fairy: { name: 'Pip', persona: 'archivist' },
+  fairy: {
+    ...DEFAULT_MANOR_STATE.fairy,
+    name: 'Pip',
+    persona: 'archivist',
+  },
   rooms: [
     {
+      ...DEFAULT_MANOR_STATE.rooms[0],
       id: 'library',
       name: 'Library Hall',
-      floor: 1,
+      floor: 1 as const,
       notes: [],
       resources: [],
       tasks: [],

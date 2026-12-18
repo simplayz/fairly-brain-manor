@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
+import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
 
 // Deterministic guard state for this isolated test worker.
 delete process.env.OPENCODE_API_KEY;
@@ -11,10 +12,23 @@ const { resetRateLimits } = await import('@/lib/adapters/http-guard');
 
 const validPayload = {
   goal: 'Plan my week',
-  fairy: { name: 'Fern', persona: 'warm supervisor' },
-  rooms: [{ id: 'library', name: 'Library Hall' }],
-  workflow: { id: 'wf', nodes: [{ id: 'n1' }], edges: [] },
-  mode: 'intake',
+  fairy: {
+    ...DEFAULT_MANOR_STATE.fairy,
+    name: 'Fern',
+    persona: 'warm supervisor',
+  },
+  rooms: [{
+    ...DEFAULT_MANOR_STATE.rooms[0],
+    id: 'library',
+    name: 'Library Hall',
+  }],
+  workflow: {
+    ...DEFAULT_MANOR_STATE.workflow,
+    id: 'wf',
+    nodes: [{ ...DEFAULT_MANOR_STATE.workflow.nodes[0], id: 'n1' }],
+    edges: [],
+  },
+  mode: 'intake' as const,
 };
 
 function post(body: unknown): NextRequest {

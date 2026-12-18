@@ -41,7 +41,7 @@ import {
   buildSynthesizerSystemInstruction,
   buildSynthesizerUserPrompt,
   SYNTHESIZER_PROMPT_META,
-} from '@/lib/prompts/synthesizer.v2';
+} from '@/lib/prompts/synthesizer.v3';
 import {
   buildRoomsContext,
   clip,
