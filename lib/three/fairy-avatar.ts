@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { mergeStaticByMaterial } from './batching';
+import { mergeMobileStaticByMaterial, mergeStaticByMaterial } from './batching';
+import { applyMobileGeometryLod, countObjectTriangles, trimToTriangleBudget } from './mobile-lod';
 import { dampFactor } from './math-helpers';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -62,8 +63,8 @@ function buildCuriousBadge(unit: number, accentColor: string): THREE.Group {
 }
 
 /**
- * Adds a high-density InstancedMesh of beveled rounded voxel cubes for a tactile,
- * high-triangle pixelized fairy bot aesthetic.
+ * Adds an instanced shell of low-poly pixel cubes for the fairy's tactile,
+ * voxel-style silhouette and trim.
  */
 function addBeveledVoxelRun(
   target: THREE.Group,
@@ -79,6 +80,7 @@ function addBeveledVoxelRun(
     bevelScale?: number;
     sizeScale?: number;
     jitterTint?: boolean;
+    voxelRole?: 'core' | 'accent';
   } = {},
 ) {
   if (coords.length === 0) return;
@@ -127,6 +129,10 @@ function addBeveledVoxelRun(
         });
 
   const inst = new THREE.InstancedMesh(geo, mat, list.length);
+  inst.userData.fairyVoxelRun = true;
+  inst.userData.fairyVoxelPart = target.name;
+  inst.userData.fairyVoxelRole = opts.voxelRole ?? 'core';
+  inst.userData.fairyVoxelOriginalCount = list.length;
   inst.castShadow = true;
   inst.receiveShadow = true;
   const dummy = new THREE.Object3D();
@@ -204,7 +210,10 @@ function disposeRigResources(root: THREE.Object3D, disposeTextures = false): voi
  */
 export function buildVoxelFairyRig(
   config: FairyCustomization,
+  options: { tier?: 'desktop' | 'mobile' | 'software' } = {},
 ): FairyAvatarRig {
+  const isSoftwareTier = options.tier === 'software';
+  const isMobileTier = options.tier === 'mobile' || isSoftwareTier;
   const root = new THREE.Group();
   root.name = 'fairy-avatar-root';
   const modelContainer = new THREE.Group();
@@ -272,6 +281,7 @@ export function buildVoxelFairyRig(
     roughness: 0.36,
     metalness: 0.62,
     clearcoat: 0.4,
+    voxelRole: 'accent',
   });
 
   // 4. Sculpted bodice collar, belt buckle, shoulder petals & back ribbon bow
@@ -290,6 +300,7 @@ export function buildVoxelFairyRig(
     roughness: 0.3,
     metalness: 0.78,
     clearcoat: 0.5,
+    voxelRole: 'accent',
   });
 
   // Tiny glowing heart/core gem on chest (fairy bot indicator!)
@@ -583,7 +594,10 @@ export function buildVoxelFairyRig(
   const wCoordsL: Array<[number, number, number]> = wingPatterns[config.wingStyle].map(([x, y]) => [-x, y, 0]);
   const wCoordsR: Array<[number, number, number]> = wingPatterns[config.wingStyle].map(([x, y]) => [x, y, 0]);
 
-  const wingGeo = new RoundedBoxGeometry(unit * 0.94, unit * 0.94, unit * 0.34, 1, unit * 0.14);
+  // Feather cells are pixel voxels: use box geometry on desktop too. The
+  // mobile geometry LOD already replaces these RoundedBoxes with this same
+  // BoxGeometry, so mobile/software output remains unchanged.
+  const wingGeo = new THREE.BoxGeometry(unit * 0.94, unit * 0.94, unit * 0.34);
   const wingMat = new THREE.MeshPhysicalMaterial({
     color: config.wingColor,
     roughness: 0.14,
@@ -804,37 +818,158 @@ export function buildVoxelFairyRig(
     leftWing,
     rightWing,
   ]);
-  mergeStaticByMaterial(modelContainer, {
-    skip: (mesh) => {
-      let n: THREE.Object3D | null = mesh;
-      while (n && n !== modelContainer) {
-        if (animatedFairyNodes.has(n)) return true;
-        n = n.parent;
-      }
-      return false;
-    },
-  });
-  // Head tilts as a unit — merge its static interior, but the eyes (blink
-  // scale), brows (position) and crown (orbit) stay independent.
+  const skipAnimatedFairyNodes = (mesh: THREE.Mesh, stopAt: THREE.Object3D) => {
+    let node: THREE.Object3D | null = mesh;
+    while (node && node !== stopAt) {
+      if (animatedFairyNodes.has(node)) return true;
+      node = node.parent;
+    }
+    return false;
+  };
   const headAnimated = new Set<THREE.Object3D>([
     leftEyeGroup,
     rightEyeGroup,
     leftBrow,
     rightBrow,
     crownRing,
+    mouthNormal,
+    mouthCurious,
+    mouthHappy,
   ]);
-  mergeStaticByMaterial(headGroup, {
-    skip: (mesh) => {
-      let n: THREE.Object3D | null = mesh;
-      while (n && n !== headGroup) {
-        if (headAnimated.has(n)) return true;
-        n = n.parent;
+  const skipHeadAnimation = (mesh: THREE.Mesh) => {
+    let node: THREE.Object3D | null = mesh;
+    while (node && node !== headGroup) {
+      if (headAnimated.has(node)) return true;
+      node = node.parent;
+    }
+    return false;
+  };
+
+  const profileVariants: THREE.Object3D[] = [
+    mouthNormal,
+    mouthCurious,
+    mouthHappy,
+    curiousBadge,
+  ];
+  const trimDesktopRigWithExpressionReserve = (budget: number) => {
+    // Reserve the most expensive live expression (curious + its optional
+    // badge), and keep every authored face, hair, wing, and wand mesh intact.
+    const expressionProfiles = [
+      [mouthNormal],
+      [mouthCurious, curiousBadge],
+      [mouthHappy],
+    ];
+    const variantVisibility = profileVariants.map((node) => node.visible);
+    profileVariants.forEach((node) => {
+      node.visible = false;
+    });
+
+    // Compact only lower-priority skirt-tip / ornamental-trim voxel runs.
+    // Boots, limbs, core skirt, hair, face, and feather pattern keep full detail.
+    let accentVoxelTriangles = 0;
+    root.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (
+        !mesh.isMesh ||
+        mesh.userData.fairyVoxelPart !== body.name ||
+        mesh.userData.fairyVoxelRole !== 'accent' ||
+        !mesh.geometry?.getAttribute('position')
+      ) {
+        return;
+      }
+      let node: THREE.Object3D | null = mesh;
+      while (node && node !== root) {
+        if (!node.visible) return;
+        node = node.parent;
+      }
+      if (!node?.visible) return;
+      const positions = mesh.geometry.getAttribute('position');
+      const instances = (mesh as THREE.InstancedMesh).isInstancedMesh
+        ? (mesh as THREE.InstancedMesh).count
+        : 1;
+      accentVoxelTriangles += ((mesh.geometry.index?.count ?? positions.count) / 3) * instances;
+    });
+    const fixedTriangles = countObjectTriangles(root) - accentVoxelTriangles;
+
+    let expressionReserve = 0;
+    for (const profile of expressionProfiles) {
+      profile.forEach((node) => {
+        node.visible = true;
+      });
+      const profileTriangles = profile.reduce(
+        (total, node) => total + countObjectTriangles(node),
+        0,
+      );
+      expressionReserve = Math.max(expressionReserve, profileTriangles);
+      profile.forEach((node) => {
+        node.visible = false;
+      });
+    }
+    profileVariants.forEach((node, index) => {
+      node.visible = variantVisibility[index];
+    });
+
+    const preferredAccentBudget = Math.floor(accentVoxelTriangles * 0.55);
+    const remainingAccentBudget = Math.max(0, budget - fixedTriangles - expressionReserve);
+    const variantNodes = new Set(profileVariants);
+    const skipNonAccentOrExpressionVoxel = (mesh: THREE.Mesh) => {
+      if (
+        mesh.userData.fairyVoxelRun !== true ||
+        mesh.userData.fairyVoxelPart !== body.name ||
+        mesh.userData.fairyVoxelRole !== 'accent'
+      ) {
+        return true;
+      }
+      let node: THREE.Object3D | null = mesh;
+      while (node && node !== root) {
+        if (variantNodes.has(node)) return true;
+        node = node.parent;
       }
       return false;
-    },
-  });
-  mergeStaticByMaterial(leftEyeGroup, {});
-  mergeStaticByMaterial(rightEyeGroup, {});
+    };
+    return trimToTriangleBudget(
+      root,
+      Math.min(preferredAccentBudget, remainingAccentBudget),
+      skipNonAccentOrExpressionVoxel,
+    );
+  };
+
+  if (isMobileTier) {
+    // Preserve mobile/software LOD and trimming behavior: coarse-pointer
+    // mobile keeps its existing 5k trim, and software WebGL reserves all
+    // expression variants under its 1.9k internal target.
+    applyMobileGeometryLod(modelContainer, isSoftwareTier ? 0.2 : 0.5);
+    if (isSoftwareTier) {
+      const priorVisibility = profileVariants.map((node) => node.visible);
+      profileVariants.forEach((node) => {
+        node.visible = true;
+      });
+      trimToTriangleBudget(root, 1_900, () => false);
+      profileVariants.forEach((node, index) => {
+        node.visible = priorVisibility[index];
+      });
+    } else {
+      trimToTriangleBudget(root, 5_000, () => false);
+    }
+    mergeMobileStaticByMaterial(modelContainer, {
+      skip: (mesh) => skipAnimatedFairyNodes(mesh, modelContainer),
+    });
+    mergeMobileStaticByMaterial(headGroup, { skip: skipHeadAnimation });
+    mergeMobileStaticByMaterial(leftEyeGroup);
+    mergeMobileStaticByMaterial(rightEyeGroup);
+    mergeMobileStaticByMaterial(leftWing);
+    mergeMobileStaticByMaterial(rightWing);
+  } else {
+    // Desktop keeps its full-resolution geometry and compacts lower-priority
+    // body voxels, leaving expressive detail comfortably under the 12k LOD0 cap.
+    trimDesktopRigWithExpressionReserve(12_000);
+    mergeStaticByMaterial(modelContainer, {
+      skip: (mesh) => skipAnimatedFairyNodes(mesh, modelContainer),
+    });
+    mergeStaticByMaterial(headGroup, { skip: skipHeadAnimation });
+    mergeStaticByMaterial(leftEyeGroup, {});
+    mergeStaticByMaterial(rightEyeGroup, {});
+  }
 
   return {
     root,

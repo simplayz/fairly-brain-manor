@@ -992,6 +992,7 @@ export function buildFurnitureItem(
       opacity: 0.42,
     }),
   );
+  shadow.name = 'item-contact-shadow';
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.015;
   group.add(shadow);

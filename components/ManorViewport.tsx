@@ -24,7 +24,12 @@ import {
   FairyAvatarRig,
   loadCustomFairyGlb,
 } from '@/lib/three/fairy-avatar';
-import { buildStorybookManor, ManorSceneHandles } from '@/lib/three/manor-builder';
+import {
+  buildStorybookManor,
+  ManorPointLightBudget,
+  ManorSceneHandles,
+} from '@/lib/three/manor-builder';
+import { countObjectTriangles } from '@/lib/three/mobile-lod';
 import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
 import { shortestArcDelta } from '@/lib/three/math-helpers';
 
@@ -62,6 +67,22 @@ const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _closeTarget = new THREE.Vector3();
+
+function publishFairyTriangleCount(root: THREE.Object3D): void {
+  const profileWindow = window as unknown as {
+    __manorRendererProfile?: { fairyTriangleCount: number };
+  };
+  if (profileWindow.__manorRendererProfile) {
+    profileWindow.__manorRendererProfile.fairyTriangleCount = countObjectTriangles(root);
+  }
+}
+
+function disableDesktopFairyShadows(root: THREE.Object3D): void {
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (mesh.isMesh) mesh.castShadow = false;
+  });
+}
 
 const LIGHTING_CONFIGS: Record<
   LightingMood,
@@ -213,6 +234,9 @@ const ManorViewportInner = React.forwardRef<
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const renderTierRef = useRef<'desktop' | 'mobile'>('desktop');
+  const fairyTierRef = useRef<'desktop' | 'mobile' | 'software'>('desktop');
+  const pointLightBudgetRef = useRef<ManorPointLightBudget>(4);
   const texturesRef = useRef<ManorTextureSet | null>(null);
   const manorRef = useRef<ManorSceneHandles | null>(null);
   const fairyRigRef = useRef<FairyAvatarRig | null>(null);
@@ -401,6 +425,9 @@ const ManorViewportInner = React.forwardRef<
         return false;
       }
     })();
+    renderTierRef.current = isMobileTier || isSoftwareGl ? 'mobile' : 'desktop';
+    fairyTierRef.current = isSoftwareGl ? 'software' : isMobileTier ? 'mobile' : 'desktop';
+    pointLightBudgetRef.current = isSoftwareGl ? 0 : isMobileTier ? 2 : 4;
     renderer.setPixelRatio(
       isSoftwareGl
         ? 1
@@ -408,6 +435,11 @@ const ManorViewportInner = React.forwardRef<
     );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const cacheDesktopShadows = !isMobileTier && !isSoftwareGl;
+    // The manor is static between edits. Render the desktop shadow map on
+    // startup and after scene changes, not again on every animation frame.
+    renderer.shadowMap.autoUpdate = !cacheDesktopShadows;
+    renderer.shadowMap.needsUpdate = cacheDesktopShadows;
     renderer.setSize(width, height);
     rendererRef.current = renderer;
     // E2E observability (F-14): Playwright reads `renderer.info.render` for
@@ -417,6 +449,35 @@ const ManorViewportInner = React.forwardRef<
         __manorRendererInfo?: THREE.WebGLRenderer['info'];
       }
     ).__manorRendererInfo = renderer.info;
+    (
+      window as unknown as {
+        __manorRendererProfile?: {
+          pointerTier: 'mobile' | 'desktop';
+          sceneTier: 'mobile' | 'desktop';
+          isSoftwareGl: boolean;
+          pixelRatio: number;
+          pixelRatioCap: number;
+          shadowMapSize: number;
+          shadowsEnabled: boolean;
+          pointLightBudget: ManorPointLightBudget;
+          pointLightCount: number;
+          fairyTier: 'desktop' | 'mobile' | 'software';
+          fairyTriangleCount: number;
+        };
+      }
+    ).__manorRendererProfile = {
+      pointerTier: isMobileTier ? 'mobile' : 'desktop',
+      sceneTier: renderTierRef.current,
+      isSoftwareGl,
+      pixelRatio: renderer.getPixelRatio(),
+      pixelRatioCap: isMobileTier ? 1.5 : 2,
+      shadowMapSize: isMobileTier ? 1024 : 2048,
+      shadowsEnabled: renderer.shadowMap.enabled,
+      pointLightBudget: pointLightBudgetRef.current,
+      pointLightCount: 0,
+      fairyTier: fairyTierRef.current,
+      fairyTriangleCount: 0,
+    };
 
     container.appendChild(renderer.domElement);
 
@@ -492,14 +553,35 @@ const ManorViewportInner = React.forwardRef<
     texturesRef.current = textures;
 
     // Build initial manor & fairy
-    const manor = buildStorybookManor(stateRef.current, textures);
+    const manor = buildStorybookManor(stateRef.current, textures, {
+      tier: renderTierRef.current,
+      pointLightBudget: pointLightBudgetRef.current,
+    });
     scene.add(manor.root);
     manorRef.current = manor;
+    let pointLightCount = 0;
+    manor.root.traverse((object) => {
+      if ((object as THREE.PointLight).isPointLight) pointLightCount += 1;
+    });
+    const rendererProfileWindow = window as unknown as {
+      __manorRendererProfile?: { pointLightCount: number };
+    };
+    if (rendererProfileWindow.__manorRendererProfile) {
+      rendererProfileWindow.__manorRendererProfile.pointLightCount = pointLightCount;
+    }
 
-    const fairyRig = buildVoxelFairyRig(stateRef.current.fairy);
+    const fairyRig = buildVoxelFairyRig(stateRef.current.fairy, {
+      tier: fairyTierRef.current,
+    });
+    if (renderTierRef.current === 'desktop') {
+      // The animated hero moves every frame; it must not invalidate the
+      // cached static-manor shadow map (mobile keeps its existing behavior).
+      disableDesktopFairyShadows(fairyRig.root);
+    }
     fairyRig.root.position.copy(fairyPosRef.current);
     scene.add(fairyRig.root);
     fairyRigRef.current = fairyRig;
+    publishFairyTriangleCount(fairyRig.root);
 
     // Record which keys this initial build satisfies so effects #2/#3 skip
     // their first invocation instead of disposing + rebuilding (F-07).
@@ -668,6 +750,7 @@ const ManorViewportInner = React.forwardRef<
     let pendingSync: WebGLSync | null = null;
     const clock = new THREE.Clock();
     let elapsed = 0;
+    let lastShadowFloorView: FloorViewMode | null = null;
 
     const clearPending = () => {
       cancelAnimationFrame(frameId);
@@ -866,6 +949,10 @@ const ManorViewportInner = React.forwardRef<
       const m = manorRef.current;
       if (m) {
         const fv = floorViewRef.current;
+        if (renderTierRef.current === 'desktop' && fv !== lastShadowFloorView) {
+          renderer.shadowMap.needsUpdate = true;
+          lastShadowFloorView = fv;
+        }
         m.floor1Group.visible = fv === 'all' || fv === 'floor1';
         m.floor2Group.visible = fv === 'all' || fv === 'floor2';
         m.floor3Group.visible =
@@ -959,6 +1046,11 @@ const ManorViewportInner = React.forwardRef<
           __manorRendererInfo?: THREE.WebGLRenderer['info'];
         }
       ).__manorRendererInfo = undefined;
+      (
+        window as unknown as {
+          __manorRendererProfile?: unknown;
+        }
+      ).__manorRendererProfile = undefined;
       texturesRef.current = null;
       manorRef.current = null;
       fairyRigRef.current = null;
@@ -981,9 +1073,15 @@ const ManorViewportInner = React.forwardRef<
       scene.remove(manorRef.current.root);
       manorRef.current.dispose();
     }
-    const nextManor = buildStorybookManor(stateRef.current, textures);
+    const nextManor = buildStorybookManor(stateRef.current, textures, {
+      tier: renderTierRef.current,
+      pointLightBudget: pointLightBudgetRef.current,
+    });
     scene.add(nextManor.root);
     manorRef.current = nextManor;
+    if (renderTierRef.current === 'desktop' && rendererRef.current) {
+      rendererRef.current.shadowMap.needsUpdate = true;
+    }
     // Apply lighting mood emissive to newly built windows
     const activeTheme = getManorTheme(stateRef.current.themeId);
     const moodCfg =
@@ -1000,6 +1098,9 @@ const ManorViewportInner = React.forwardRef<
   useEffect(() => {
     const m = manorRef.current;
     if (!m) return;
+    if (renderTierRef.current === 'desktop' && rendererRef.current) {
+      rendererRef.current.shadowMap.needsUpdate = true;
+    }
     for (const it of stateRef.current.items) {
       const g = m.itemGroups.get(it.id);
       if (!g) continue;
@@ -1039,6 +1140,9 @@ const ManorViewportInner = React.forwardRef<
         newRig.dispose();
         return;
       }
+      if (renderTierRef.current === 'desktop') {
+        disableDesktopFairyShadows(newRig.root);
+      }
       if (fairyRigRef.current) {
         scene.remove(fairyRigRef.current.root);
         fairyRigRef.current.dispose();
@@ -1046,14 +1150,17 @@ const ManorViewportInner = React.forwardRef<
       newRig.root.position.copy(fairyPosRef.current);
       scene.add(newRig.root);
       fairyRigRef.current = newRig;
+      publishFairyTriangleCount(newRig.root);
     };
+    const buildFallbackFairy = () =>
+      buildVoxelFairyRig(stateRef.current.fairy, { tier: fairyTierRef.current });
 
     if (customGlbBuffer && stateRef.current.fairy.customGlbName) {
       loadCustomFairyGlb(customGlbBuffer.slice(0), stateRef.current.fairy)
         .then(replaceRig)
         .catch((err: unknown) => {
           // Fall back to the built-in fairy and tell the user (F-10).
-          replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
+          replaceRig(buildFallbackFairy());
           onCustomGlbErrorRef.current?.(
             err instanceof Error && err.message
               ? `Custom GLB could not be rendered: ${err.message} Falling back to the built-in fairy.`
@@ -1061,7 +1168,7 @@ const ManorViewportInner = React.forwardRef<
           );
         });
     } else {
-      replaceRig(buildVoxelFairyRig(stateRef.current.fairy));
+      replaceRig(buildFallbackFairy());
     }
 
     return () => {

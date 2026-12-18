@@ -9,7 +9,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
  * (the subtree's own dispose() sweep still releases the merged results).
  *
  * Skipped automatically: InstancedMeshes, multi-material meshes,
- * invisible (raycast-only) materials, meshes flagged with `userData.roomId`
+ * invisible objects/materials, meshes flagged with `userData.roomId`
  * / `userData.itemId` (per-item raycast targets), and anything the caller
  * lists in `skip` (animated handles such as smoke puffs and indicator
  * rings).
@@ -133,6 +133,7 @@ export function mergeStaticByMaterial(root: THREE.Group, opts: MergeOptions = {}
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     if ((mesh as THREE.InstancedMesh).isInstancedMesh) return;
+    if (hasInvisibleAncestor(mesh, root)) return;
     if (Array.isArray(mesh.material)) return;
     const mat = mesh.material;
     if (!mat || mat.visible === false) return; // raycast-only helpers
@@ -187,4 +188,200 @@ export function mergeStaticByMaterial(root: THREE.Group, opts: MergeOptions = {}
     // ones were never GPU-uploaded (pre-render build time).
     for (const g of bucket.geos) g.dispose();
   }
+}
+
+interface MobileMergeOptions {
+  /** Extra per-mesh predicate — true leaves the mesh unmerged. */
+  skip?: (mesh: THREE.Mesh) => boolean;
+  /** Stamped onto merged results, e.g. item raycast metadata. */
+  stamp?: Record<string, unknown>;
+  /** Low-priority prop glow can be folded into its vertex color on mobile. */
+  flattenEmissive?: boolean;
+}
+
+interface MobileBucket {
+  material: THREE.Material;
+  sources: THREE.Mesh[];
+  geometries: THREE.BufferGeometry[];
+  sawInstanced: boolean;
+}
+
+function hasInvisibleAncestor(mesh: THREE.Object3D, root: THREE.Object3D): boolean {
+  let node: THREE.Object3D | null = mesh;
+  while (node) {
+    if (!node.visible) return true;
+    if (node === root) return false;
+    node = node.parent;
+  }
+  return true;
+}
+
+function hasTexture(material: THREE.Material): boolean {
+  const anyMaterial = material as unknown as Record<string, unknown>;
+  const textureSlots = [
+    'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap',
+    'aoMap', 'alphaMap', 'bumpMap', 'envMap', 'lightMap',
+  ];
+  return textureSlots.some((slot) => !!anyMaterial[slot]);
+}
+
+function hasEmissive(material: THREE.Material): boolean {
+  const standard = material as THREE.MeshStandardMaterial;
+  return !!standard.emissive && standard.emissive.getHex?.() !== 0 &&
+    (standard.emissiveIntensity ?? 0) > 0;
+}
+
+function mobileBucketKey(material: THREE.Material, flattenEmissive = false): string {
+  // Most prop and trim surfaces only differ by paint color. Baking those
+  // colors into vertices lets the low-detail tier use a single matte batch
+  // per scene group, while textured, emissive, transparent, and unlit pieces
+  // retain their material behavior.
+  const isMatteOpaque =
+    (material.type === 'MeshStandardMaterial' || material.type === 'MeshPhysicalMaterial') &&
+    !material.transparent && material.opacity === 1 &&
+    !hasTexture(material) && (flattenEmissive || !hasEmissive(material));
+  if (isMatteOpaque) return 'mobile-matte-vertex-color';
+  return `mobile-material:${materialFingerprint(material)}`;
+}
+
+function prepareMobileGeometry(
+  mesh: THREE.Mesh,
+  transform: THREE.Matrix4,
+  instanceColor?: THREE.Color,
+): THREE.BufferGeometry | null {
+  const material = Array.isArray(mesh.material) ? null : mesh.material;
+  if (!material || !mesh.geometry?.getAttribute('position')) return null;
+
+  let geometry = mesh.geometry.clone();
+  if (geometry.index) geometry = geometry.toNonIndexed();
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  const uv = geometry.getAttribute('uv');
+  const vertexColor = geometry.getAttribute('color');
+  for (const name of Object.keys(geometry.attributes)) {
+    if (name !== 'position' && name !== 'normal' && name !== 'uv' && name !== 'color') {
+      geometry.deleteAttribute(name);
+    }
+  }
+  if (!normal) geometry.computeVertexNormals();
+  if (!uv) geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(position.count * 2), 2));
+
+  const baseColor = (material as THREE.MeshStandardMaterial).color ?? new THREE.Color(1, 1, 1);
+  const useVertexColor = material.vertexColors && !!vertexColor;
+  const bakedColor = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) {
+    const r = useVertexColor ? vertexColor!.getX(i) : 1;
+    const g = useVertexColor ? vertexColor!.getY(i) : 1;
+    const b = useVertexColor ? vertexColor!.getZ(i) : 1;
+    bakedColor[i * 3] = baseColor.r * (instanceColor?.r ?? 1) * r;
+    bakedColor[i * 3 + 1] = baseColor.g * (instanceColor?.g ?? 1) * g;
+    bakedColor[i * 3 + 2] = baseColor.b * (instanceColor?.b ?? 1) * b;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(bakedColor, 3));
+  geometry.clearGroups();
+  geometry.applyMatrix4(transform);
+  return geometry;
+}
+
+/**
+ * Mobile-only static batching. It expands selected instanced meshes into
+ * vertex-colored geometry and collapses matte color variants into one batch,
+ * while retaining textured / emissive / transparent materials. The desktop
+ * pass stays unchanged; item roots remain separate so touch editing can still
+ * patch their transforms in place.
+ */
+export function mergeMobileStaticByMaterial(
+  root: THREE.Group,
+  opts: MobileMergeOptions = {},
+): Map<THREE.Material, THREE.Material> {
+  root.updateMatrixWorld(true);
+  const rootInverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const buckets = new Map<string, MobileBucket>();
+  const materialMap = new Map<THREE.Material, THREE.Material>();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry || Array.isArray(mesh.material)) return;
+    if (hasInvisibleAncestor(mesh, root) || opts.skip?.(mesh)) return;
+    const material = mesh.material;
+    if (!material || material.visible === false || !mesh.geometry.getAttribute('position')) return;
+
+    const key = mobileBucketKey(material, opts.flattenEmissive);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      let outputMaterial: THREE.Material;
+      if (key === 'mobile-matte-vertex-color') {
+        outputMaterial = new THREE.MeshStandardMaterial({
+          color: '#ffffff',
+          vertexColors: true,
+          roughness: 0.82,
+          metalness: 0.03,
+          side: THREE.DoubleSide,
+        });
+      } else {
+        outputMaterial = material.clone();
+        const color = (outputMaterial as THREE.MeshStandardMaterial).color;
+        if (color) color.set('#ffffff');
+        outputMaterial.vertexColors = true;
+      }
+      bucket = {
+        material: outputMaterial,
+        sources: [],
+        geometries: [],
+        sawInstanced: false,
+      };
+      buckets.set(key, bucket);
+    }
+
+    const instanced = mesh as THREE.InstancedMesh;
+    if (instanced.isInstancedMesh) {
+      bucket.sawInstanced = true;
+      const instanceMatrix = new THREE.Matrix4();
+      const worldMatrix = new THREE.Matrix4();
+      const color = new THREE.Color(1, 1, 1);
+      const sourceHasColor = !!instanced.instanceColor;
+      for (let i = 0; i < instanced.count; i++) {
+        instanced.getMatrixAt(i, instanceMatrix);
+        worldMatrix.multiplyMatrices(rootInverse, instanced.matrixWorld).multiply(instanceMatrix);
+        if (sourceHasColor) instanced.getColorAt(i, color);
+        const prepared = prepareMobileGeometry(mesh, worldMatrix, sourceHasColor ? color : undefined);
+        if (prepared) bucket.geometries.push(prepared);
+      }
+    } else {
+      const transform = new THREE.Matrix4().multiplyMatrices(rootInverse, mesh.matrixWorld);
+      const prepared = prepareMobileGeometry(mesh, transform);
+      if (prepared) bucket.geometries.push(prepared);
+    }
+    bucket.sources.push(mesh);
+  });
+
+  for (const bucket of buckets.values()) {
+    const mergedGeometry = mergeGeometries(bucket.geometries, false);
+    if (!mergedGeometry) {
+      bucket.geometries.forEach((geometry) => geometry.dispose());
+      bucket.material.dispose();
+      continue;
+    }
+    // A single ordinary mesh can stay as-is. An InstancedMesh still needs
+    // expansion so its instance colors/matrices are baked into the batch.
+    if (bucket.sources.length < 2 && !bucket.sawInstanced) {
+      mergedGeometry.dispose();
+      bucket.material.dispose();
+      continue;
+    }
+
+    const first = bucket.sources[0];
+    const merged = new THREE.Mesh(mergedGeometry, bucket.material);
+    merged.name = `mobile-merged-${first.name || 'mesh'}`;
+    merged.castShadow = bucket.sources.some((mesh) => mesh.castShadow);
+    merged.receiveShadow = bucket.sources.some((mesh) => mesh.receiveShadow);
+    if (opts.stamp) merged.userData = { ...opts.stamp };
+    for (const source of bucket.sources) {
+      if (!Array.isArray(source.material)) materialMap.set(source.material, bucket.material);
+      source.removeFromParent();
+    }
+    root.add(merged);
+    bucket.geometries.forEach((geometry) => geometry.dispose());
+  }
+  return materialMap;
 }

@@ -82,7 +82,7 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: `npx next build && npx next start -p ${PORT}`,
+    command: `npx next build && rm -rf .next/standalone/.next/static && mkdir -p .next/standalone/.next/static && cp -a .next/static/. .next/standalone/.next/static/ && HOSTNAME=127.0.0.1 PORT=${PORT} node .next/standalone/server.js`,
     url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: false,
     timeout: 240_000,

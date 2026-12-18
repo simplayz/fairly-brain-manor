@@ -2,21 +2,25 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
+  Brain,
   Check,
   ChevronDown,
   ChevronUp,
   GitBranch,
   HelpCircle,
+  Lightbulb,
   Loader2,
   MapPin,
   Paperclip,
   Plus,
   Send,
-  SlidersHorizontal,
+  ShieldCheck,
   Sparkles,
   X,
 } from 'lucide-react';
 import { shouldShowStarterPrompts } from '@/lib/chat-prompts';
+import { childAccentTextColor } from '@/lib/application/child-appearance';
 import { buildPlanningDraft, buildReflectionDraft, planningPage, selectedPlanningItems, MAX_PLANNING_ITEMS, PLANNING_GOAL_CHARS, PLANNING_TIMEFRAME_CHARS, REFLECTION_FIELD_CHARS } from '@/lib/application/planning/guided-draft';
 import { ManorThemePreset } from '@/lib/themes';
 import { ChatMessage, FairyCustomization, ManorRoom } from '@/lib/types';
@@ -56,16 +60,24 @@ interface FairyChatBoxProps {
   onFocusRoom: (roomId: string) => void;
   onOpenWorkflow: () => void;
   onClose: () => void;
-  /** When true, advanced power-user controls start hidden (revealed via toggle). */
   kidMode?: boolean;
+  parentAccessOpen?: boolean;
+  soundEnabled: boolean;
+  privacyNoticeAcknowledged: boolean;
+  onAcknowledgePrivacyNotice: () => void;
+  onRequestParentAccess: () => void;
+  onRequestParentalApproval: (onApprove: () => void, onCancel?: () => void) => void;
+  onExternalLink: (href: string) => void;
+  initialPrompt?: { id: number; text: string } | null;
+  onInitialPromptHandled: () => void;
 }
 
 const STARTER_PROMPTS = [
-  'Help me with my homework',
-  'Tell me a fun fact about space',
-  'Make up a story with me',
-  'Teach me something new',
-];
+  { label: 'Homework', prompt: 'Help me with my homework', icon: BookOpen },
+  { label: 'Fun fact', prompt: 'Tell me a fun fact about space', icon: Lightbulb },
+  { label: 'Story', prompt: 'Make up a story with me', icon: Sparkles },
+  { label: 'Riddle', prompt: 'Tell me a fun riddle', icon: Brain },
+] as const;
 
 /** Strip markdown down to speakable plain text for the read-aloud button. */
 function plainTextFromMarkdown(md: string): string {
@@ -101,10 +113,27 @@ export function FairyChatBox({
   onOpenWorkflow,
   onClose,
   kidMode = true,
+  parentAccessOpen = false,
+  soundEnabled,
+  privacyNoticeAcknowledged,
+  onAcknowledgePrivacyNotice,
+  onRequestParentAccess,
+  onRequestParentalApproval,
+  onExternalLink,
+  initialPrompt,
+  onInitialPromptHandled,
 }: FairyChatBoxProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [svgError, setSvgError] = useState<string | null>(null);
   const [pendingImage, setPendingImage] = useState<{ dataUrl: string; name: string } | null>(null);
+  const [shareNoticeOpen, setShareNoticeOpen] = useState(false);
+  const pendingDisclosureActionRef = useRef<(() => void) | null>(null);
+  const pendingSendRef = useRef<{ goal: string; image: { dataUrl: string; name: string } | null } | null>(null);
+  const pictureGatePendingRef = useRef(false);
+  const lastSubmitAtRef = useRef(0);
+  const initialPromptIdRef = useRef<number | null>(null);
+  const requestSendRef = useRef<(goal: string, image?: { dataUrl: string; name: string } | null) => void>(() => {});
+  const [speechAvailable, setSpeechAvailable] = useState(false);
 
   // P9: accept a drawing/photo (png/jpg/webp) or a diagram (svg).
   const handleFile = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -176,11 +205,14 @@ export function FairyChatBox({
   const [hitlNotes, setHitlNotes] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Advanced (grown-up) controls start hidden in kid mode; a toggle reveals them.
-  const [showAdvanced, setShowAdvanced] = useState(!kidMode);
+  // Adult controls are visible only after the app-level parental challenge.
+  const showAdvanced = !kidMode || parentAccessOpen;
   const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setSpeechAvailable(Boolean(window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined'));
+    }
     return () => {
       if (typeof window !== 'undefined' && window.speechSynthesis) {
         window.speechSynthesis.cancel();
@@ -188,8 +220,15 @@ export function FairyChatBox({
     };
   }, []);
 
+  useEffect(() => {
+    if (!soundEnabled && typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+    }
+  }, [soundEnabled]);
+
   const toggleSpeak = (id: string, text: string) => {
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    if (!soundEnabled || !speechAvailable || typeof window === 'undefined' || !window.speechSynthesis) return;
     if (speakingId === id) {
       window.speechSynthesis.cancel();
       setSpeakingId(null);
@@ -199,40 +238,118 @@ export function FairyChatBox({
     const utter = new SpeechSynthesisUtterance(plainTextFromMarkdown(text));
     utter.rate = 0.95;
     utter.pitch = 1.05;
-    const voices = window.speechSynthesis.getVoices();
-    const preferred = voices.find((v) =>
-      /child|kid|female|woman|samantha|google us english|en-US/i.test(v.name),
-    );
-    if (preferred) utter.voice = preferred;
+    const chooseVoice = () => {
+      const preferred = window.speechSynthesis.getVoices().find((voice) =>
+        /child|kid|female|woman|samantha|google us english|en-US/i.test(voice.name),
+      );
+      if (preferred) utter.voice = preferred;
+    };
+    chooseVoice();
+    if (window.speechSynthesis.getVoices().length === 0) {
+      window.speechSynthesis.addEventListener('voiceschanged', chooseVoice, { once: true });
+    }
     utter.onend = () => setSpeakingId(null);
     utter.onerror = () => setSpeakingId(null);
     setSpeakingId(id);
     window.speechSynthesis.speak(utter);
   };
 
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [chatHistory.length, isRunning, hasPendingHitl]);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = draft.trim();
-    if (!trimmed || isRunning) return;
-    setDraft('');
-    onSendMessage(trimmed, allowConfirmedProfile, allowProfileProposals, pendingImage);
+  const sendNow = (goal: string, image: { dataUrl: string; name: string } | null) => {
+    const now = Date.now();
+    if (!goal.trim() || isRunning || actionsDisabled || now - lastSubmitAtRef.current < 300) return;
+    lastSubmitAtRef.current = now;
+    onSendMessage(goal.trim(), allowConfirmedProfile, allowProfileProposals, image);
+    if (goal.trim() === draft.trim()) setDraft('');
     setPendingImage(null);
     setAllowConfirmedProfile(false);
     setAllowProfileProposals(false);
   };
 
+  const sendAfterDisclosure = (goal: string, image: { dataUrl: string; name: string } | null) => {
+    if (kidMode && image) {
+      if (pictureGatePendingRef.current) return;
+      pictureGatePendingRef.current = true;
+      onRequestParentalApproval(
+        () => {
+          pictureGatePendingRef.current = false;
+          sendNow(goal, image);
+        },
+        () => {
+          pictureGatePendingRef.current = false;
+        },
+      );
+      return;
+    }
+    sendNow(goal, image);
+  };
+
+  const requestSend = (goal: string, image: { dataUrl: string; name: string } | null = null) => {
+    if (isRunning || actionsDisabled || !goal.trim()) return;
+    if (kidMode && !privacyNoticeAcknowledged) {
+      pendingSendRef.current = { goal, image };
+      pendingDisclosureActionRef.current = () => {
+        const pending = pendingSendRef.current;
+        pendingSendRef.current = null;
+        if (pending) sendAfterDisclosure(pending.goal, pending.image);
+      };
+      setShareNoticeOpen(true);
+      return;
+    }
+    sendAfterDisclosure(goal, image);
+  };
+
+  const handleContinueShareNotice = () => {
+    onAcknowledgePrivacyNotice();
+    setShareNoticeOpen(false);
+    const action = pendingDisclosureActionRef.current;
+    pendingDisclosureActionRef.current = null;
+    action?.();
+  };
+
+  const handleCancelShareNotice = () => {
+    pendingDisclosureActionRef.current = null;
+    pendingSendRef.current = null;
+    setShareNoticeOpen(false);
+  };
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatHistory.length, isRunning, hasPendingHitl]);
+
+  useEffect(() => {
+    requestSendRef.current = requestSend;
+  });
+
+  useEffect(() => {
+    if (actionsDisabled || !initialPrompt || initialPromptIdRef.current === initialPrompt.id) return;
+    initialPromptIdRef.current = initialPrompt.id;
+    requestSendRef.current(initialPrompt.text);
+    onInitialPromptHandled();
+  }, [actionsDisabled, initialPrompt, onInitialPromptHandled]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    requestSend(draft.trim(), pendingImage);
+  };
+
+  const handleStarter = (prompt: string) => requestSend(prompt);
+
+  const runScopedPlanning = (message: string) => {
+    const run = () => onSendScopedPlanning(message);
+    if (kidMode && !privacyNoticeAcknowledged) {
+      pendingDisclosureActionRef.current = run;
+      setShareNoticeOpen(true);
+    } else {
+      run();
+    }
+  };
+
   const statusText = hasPendingHitl
-    ? 'Waiting for your input'
+    ? 'Waiting for your choice'
     : isRunning
-      ? 'Orchestrating room agents…'
-      : 'Supervisor intake ready';
+      ? 'Thinking with Pip…'
+      : 'Ready to learn';
 
   const statusDotColor = hasPendingHitl
     ? ui.hitlAccent
@@ -242,8 +359,8 @@ export function FairyChatBox({
 
   return (
     <section
-      aria-label={`${fairy.name} supervisor chat`}
-      className="fixed bottom-24 right-5 w-[min(410px,calc(100vw-2rem))] max-h-[min(560px,calc(100vh-8.5rem))] rounded-2xl border shadow-2xl flex flex-col overflow-hidden z-40"
+      aria-label={`${fairy.name} chat`}
+      className={`fixed bottom-24 right-5 w-[min(410px,calc(100vw-2rem))] max-h-[min(560px,calc(100dvh-8.5rem))] rounded-2xl border shadow-2xl flex flex-col overflow-hidden z-40${kidMode && !parentAccessOpen ? ' child-mode-surface child-chat-window' : ''}`}
       style={{
         backgroundColor: ui.surface,
         borderColor: hasPendingHitl ? ui.hitlBorder : ui.border,
@@ -263,7 +380,7 @@ export function FairyChatBox({
             className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
             style={{
               backgroundColor: hasPendingHitl ? ui.hitlAccent : ui.accent,
-              color: hasPendingHitl ? ui.hitlAccentText : ui.accentText,
+              color: hasPendingHitl ? ui.hitlAccentText : childAccentTextColor(ui.accent),
             }}
           >
             {hasPendingHitl ? (
@@ -273,11 +390,11 @@ export function FairyChatBox({
             )}
           </div>
           <div className="min-w-0">
-            <h2 className="font-display text-base font-semibold leading-tight truncate">
+            <h2 className={`font-display font-semibold leading-tight truncate${kidMode && !parentAccessOpen ? ' child-heading' : ' text-base'}`}>
               {fairy.name}
             </h2>
             <div
-              className="flex items-center gap-1.5 text-[11px] truncate"
+              className={`flex items-center gap-1.5 truncate${kidMode && !parentAccessOpen ? ' child-copy' : ' text-[11px]'}`}
               style={{ color: hasPendingHitl ? ui.hitlAccent : ui.textMuted }}
             >
               <span
@@ -289,7 +406,7 @@ export function FairyChatBox({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className={`flex items-center shrink-0${kidMode && !parentAccessOpen ? ' gap-4' : ' gap-1'}`}>
           {showAdvanced && (
             <button
               type="button"
@@ -302,21 +419,23 @@ export function FairyChatBox({
               Graph
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            title={showAdvanced ? 'Hide advanced controls' : 'Show advanced controls'}
-            className="px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:opacity-80 transition-opacity"
-            style={{ backgroundColor: ui.chipBg, color: ui.text }}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Grown-ups
-          </button>
+          {kidMode && !parentAccessOpen && (
+            <button
+              type="button"
+              onClick={onRequestParentAccess}
+              aria-label="Open parent check"
+              className="child-secondary inline-flex items-center justify-center gap-1 rounded-xl border px-2 font-bold"
+              style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+            >
+              <ShieldCheck aria-hidden="true" className="h-5 w-5" />
+              Parent
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
             aria-label="Close fairy chat"
-            className="p-1.5 rounded-lg hover:opacity-70 transition-opacity"
+            className={`rounded-lg hover:opacity-70 transition-opacity${kidMode && !parentAccessOpen ? ' child-secondary inline-flex items-center justify-center' : ' p-1.5'}`}
             style={{ color: ui.textMuted }}
           >
             <X className="w-4 h-4" />
@@ -337,33 +456,32 @@ export function FairyChatBox({
               borderColor: ui.border,
             }}
           >
-            <p className="text-[13px] leading-relaxed">
-              {fairy.greeting ||
-                `Hi! I'm ${fairy.name}, your manor supervisor. Tell me what you'd like to accomplish and I'll coordinate the room sub-agents—or pause to ask you first.`}
+            <p className={kidMode && !parentAccessOpen ? 'child-copy' : 'text-[13px] leading-relaxed'}>
+              {fairy.greeting || `Hi! I'm ${fairy.name}. Let's learn together!`}
             </p>
-            <p className="text-[11px]" style={{ color: ui.textMuted }}>
-              Try starting an orchestration intake:
+            <p className={kidMode && !parentAccessOpen ? 'child-copy' : 'text-[11px]'} style={{ color: ui.textMuted }}>
+              Pick an idea or ask me a question!
             </p>
           </div>
         )}
 
         {/* Quick intake chips when empty or idle */}
         {shouldShowStarterPrompts(chatHistory, hasPendingHitl) && (
-          <div className="flex flex-wrap gap-1.5">
-            {STARTER_PROMPTS.map((starter) => (
+          <div className={kidMode && !parentAccessOpen ? 'grid grid-cols-2 child-choice-grid' : 'flex flex-wrap gap-1.5'}>
+            {STARTER_PROMPTS.map(({ label, prompt, icon: Icon }) => (
               <button
-                key={starter}
+                key={prompt}
                 type="button"
-                disabled={isRunning}
-                onClick={() => { onSendMessage(starter, allowConfirmedProfile, allowProfileProposals); setAllowConfirmedProfile(false); setAllowProfileProposals(false); }}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50 tap-target"
-                style={{
-                  backgroundColor: ui.chipBg,
-                  borderColor: ui.border,
-                  color: ui.text,
-                }}
+                data-testid="child-starter"
+                disabled={isRunning || actionsDisabled}
+                onClick={() => handleStarter(prompt)}
+                className={kidMode && !parentAccessOpen
+                  ? 'child-primary flex items-center justify-center gap-2 rounded-xl border px-2 text-center font-bold disabled:opacity-50'
+                  : 'px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-left hover:opacity-85 transition-opacity disabled:opacity-50 tap-target'}
+                style={{ backgroundColor: ui.chipBg, borderColor: ui.border, color: ui.text }}
               >
-                {starter}
+                <Icon aria-hidden="true" size={22} />
+                <span>{label}</span>
               </button>
             ))}
           </div>
@@ -387,11 +505,11 @@ export function FairyChatBox({
                 style={{
                   backgroundColor: isUser ? ui.accent : ui.surfaceMuted,
                   borderColor: isUser ? ui.accent : ui.border,
-                  color: isUser ? ui.accentText : ui.text,
+                  color: isUser ? childAccentTextColor(ui.accent) : ui.text,
                 }}
               >
                 {isUser ? (
-                  <p className="text-[13px] leading-relaxed whitespace-pre-wrap">
+                  <p className={`${kidMode && !parentAccessOpen ? 'child-copy' : 'text-[13px] leading-relaxed'} whitespace-pre-wrap`}>
                     {msg.content}
                   </p>
                 ) : (
@@ -399,17 +517,20 @@ export function FairyChatBox({
                     <MarkdownText
                       content={msg.content}
                       isDark={ui.isDark}
+                      childMode={kidMode && !parentAccessOpen}
+                      onExternalLink={onExternalLink}
                       graphEdit={{ messageId: msg.id, disabled: actionsDisabled, onApply: onApplyGraphEdit }}
                     />
                     <button
                       type="button"
                       onClick={() => toggleSpeak(msg.id, msg.content)}
                       aria-label={speakingId === msg.id ? 'Stop reading aloud' : 'Read aloud'}
-                      title={speakingId === msg.id ? 'Stop' : 'Read aloud'}
-                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-1 hover:opacity-80 transition-opacity"
-                      style={{ backgroundColor: ui.chipBg, color: ui.textMuted }}
+                      title={!soundEnabled ? 'Sound is off' : !speechAvailable ? 'Read aloud is unavailable' : speakingId === msg.id ? 'Stop' : 'Read aloud'}
+                      disabled={!soundEnabled || !speechAvailable}
+                      className={`mt-2 inline-flex items-center justify-center gap-2 rounded-xl border px-3 font-bold disabled:opacity-60${kidMode && !parentAccessOpen ? ' child-secondary' : ' min-h-11'}`}
+                      style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
                     >
-                      {speakingId === msg.id ? '🔇 Stop' : '🔊 Read'}
+                      {speakingId === msg.id ? '🔇 Stop' : !soundEnabled ? 'Sound off' : '🔊 Read'}
                     </button>
                   </>
                 )}
@@ -437,7 +558,7 @@ export function FairyChatBox({
               )}
 
               {/* Collapsible trace steps */}
-              {!isUser && msg.steps && msg.steps.length > 0 && (
+              {(!kidMode || parentAccessOpen) && !isUser && msg.steps && msg.steps.length > 0 && (
                 <div className="w-full">
                   <button
                     type="button"
@@ -573,7 +694,7 @@ export function FairyChatBox({
                                   borderColor: selected
                                     ? ui.accent
                                     : ui.hitlBorder,
-                                  color: selected ? ui.accentText : ui.text,
+                                  color: selected ? childAccentTextColor(ui.accent) : ui.text,
                                 }}
                               >
                                 <div className="font-semibold flex items-center justify-between gap-2">
@@ -817,6 +938,7 @@ export function FairyChatBox({
         )}
       </div>
 
+      {showAdvanced && (
       <details className="shrink-0 border-t" style={{ borderColor: ui.border, backgroundColor: ui.surfaceMuted }}>
         <summary className="px-4 py-2 cursor-pointer text-xs font-semibold">Guided goal planning</summary>
         <div className="px-4 pb-3 space-y-2 max-h-64 overflow-y-auto text-xs">
@@ -875,6 +997,7 @@ export function FairyChatBox({
           {draft.trim() && <p>Clear the current message before preparing a draft; it will not be overwritten.</p>}
         </div>
       </details>
+      )}
       {/* Permission is per message and is not persisted or carried into resumed runs. */}
       {showAdvanced && (
         <>
@@ -888,6 +1011,31 @@ export function FairyChatBox({
           </label>
         </>
       )}
+      {shareNoticeOpen && (
+        <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/55 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Before you send"
+            className="child-mode-surface w-full max-w-sm space-y-4 rounded-3xl border p-6 shadow-2xl"
+            style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+          >
+            <h2 className="child-heading font-bold">Before you send</h2>
+            <p className="child-copy">
+              Your message goes to AI and may be saved in this manor. Keep private details private.
+            </p>
+            <div className="flex flex-col gap-4">
+              <button type="button" onClick={handleContinueShareNotice} className="child-primary w-full rounded-xl font-bold" style={{ backgroundColor: ui.accent, color: childAccentTextColor(ui.accent) }}>
+                I understand
+              </button>
+              <button type="button" onClick={handleCancelShareNotice} className="child-secondary w-full rounded-xl border font-bold" style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}>
+                Not now
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Composer */}
       {svgError && (
         <p role="alert" className="px-4 py-1 text-xs" style={{ backgroundColor: ui.surfaceMuted, color: ui.text }}>
@@ -896,7 +1044,8 @@ export function FairyChatBox({
       )}
       <form
         onSubmit={handleSubmit}
-        className="p-3 border-t flex items-center gap-2 shrink-0"
+        data-testid="child-composer"
+        className={`p-3 border-t flex items-center shrink-0${kidMode && !parentAccessOpen ? ' gap-4' : ' gap-2'}`}
         style={{
           backgroundColor: ui.surfaceMuted,
           borderColor: ui.border,
@@ -916,7 +1065,7 @@ export function FairyChatBox({
           onClick={() => fileInputRef.current?.click()}
           aria-label="Attach a picture or drawing"
           title="Attach a picture, drawing, or diagram (PNG, JPG, WebP, SVG)"
-          className="p-2.5 rounded-xl border hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+          className={`rounded-xl border hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0${kidMode && !parentAccessOpen ? ' child-secondary' : ' p-2.5'}`}
           style={{ borderColor: ui.border, color: ui.text }}
         >
           <Paperclip className="w-4 h-4" />
@@ -947,8 +1096,8 @@ export function FairyChatBox({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           disabled={isRunning}
-          placeholder={`Ask ${fairy.name} to orchestrate…`}
-          className="flex-1 px-3 py-2 rounded-xl border text-[13px] focus:outline-none disabled:opacity-60"
+          placeholder={kidMode && !parentAccessOpen ? 'Ask Pip a question…' : `Ask ${fairy.name} a question…`}
+          className={`min-w-0 flex-1 rounded-xl border px-3 py-2 focus:outline-none disabled:opacity-60${kidMode && !parentAccessOpen ? ' child-copy min-h-[60px]' : ' text-[13px]'}`}
           style={{
             backgroundColor: ui.surface,
             borderColor: ui.border,
@@ -965,7 +1114,7 @@ export function FairyChatBox({
                 setDraft('');
                 setAllowConfirmedProfile(false);
                 setAllowProfileProposals(false);
-                onSendScopedPlanning(message);
+                runScopedPlanning(message);
               }}
               className="px-2 py-1 rounded-lg border text-xs font-semibold disabled:opacity-40"
               style={{ borderColor: ui.border, color: ui.text }}
@@ -974,13 +1123,14 @@ export function FairyChatBox({
           )}
         <button
           type="submit"
-          disabled={isRunning || !draft.trim()}
+          disabled={isRunning || actionsDisabled || !draft.trim()}
           aria-label="Send message"
-          title="Send with the broader workflow"
-          className="p-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 tap-target"
+          data-testid="child-send"
+          title={kidMode && !parentAccessOpen ? 'Send to Pip' : 'Send with the broader workflow'}
+          className={`rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 tap-target${kidMode && !parentAccessOpen ? ' child-primary' : ' p-2.5'}`}
           style={{
             backgroundColor: ui.accent,
-            color: ui.accentText,
+            color: childAccentTextColor(ui.accent),
           }}
         >
           <Send className="w-4 h-4" />

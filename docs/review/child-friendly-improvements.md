@@ -5,6 +5,8 @@
 **Scope:** Make the app more child-friendly and make it *intuitively trigger* learning & assistance.
 **Method:** Read-only source review of the prompt system, chat UI, default data, agent endpoint, and 3D/fairy layer.
 
+> **Current follow-up:** P1–P10 foundations are present, but several do not yet meet the stricter child-mobile requirements. See the prioritized current gaps in [`20261217-child-friendly-next-steps-review.md`](./20261217-child-friendly-next-steps-review.md) and its copy-ready coding brief in [`child-friendly-next-steps-implementation-prompt.md`](./child-friendly-next-steps-implementation-prompt.md).
+
 ## Implementation Status
 
 - **P1–P6 (MVP):** ✅ Shipped in PR #5 (`arena/702f63aa-fairly-brain-manor`). Kid prompts + greeting,

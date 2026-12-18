@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -26,6 +26,10 @@ interface KnowledgeDrawerProps {
   onSelectRoom: (roomId: string) => void;
   onUpdateRoom: (roomId: string, updater: (room: ManorRoom) => ManorRoom) => void;
   onClose: () => void;
+  kidMode?: boolean;
+  parentAccessOpen?: boolean;
+  onRequestParentalApproval?: (onApprove: () => void) => void;
+  onExternalLink?: (href: string) => void;
 }
 
 type VaultTab = 'notes' | 'resources' | 'tasks' | 'agent';
@@ -36,10 +40,18 @@ export function KnowledgeDrawer({
   onSelectRoom,
   onUpdateRoom,
   onClose,
+  kidMode = true,
+  parentAccessOpen = false,
+  onRequestParentalApproval,
+  onExternalLink,
 }: KnowledgeDrawerProps) {
   const [tab, setTab] = useState<VaultTab>('notes');
   const [search, setSearch] = useState('');
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (kidMode && !parentAccessOpen && tab === 'agent') setTab('notes');
+  }, [kidMode, parentAccessOpen, tab]);
 
   // Add resource state
   const [resTitle, setResTitle] = useState('');
@@ -114,10 +126,19 @@ export function KnowledgeDrawer({
     setTaskDue('');
   };
 
+  const requestDestructiveAction = (action: () => void) => {
+    if (kidMode && !parentAccessOpen) {
+      onRequestParentalApproval?.(action);
+      return;
+    }
+    action();
+  };
+
   const openTaskCount = room.tasks.filter((t) => !t.completed).length;
+  const isChildSurface = kidMode && !parentAccessOpen;
 
   return (
-    <aside className="fixed top-4 right-4 bottom-24 w-[min(430px,calc(100vw-2rem))] bg-[var(--m-surface)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30">
+    <aside className={`fixed top-4 right-4 bottom-24 w-[min(430px,calc(100vw-2rem))] bg-[var(--m-surface)] border border-[var(--m-border)] rounded-2xl shadow-xl flex flex-col overflow-hidden z-30${isChildSurface ? ' child-mode-surface child-knowledge-drawer' : ''}`}>
       {/* Header */}
       <div className="px-5 pt-4 pb-3 border-b border-[var(--m-border)] flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -140,7 +161,7 @@ export function KnowledgeDrawer({
       </div>
 
       {/* Room Switcher */}
-      <div className="px-4 py-2.5 border-b border-[var(--m-border)] flex items-center gap-1.5 overflow-x-auto manor-scroll bg-[var(--m-surface-muted)]">
+      <div className={`px-4 py-2.5 border-b border-[var(--m-border)] flex items-center overflow-x-auto manor-scroll bg-[var(--m-surface-muted)]${isChildSurface ? ' child-room-switcher gap-4' : ' gap-1.5'}`}>
         {rooms.map((r) => (
           <button
             key={r.id}
@@ -160,13 +181,15 @@ export function KnowledgeDrawer({
       </div>
 
       {/* Section Tabs */}
-      <div className="px-4 pt-2.5 pb-2 border-b border-[var(--m-border)] flex items-center gap-1">
+      <div className={`px-4 pt-2.5 pb-2 border-b border-[var(--m-border)] flex items-center overflow-x-auto manor-scroll${isChildSurface ? ' child-vault-tabs gap-4' : ' gap-1'}`}>
         {(
           [
             { id: 'notes', label: `Notes (${room.notes.length})`, icon: BookOpen },
             { id: 'resources', label: `Links (${room.resources.length})`, icon: Link2 },
             { id: 'tasks', label: `Tasks (${openTaskCount})`, icon: CheckSquare },
-            { id: 'agent', label: 'Sub-Agent' },
+            ...(!kidMode || parentAccessOpen
+              ? ([{ id: 'agent', label: 'Sub-Agent' }] as const)
+              : []),
           ] as const
         ).map((t) => (
           <button
@@ -187,8 +210,8 @@ export function KnowledgeDrawer({
       <div className="flex-1 overflow-y-auto manor-scroll p-4 space-y-4">
         {tab === 'notes' && (
           <>
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
+            <div className={`flex items-center${isChildSurface ? ' child-note-create gap-4' : ' gap-2'}`}>
+              <div className="relative flex-1 min-w-0">
                 <Search className="w-3.5 h-3.5 text-[var(--m-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   value={search}
@@ -292,7 +315,7 @@ export function KnowledgeDrawer({
                       </div>
                     ) : (
                       <>
-                        <div className="flex items-start justify-between gap-2">
+                        <div className={`flex items-start justify-between${isChildSurface ? ' gap-4' : ' gap-2'}`}>
                           <button
                             onClick={() => setEditingNoteId(note.id)}
                             className="text-left min-w-0 flex-1"
@@ -305,7 +328,7 @@ export function KnowledgeDrawer({
                               {note.pinned ? ' · Pinned' : ''}
                             </p>
                           </button>
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className={`flex items-center shrink-0${isChildSurface ? ' child-note-action-buttons gap-4' : ' gap-1'}`}>
                             <button
                               onClick={() =>
                                 onUpdateRoom(room.id, (r) => ({
@@ -326,10 +349,12 @@ export function KnowledgeDrawer({
                             </button>
                             <button
                               onClick={() =>
-                                onUpdateRoom(room.id, (r) => ({
-                                  ...r,
-                                  notes: r.notes.filter((n) => n.id !== note.id),
-                                }))
+                                requestDestructiveAction(() =>
+                                  onUpdateRoom(room.id, (r) => ({
+                                    ...r,
+                                    notes: r.notes.filter((n) => n.id !== note.id),
+                                  })),
+                                )
                               }
                               aria-label="Delete note"
                               className="p-1.5 rounded-md text-[var(--m-text-muted)] hover:text-[#b44b4b] hover:bg-[var(--m-surface-muted)] transition-colors"
@@ -342,7 +367,11 @@ export function KnowledgeDrawer({
                           onClick={() => setEditingNoteId(note.id)}
                           className="cursor-text pt-0.5"
                         >
-                          <MarkdownText content={note.content || 'Click to write...'} />
+                          <MarkdownText
+                            content={note.content || 'Click to write...'}
+                            childMode={isChildSurface}
+                            onExternalLink={onExternalLink}
+                          />
                         </div>
                       </>
                     )}
@@ -421,10 +450,12 @@ export function KnowledgeDrawer({
                   </div>
                   <button
                     onClick={() =>
-                      onUpdateRoom(room.id, (r) => ({
-                        ...r,
-                        resources: r.resources.filter((x) => x.id !== res.id),
-                      }))
+                      requestDestructiveAction(() =>
+                        onUpdateRoom(room.id, (r) => ({
+                          ...r,
+                          resources: r.resources.filter((x) => x.id !== res.id),
+                        })),
+                      )
                     }
                     aria-label="Delete resource"
                     className="p-1.5 text-[var(--m-text-muted)] hover:text-[#b44b4b] rounded-md shrink-0"
@@ -441,7 +472,7 @@ export function KnowledgeDrawer({
           <>
             <form
               onSubmit={handleAddTask}
-              className="p-3.5 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] space-y-2"
+              className={`p-3.5 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] space-y-2${isChildSurface ? ' child-task-form' : ''}`}
             >
               <input
                 value={taskTitle}
@@ -480,7 +511,7 @@ export function KnowledgeDrawer({
               {room.tasks.map((task) => (
                 <div
                   key={task.id}
-                  className="p-3 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] flex items-start gap-2.5"
+                  className={`p-3 rounded-xl bg-[var(--m-surface-muted)] border border-[var(--m-border)] flex items-start${isChildSurface ? ' child-task-row gap-4' : ' gap-2.5'}`}
                 >
                   <button
                     onClick={() =>
@@ -517,10 +548,12 @@ export function KnowledgeDrawer({
                   </div>
                   <button
                     onClick={() =>
-                      onUpdateRoom(room.id, (r) => ({
-                        ...r,
-                        tasks: r.tasks.filter((t) => t.id !== task.id),
-                      }))
+                      requestDestructiveAction(() =>
+                        onUpdateRoom(room.id, (r) => ({
+                          ...r,
+                          tasks: r.tasks.filter((t) => t.id !== task.id),
+                        })),
+                      )
                     }
                     aria-label="Delete task"
                     className="p-1 text-[var(--m-text-muted)] hover:text-[#b44b4b]"
