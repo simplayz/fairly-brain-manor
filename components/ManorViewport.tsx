@@ -33,9 +33,15 @@ import { countObjectTriangles } from '@/lib/three/mobile-lod';
 import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
 import { shortestArcDelta } from '@/lib/three/math-helpers';
 import {
+  CHILD_PET_HIT_CENTER_HEIGHT,
   CHILD_PIP_HIT_CENTER_HEIGHT,
+  getChildChatPipDockLayout,
+  getChildPetDockLayout,
   getChildPipDockLayout,
+  type ChildPipDockLayout,
 } from '@/lib/application/child-pip-dock';
+import type { ChildAvatar } from '@/lib/application/child-preferences';
+import { buildVoxelPetRig, type VoxelPetRig } from '@/lib/three/pet-avatar';
 
 export interface ManorViewportHandle {
   exportCurrentFairyGlb: () => Promise<ArrayBuffer>;
@@ -43,7 +49,35 @@ export interface ManorViewportHandle {
   focusCameraPreset: (preset: CameraPreset) => void;
 }
 
-export type FairyInteractionMode = 'roam' | 'launcher' | 'chat' | 'hitl';
+export type FairyInteractionMode = 'roam' | 'launcher' | 'child-chat' | 'chat' | 'hitl';
+
+interface ManorRendererProfile {
+  pointerTier: 'mobile' | 'desktop';
+  sceneTier: 'mobile' | 'desktop';
+  isSoftwareGl: boolean;
+  pixelRatio: number;
+  pixelRatioCap: number;
+  shadowMapSize: number;
+  shadowsEnabled: boolean;
+  pointLightBudget: ManorPointLightBudget;
+  pointLightCount: number;
+  fairyTier: 'desktop' | 'mobile' | 'software';
+  fairyTriangleCount: number;
+  petTriangleCount: number;
+  petAvatar: ChildAvatar | null;
+  interactionMode: FairyInteractionMode;
+  pipScreenX: number;
+  pipScreenY: number;
+  pipHitRadius: number;
+  petScreenX: number;
+  petScreenY: number;
+  petHitRadius: number;
+  petWorldX: number;
+  petWorldY: number;
+  petWorldZ: number;
+  pipScale: number;
+  petScale: number;
+}
 
 interface ManorViewportProps {
   state: ManorState;
@@ -55,6 +89,7 @@ interface ManorViewportProps {
   customGlbBuffer: ArrayBuffer | null;
   fairyExpression: FairyExpression;
   fairyInteractionMode: FairyInteractionMode;
+  petAvatar: ChildAvatar | null;
   onSelectRoom: (roomId: string) => void;
   onSelectItem: (itemId: string | null, roomId?: string) => void;
   onClickFairy: () => void;
@@ -73,14 +108,29 @@ const _worldUp = new THREE.Vector3(0, 1, 0);
 const _closeTarget = new THREE.Vector3();
 const _dockNdc = new THREE.Vector3();
 const _dockDirection = new THREE.Vector3();
+const _petTarget = new THREE.Vector3();
+const _petNdc = new THREE.Vector3();
+const _petDirection = new THREE.Vector3();
+const _profileWorld = new THREE.Vector3();
 
 function publishFairyTriangleCount(root: THREE.Object3D): void {
   const profileWindow = window as unknown as {
-    __manorRendererProfile?: { fairyTriangleCount: number };
+    __manorRendererProfile?: ManorRendererProfile;
   };
   if (profileWindow.__manorRendererProfile) {
     profileWindow.__manorRendererProfile.fairyTriangleCount = countObjectTriangles(root);
   }
+}
+
+function publishPetProfile(rig: VoxelPetRig | null, avatar: ChildAvatar | null): void {
+  const profileWindow = window as unknown as {
+    __manorRendererProfile?: ManorRendererProfile;
+  };
+  if (!profileWindow.__manorRendererProfile) return;
+  profileWindow.__manorRendererProfile.petTriangleCount = rig
+    ? countObjectTriangles(rig.root)
+    : 0;
+  profileWindow.__manorRendererProfile.petAvatar = avatar;
 }
 
 function disableDesktopFairyShadows(root: THREE.Object3D): void {
@@ -198,6 +248,7 @@ const ManorViewportInner = React.forwardRef<
     customGlbBuffer,
     fairyExpression,
     fairyInteractionMode,
+    petAvatar,
     onSelectRoom,
     onSelectItem,
     onClickFairy,
@@ -222,6 +273,7 @@ const ManorViewportInner = React.forwardRef<
   const lightingMoodRef = useRef(lightingMood);
   const fairyExpressionRef = useRef<FairyExpression>(fairyExpression);
   const fairyModeRef = useRef<FairyInteractionMode>(fairyInteractionMode);
+  const petAvatarRef = useRef<ChildAvatar | null>(petAvatar);
   const fairyHoveredRef = useRef(false);
 
   stateRef.current = state;
@@ -235,6 +287,7 @@ const ManorViewportInner = React.forwardRef<
   lightingMoodRef.current = lightingMood;
   fairyExpressionRef.current = fairyExpression;
   fairyModeRef.current = fairyInteractionMode;
+  petAvatarRef.current = petAvatar;
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -246,9 +299,11 @@ const ManorViewportInner = React.forwardRef<
   const texturesRef = useRef<ManorTextureSet | null>(null);
   const manorRef = useRef<ManorSceneHandles | null>(null);
   const fairyRigRef = useRef<FairyAvatarRig | null>(null);
+  const petRigRef = useRef<VoxelPetRig | null>(null);
   const fairyPosRef = useRef(new THREE.Vector3(-0.35, 2.25, 4.35));
   const fairyTargetRef = useRef(_fairyTarget.clone());
-  const launcherTopRef = useRef<number | null>(null);
+  const petPosRef = useRef(new THREE.Vector3(-1.4, 2.25, 4.8));
+  const activePipDockRef = useRef<ChildPipDockLayout | null>(null);
   const camTransitionRef = useRef(false);
   const keysRef = useRef<Record<string, boolean>>({});
   const lightsRef = useRef<{
@@ -343,6 +398,7 @@ const ManorViewportInner = React.forwardRef<
   const lastManorKeyRef = useRef<string | null>(null);
   const lastFairyKeyRef = useRef<string | null>(null);
   const lastGlbBufferRef = useRef<ArrayBuffer | null>(null);
+  const lastPetAvatarRef = useRef<ChildAvatar | null>(null);
 
   // Expose imperative actions to parent page
   useImperativeHandle(ref, () => ({
@@ -368,34 +424,6 @@ const ManorViewportInner = React.forwardRef<
       camTransitionRef.current = true;
     },
   }));
-
-  // Track the launcher without reading layout on every animation frame.
-  // ResizeObserver also catches room-picker and Big Text content changes.
-  useEffect(() => {
-    if (fairyInteractionMode !== 'launcher') {
-      launcherTopRef.current = null;
-      return;
-    }
-    const launcher = document.querySelector<HTMLElement>(
-      '[data-testid="child-launcher"]',
-    );
-    if (!launcher) return;
-
-    const updateLauncherTop = () => {
-      launcherTopRef.current = launcher.getBoundingClientRect().top;
-    };
-    updateLauncherTop();
-    const observer =
-      typeof ResizeObserver === 'undefined'
-        ? null
-        : new ResizeObserver(updateLauncherTop);
-    observer?.observe(launcher);
-    window.addEventListener('resize', updateLauncherTop);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', updateLauncherTop);
-    };
-  }, [fairyInteractionMode]);
 
   // 1. Initialize Three.js renderer, scene, lights, controls ONCE
   useEffect(() => {
@@ -486,19 +514,7 @@ const ManorViewportInner = React.forwardRef<
     ).__manorRendererInfo = renderer.info;
     (
       window as unknown as {
-        __manorRendererProfile?: {
-          pointerTier: 'mobile' | 'desktop';
-          sceneTier: 'mobile' | 'desktop';
-          isSoftwareGl: boolean;
-          pixelRatio: number;
-          pixelRatioCap: number;
-          shadowMapSize: number;
-          shadowsEnabled: boolean;
-          pointLightBudget: ManorPointLightBudget;
-          pointLightCount: number;
-          fairyTier: 'desktop' | 'mobile' | 'software';
-          fairyTriangleCount: number;
-        };
+        __manorRendererProfile?: ManorRendererProfile;
       }
     ).__manorRendererProfile = {
       pointerTier: isMobileTier ? 'mobile' : 'desktop',
@@ -512,9 +528,25 @@ const ManorViewportInner = React.forwardRef<
       pointLightCount: 0,
       fairyTier: fairyTierRef.current,
       fairyTriangleCount: 0,
+      petTriangleCount: 0,
+      petAvatar: null,
+      interactionMode: fairyModeRef.current,
+      pipScreenX: 0,
+      pipScreenY: 0,
+      pipHitRadius: 0,
+      petScreenX: 0,
+      petScreenY: 0,
+      petHitRadius: 0,
+      petWorldX: 0,
+      petWorldY: 0,
+      petWorldZ: 0,
+      pipScale: 1,
+      petScale: 1,
     };
 
     container.appendChild(renderer.domElement);
+    // Layout is read on initialization/resize, never in the animation loop.
+    let canvasRect = renderer.domElement.getBoundingClientRect();
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -618,11 +650,21 @@ const ManorViewportInner = React.forwardRef<
     fairyRigRef.current = fairyRig;
     publishFairyTriangleCount(fairyRig.root);
 
+    const initialPetAvatar = petAvatarRef.current;
+    if (initialPetAvatar) {
+      const petRig = buildVoxelPetRig(initialPetAvatar);
+      petRig.root.position.copy(petPosRef.current);
+      scene.add(petRig.root);
+      petRigRef.current = petRig;
+    }
+    publishPetProfile(petRigRef.current, initialPetAvatar);
+
     // Record which keys this initial build satisfies so effects #2/#3 skip
     // their first invocation instead of disposing + rebuilding (F-07).
     lastManorKeyRef.current = manorGeometryKey;
     lastFairyKeyRef.current = fairyKey;
     lastGlbBufferRef.current = customGlbBuffer;
+    lastPetAvatarRef.current = initialPetAvatar;
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -671,13 +713,17 @@ const ManorViewportInner = React.forwardRef<
       if (now - lastHoverCheck < 50) return;
       lastHoverCheck = now;
       const fairy = fairyRigRef.current;
-      if (!fairy) return;
+      const pet = petRigRef.current;
+      if (!fairy && !pet) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObject(fairy.hitProxy, false);
-      const isHover = hits.length > 0;
+      const fairyHits = fairy
+        ? raycaster.intersectObject(fairy.hitProxy, false)
+        : [];
+      const petHits = pet ? raycaster.intersectObject(pet.hitProxy, false) : [];
+      const isHover = fairyHits.length > 0 || petHits.length > 0;
       fairyHoveredRef.current = isHover;
       renderer.domElement.style.cursor = isHover ? 'pointer' : '';
     };
@@ -689,7 +735,12 @@ const ManorViewportInner = React.forwardRef<
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
-      // 1. Check the fairy bot first so clicking her opens the supervisor intake chat box!
+      // 1. Check the companions first so clicking either opens Pip's chat.
+      const pet = petRigRef.current;
+      if (pet && raycaster.intersectObject(pet.hitProxy, false).length > 0) {
+        onClickFairyRef.current();
+        return;
+      }
       const fairy = fairyRigRef.current;
       if (fairy) {
         const fairyHits = raycaster.intersectObject(fairy.hitProxy, false);
@@ -769,6 +820,7 @@ const ManorViewportInner = React.forwardRef<
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      canvasRect = renderer.domElement.getBoundingClientRect();
     };
     window.addEventListener('resize', onResize);
 
@@ -894,20 +946,28 @@ const ManorViewportInner = React.forwardRef<
 
       const fairy = fairyRigRef.current;
       const mode = fairyModeRef.current;
+      const childDocked = mode === 'launcher' || mode === 'child-chat';
+      if (!childDocked) activePipDockRef.current = null;
       const fairySpeed = 4.6;
 
-      if (mode === 'hitl' || mode === 'chat' || mode === 'launcher') {
-        if (mode === 'launcher') {
+      if (mode === 'hitl' || mode === 'chat' || childDocked) {
+        if (childDocked) {
           // Project a camera-relative target so Pip stays inside the free
-          // bottom-right dock instead of disappearing behind the launcher.
-          const width = renderer.domElement.clientWidth || window.innerWidth;
-          const height = renderer.domElement.clientHeight || window.innerHeight;
-          const dock = getChildPipDockLayout(
-            width,
-            height,
-            launcherTopRef.current ?? height * 0.55,
-            stateRef.current.fairy.scale,
-          );
+          // bottom-right dock instead of disappearing behind the launcher or chat.
+          const width = canvasRect.width || window.innerWidth;
+          const height = canvasRect.height || window.innerHeight;
+          const dock = mode === 'launcher'
+            ? getChildPipDockLayout(
+                width,
+                height,
+                stateRef.current.fairy.scale,
+              )
+            : getChildChatPipDockLayout(
+                width,
+                height,
+                stateRef.current.fairy.scale,
+              );
+          activePipDockRef.current = dock;
           fairy?.root.scale.setScalar(dock.rootScale);
           camera.updateMatrixWorld();
           _dockNdc
@@ -935,13 +995,12 @@ const ManorViewportInner = React.forwardRef<
             .addScaledVector(_worldUp, yDrop);
         }
 
-        const damp =
-          mode === 'launcher'
-            ? 1
-            : 1 - Math.exp(-(mode === 'hitl' ? 5.2 : 4.2) * dt);
+        const damp = childDocked
+          ? 1
+          : 1 - Math.exp(-(mode === 'hitl' ? 5.2 : 4.2) * dt);
         // Docking is exact from the first frame: a slow device must not leave
         // Pip behind the card while a long world-space transition finishes.
-        if (mode === 'launcher') fairyPosRef.current.copy(_closeTarget);
+        if (childDocked) fairyPosRef.current.copy(_closeTarget);
         else fairyPosRef.current.lerp(_closeTarget, damp);
         if (fairy) {
           const faceYaw = Math.atan2(
@@ -981,12 +1040,12 @@ const ManorViewportInner = React.forwardRef<
       }
 
       if (fairy) {
-        if (mode !== 'launcher' && fairy.root.scale.x !== 1) {
+        if (!childDocked && fairy.root.scale.x !== 1) {
           fairy.root.scale.setScalar(1);
         }
         fairy.root.position.copy(fairyPosRef.current);
         const vel =
-          mode === 'hitl' || mode === 'chat' || mode === 'launcher'
+          mode === 'hitl' || mode === 'chat' || childDocked
             ? fairyPosRef.current.distanceTo(_closeTarget)
             : fairyPosRef.current.distanceTo(fairyTargetRef.current);
         const activeExpr: FairyExpression =
@@ -1000,6 +1059,59 @@ const ManorViewportInner = React.forwardRef<
           fairyHoveredRef.current,
           dt,
         );
+      }
+
+      const pet = petRigRef.current;
+      if (pet) {
+        const pipDock = activePipDockRef.current;
+        if (pipDock) {
+          const width = canvasRect.width || window.innerWidth;
+          const height = canvasRect.height || window.innerHeight;
+          const dock = getChildPetDockLayout(pipDock, height);
+          const centerX = dock.x + Math.sin(elapsed * 1.8) * 6;
+          const centerY = dock.y - Math.abs(Math.sin(elapsed * 2.6)) * 8;
+          pet.root.scale.setScalar(dock.rootScale);
+          camera.updateMatrixWorld();
+          _petNdc
+            .set((centerX / width) * 2 - 1, 1 - (centerY / height) * 2, 0.5)
+            .unproject(camera);
+          _petDirection.copy(_petNdc).sub(camera.position).normalize();
+          _petTarget
+            .copy(camera.position)
+            .addScaledVector(_petDirection, dock.distance);
+          _petTarget.y -= CHILD_PET_HIT_CENTER_HEIGHT * dock.rootScale;
+          petPosRef.current.copy(_petTarget);
+          pet.root.position.copy(petPosRef.current);
+          const faceYaw = Math.atan2(
+            camera.position.x - petPosRef.current.x,
+            camera.position.z - petPosRef.current.z,
+          ) + Math.sin(elapsed * 1.8) * 0.18;
+          const yawDamp = 1 - Math.exp(-8 * dt);
+          pet.root.rotation.y +=
+            shortestArcDelta(pet.root.rotation.y, faceYaw) * yawDamp;
+          pet.root.rotation.z = Math.sin(elapsed * 2.6) * 0.08;
+        } else {
+          if (pet.root.scale.x !== 1) pet.root.scale.setScalar(1);
+          const angle = elapsed * 0.9;
+          _petTarget.set(
+            fairyPosRef.current.x + Math.cos(angle) * 1.15,
+            fairyPosRef.current.y +
+              0.08 +
+              Math.max(0, Math.sin(elapsed * 2.2)) * 0.3,
+            fairyPosRef.current.z + Math.sin(angle) * 0.85 + 0.35,
+          );
+          const damp = 1 - Math.exp(-4.5 * dt);
+          petPosRef.current.lerp(_petTarget, damp);
+          pet.root.position.copy(petPosRef.current);
+          const faceYaw = Math.atan2(
+            fairyPosRef.current.x - petPosRef.current.x,
+            fairyPosRef.current.z - petPosRef.current.z,
+          );
+          pet.root.rotation.y +=
+            shortestArcDelta(pet.root.rotation.y, faceYaw) * damp;
+          pet.root.rotation.z = Math.sin(elapsed * 2.2) * 0.06;
+        }
+        pet.update(elapsed);
       }
 
       // Smooth damped camera preset transitions
@@ -1073,6 +1185,45 @@ const ManorViewportInner = React.forwardRef<
       }
 
       controls.update();
+
+      // Read-only E2E measurements for companion visibility and play motion.
+      const profile = (
+        window as unknown as { __manorRendererProfile?: ManorRendererProfile }
+      ).__manorRendererProfile;
+      if (profile) {
+        const rect = canvasRect;
+        camera.updateMatrixWorld();
+        profile.interactionMode = mode;
+        const pipDock = activePipDockRef.current;
+        profile.pipHitRadius = pipDock?.hitRadius ?? 0;
+        const fairy = fairyRigRef.current;
+        if (fairy) {
+          fairy.hitProxy.getWorldPosition(_profileWorld);
+          _profileWorld.project(camera);
+          profile.pipScreenX = rect.left + ((_profileWorld.x + 1) * rect.width) / 2;
+          profile.pipScreenY = rect.top + ((1 - _profileWorld.y) * rect.height) / 2;
+          profile.pipScale = fairy.root.scale.x;
+        }
+        const pet = petRigRef.current;
+        profile.petHitRadius = pet && pipDock
+          ? getChildPetDockLayout(pipDock, rect.height).hitRadius
+          : 0;
+        if (pet) {
+          pet.hitProxy.getWorldPosition(_profileWorld);
+          profile.petWorldX = _profileWorld.x;
+          profile.petWorldY = _profileWorld.y;
+          profile.petWorldZ = _profileWorld.z;
+          _profileWorld.project(camera);
+          profile.petScreenX = rect.left + ((_profileWorld.x + 1) * rect.width) / 2;
+          profile.petScreenY = rect.top + ((1 - _profileWorld.y) * rect.height) / 2;
+          profile.petScale = pet.root.scale.x;
+        } else {
+          profile.petScreenX = -1000;
+          profile.petScreenY = -1000;
+          profile.petScale = 0;
+        }
+      }
+
       renderer.render(scene, camera);
 
       if (isSoftwareGl) afterDraw();
@@ -1099,6 +1250,7 @@ const ManorViewportInner = React.forwardRef<
       controls.dispose();
       manorRef.current?.dispose();
       fairyRigRef.current?.dispose();
+      petRigRef.current?.dispose();
       textures.dispose();
       envTex.dispose();
       renderer.dispose();
@@ -1124,6 +1276,8 @@ const ManorViewportInner = React.forwardRef<
       texturesRef.current = null;
       manorRef.current = null;
       fairyRigRef.current = null;
+      petRigRef.current = null;
+      activePipDockRef.current = null;
       lightsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1245,6 +1399,28 @@ const ManorViewportInner = React.forwardRef<
       cancelled = true;
     };
   }, [fairyKey, customGlbBuffer]);
+
+  // 3b. Swap the selected animal without rebuilding the manor or Pip.
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || lastPetAvatarRef.current === petAvatar) return;
+    lastPetAvatarRef.current = petAvatar;
+    const previous = petRigRef.current;
+    const rootScale = previous?.root.scale.x ?? 1;
+    if (previous) {
+      scene.remove(previous.root);
+      previous.dispose();
+      petRigRef.current = null;
+    }
+    if (petAvatar) {
+      const next = buildVoxelPetRig(petAvatar);
+      next.root.position.copy(petPosRef.current);
+      next.root.scale.setScalar(rootScale);
+      scene.add(next.root);
+      petRigRef.current = next;
+    }
+    publishPetProfile(petRigRef.current, petAvatar);
+  }, [petAvatar]);
 
   // 4. Update lighting mood & theme backdrop smoothly
   useEffect(() => {

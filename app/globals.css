@@ -149,11 +149,33 @@ body {
 
 .child-chat-window {
   top: max(76px, calc(env(safe-area-inset-top) + 68px)) !important;
-  right: max(16px, env(safe-area-inset-right)) !important;
-  bottom: max(16px, env(safe-area-inset-bottom)) !important;
-  left: max(16px, env(safe-area-inset-left)) !important;
+  right: max(12px, env(safe-area-inset-right)) !important;
+  bottom: max(200px, calc(env(safe-area-inset-bottom) + 188px)) !important;
+  left: max(12px, env(safe-area-inset-left)) !important;
   width: auto !important;
   max-height: none !important;
+}
+
+@media (max-width: 767px) {
+  /* The persistent child header already exposes Parent; avoid a duplicate
+     control crowding Pip's name and the chat close button on phones. */
+  .child-chat-window .child-chat-parent-button {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) {
+  .child-chat-window {
+    right: auto !important;
+    bottom: max(16px, env(safe-area-inset-bottom)) !important;
+    left: max(16px, env(safe-area-inset-left)) !important;
+    width: min(
+      720px,
+      calc(
+        100vw - 360px - env(safe-area-inset-left) - env(safe-area-inset-right)
+      )
+    ) !important;
+  }
 }
 
 .child-mode-surface .child-primary {
@@ -168,20 +190,33 @@ body {
   font-size: 18px;
 }
 
+@media (max-width: 359px) {
+  /* Icon-only header controls keep every 52px target inside narrow phones;
+     each button retains its explicit accessible name. */
+  .child-header-label {
+    display: none;
+  }
+}
+
 .child-choice-grid {
   gap: 16px;
 }
 
-/* Keep the landing card compact and reserve a real, unobstructed dock for
-   Pip. The 3D viewport reads the card's top edge to place Pip above it on
-   narrow screens; on wide screens Pip sits beside it at the bottom right. */
+/* Keep the landing card compact and reserve a real, unobstructed bottom-right
+   dock for Pip and the pet. The card scrolls internally on short screens. */
 .child-launcher {
   left: max(12px, env(safe-area-inset-left));
   right: max(12px, env(safe-area-inset-right));
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(200px, calc(env(safe-area-inset-bottom) + 188px));
   max-height: calc(
-    100dvh - 220px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+    100dvh - 288px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
   );
+}
+
+@media (max-width: 479px) {
+  .child-launcher .child-avatar-label {
+    display: none;
+  }
 }
 
 @media (min-width: 768px) {
@@ -192,7 +227,7 @@ body {
     width: min(
       920px,
       calc(
-        100vw - 272px - env(safe-area-inset-left) - env(safe-area-inset-right)
+        100vw - 360px - env(safe-area-inset-left) - env(safe-area-inset-right)
       )
     );
     max-height: calc(

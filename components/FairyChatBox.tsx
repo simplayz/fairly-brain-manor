@@ -368,6 +368,7 @@ export function FairyChatBox({
   return (
     <section
       aria-label={`${fairy.name} chat`}
+      data-testid={kidMode && !parentAccessOpen ? 'child-chat-window' : 'fairy-chat-window'}
       className={`fixed bottom-24 right-5 w-[min(410px,calc(100vw-2rem))] max-h-[min(560px,calc(100dvh-8.5rem))] rounded-2xl border shadow-2xl flex flex-col overflow-hidden z-40${kidMode && !parentAccessOpen ? ' child-mode-surface child-chat-window' : ''}`}
       style={{
         backgroundColor: ui.surface,
@@ -432,7 +433,7 @@ export function FairyChatBox({
               type="button"
               onClick={onRequestParentAccess}
               aria-label="Open parent check"
-              className="child-secondary inline-flex items-center justify-center gap-1 rounded-xl border px-2 font-bold"
+              className="child-chat-parent-button child-secondary inline-flex items-center justify-center gap-1 rounded-xl border px-2 font-bold"
               style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
             >
               <ShieldCheck aria-hidden="true" className="h-5 w-5" />

@@ -130,6 +130,7 @@ export function ManorApp() {
   const [openDrawer, setOpenDrawer] = useState<OpenDrawer>(null);
   const [fairyChatOpen, setFairyChatOpen] = useState(false);
   const [roomPickerOpen, setRoomPickerOpen] = useState(false);
+  const [launcherHidden, setLauncherHidden] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(true);
   const [customGlbBuffer, setCustomGlbBuffer] = useState<ArrayBuffer | null>(null);
@@ -278,18 +279,30 @@ export function ManorApp() {
   const childLauncherVisible =
     kidMode &&
     childPreferencesLoaded &&
+    !launcherHidden &&
     !parentAccessOpen &&
     !fairyChatOpen &&
     openDrawer === null &&
     !showTour;
+  const childLauncherReopenVisible =
+    kidMode &&
+    childPreferencesLoaded &&
+    launcherHidden &&
+    !parentAccessOpen &&
+    !fairyChatOpen &&
+    openDrawer === null &&
+    !showTour;
+  const childChatDocked = kidMode && !parentAccessOpen && fairyChatOpen;
 
   const fairyInteractionMode: FairyInteractionMode = childLauncherVisible
     ? 'launcher'
-    : hasPendingHitl
-      ? 'hitl'
-      : fairyChatOpen
-        ? 'chat'
-        : 'roam';
+    : childChatDocked
+      ? 'child-chat'
+      : hasPendingHitl
+        ? 'hitl'
+        : fairyChatOpen
+          ? 'chat'
+          : 'roam';
 
   const fairyExpression: FairyExpression = hasPendingHitl
     ? 'curious'
@@ -1680,6 +1693,7 @@ export function ManorApp() {
         customGlbBuffer={customGlbBuffer}
         fairyExpression={fairyExpression}
         fairyInteractionMode={fairyInteractionMode}
+        petAvatar={kidMode && !parentAccessOpen ? childPreferences.avatar : null}
         onSelectRoom={(rid) => {
           const adultSurface = surfaceRef.current === 'adult' && parentAccessOpen;
           if (!adultSurface && !isChildRoomId(rid)) return;
@@ -1735,7 +1749,7 @@ export function ManorApp() {
             style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
           >
             <Home aria-hidden="true" size={22} />
-            <span>{fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}</span>
+            <span className="child-header-label">{fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}</span>
           </button>
           <div className="flex items-center gap-4 pointer-events-auto">
             <button
@@ -1748,7 +1762,7 @@ export function ManorApp() {
               style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
             >
               {soundEnabled ? <Volume2 aria-hidden="true" size={22} /> : <VolumeX aria-hidden="true" size={22} />}
-              <span>{soundEnabled ? 'Sound' : 'Mute'}</span>
+              <span className="child-header-label">{soundEnabled ? 'Sound' : 'Mute'}</span>
             </button>
             <button
               type="button"
@@ -1758,7 +1772,7 @@ export function ManorApp() {
               style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
             >
               <ShieldCheck aria-hidden="true" size={22} />
-              <span>{parentAccessOpen ? 'Close' : 'Parent'}</span>
+              <span className="child-header-label">{parentAccessOpen ? 'Close' : 'Parent'}</span>
             </button>
           </div>
         </header>
@@ -1780,7 +1794,30 @@ export function ManorApp() {
           onBackToActivities={() => setRoomPickerOpen(false)}
           onCycleAvatar={handleCycleChildAvatar}
           onToggleBigText={handleToggleBigText}
+          onHide={() => {
+            setLauncherHidden(true);
+            setRoomPickerOpen(false);
+          }}
         />
+      )}
+
+      {childLauncherReopenVisible && (
+        <button
+          type="button"
+          data-testid="child-launcher-reopen"
+          onClick={() => setLauncherHidden(false)}
+          className="child-mode-surface child-secondary fixed z-20 inline-flex items-center justify-center gap-2 rounded-2xl border px-4 font-bold shadow-lg"
+          style={{
+            left: 'max(16px, env(safe-area-inset-left))',
+            bottom: 'max(16px, env(safe-area-inset-bottom))',
+            backgroundColor: ui.surface,
+            borderColor: ui.border,
+            color: ui.text,
+          }}
+        >
+          <Sparkles aria-hidden="true" size={22} />
+          Activities
+        </button>
       )}
 
       {/* Error Notice — Retry re-runs hydration while auto-save is disarmed */}

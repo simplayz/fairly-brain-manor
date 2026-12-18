@@ -160,6 +160,8 @@ test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', a
           pointLightCount: number;
           fairyTier: 'desktop' | 'mobile' | 'software';
           fairyTriangleCount: number;
+          petTriangleCount: number;
+          petAvatar: 'bunny' | 'fox' | 'owl' | 'cat' | null;
         };
       };
       const info = rendererWindow.__manorRendererInfo;
@@ -193,6 +195,9 @@ test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', a
     expect(profile.pointLightCount).toBe(profile.pointLightBudget);
     expect(profile.fairyTier).toBe(profile.isSoftwareGl ? 'software' : 'mobile');
     expect(profile.fairyTriangleCount).toBeLessThanOrEqual(profile.isSoftwareGl ? 2_000 : 5_000);
+    expect(profile.petAvatar).toBe('owl');
+    expect(profile.petTriangleCount).toBeGreaterThan(0);
+    expect(profile.petTriangleCount).toBeLessThanOrEqual(240);
     expect(profile.pixelRatioCap).toBe(1.5);
     expect(profile.pixelRatio).toBeLessThanOrEqual(profile.pixelRatioCap);
     expect(profile.renderPixelRatio).toBeLessThanOrEqual(1.5);

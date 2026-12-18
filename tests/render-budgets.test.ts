@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { buildStorybookManor } from '@/lib/three/manor-builder';
 import { buildVoxelFairyRig } from '@/lib/three/fairy-avatar';
+import { buildVoxelPetRig } from '@/lib/three/pet-avatar';
 import { DEFAULT_MANOR_STATE } from '@/lib/default-data';
 import type { ManorTextureSet } from '@/lib/three/textures';
 
@@ -89,21 +90,23 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
   it('default scene stays within the §5.1 desktop budget (≤250k tris / ≤180 calls)', () => {
     const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures());
     const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy);
+    const pet = buildVoxelPetRig('owl');
     const m = measureVisible(manor.root);
     const f = measureVisible(fairy.root);
+    const p = measureVisible(pet.root);
     expect(countPointLights(manor.root)).toBeLessThanOrEqual(4);
     const total: BudgetCounts = {
-      tris: m.tris + f.tris,
-      calls: m.calls + f.calls,
+      tris: m.tris + f.tris + p.tris,
+      calls: m.calls + f.calls + p.calls,
     };
     // Guarded messages carry the measured numbers for the PR evidence.
     expect(
       total.tris,
-      `desktop triangle budget: ${total.tris} > 250000 (manor ${m.tris} + fairy ${f.tris})`,
+      `desktop triangle budget: ${total.tris} > 250000 (manor ${m.tris} + fairy ${f.tris} + pet ${p.tris})`,
     ).toBeLessThanOrEqual(250_000);
     expect(
       total.calls,
-      `desktop draw-call budget: ${total.calls} > 180 (manor ${m.calls} + fairy ${f.calls})`,
+      `desktop draw-call budget: ${total.calls} > 180 (manor ${m.calls} + fairy ${f.calls} + pet ${p.calls})`,
     ).toBeLessThanOrEqual(180);
 
     manor.dispose();
@@ -111,26 +114,31 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) mesh.geometry.dispose();
     });
+    pet.dispose();
+    expect(p.calls).toBe(1);
+    expect(p.tris).toBeLessThanOrEqual(240);
   });
 
   it('mobile-tier scene stays within the stricter software budget (≤60k tris / ≤80 calls)', () => {
     const manor = buildStorybookManor(DEFAULT_MANOR_STATE, stubTextures(), { tier: 'mobile' });
     const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy, { tier: 'mobile' });
+    const pet = buildVoxelPetRig('owl');
     try {
       const m = measureVisible(manor.root);
       const f = measureVisible(fairy.root);
+      const p = measureVisible(pet.root);
       expect(countPointLights(manor.root)).toBeLessThanOrEqual(2);
       const total: BudgetCounts = {
-        tris: m.tris + f.tris,
-        calls: m.calls + f.calls,
+        tris: m.tris + f.tris + p.tris,
+        calls: m.calls + f.calls + p.calls,
       };
       expect(
         total.tris,
-        `mobile triangle budget: ${total.tris} > 60000 (manor ${m.tris} + fairy ${f.tris})`,
+        `mobile triangle budget: ${total.tris} > 60000 (manor ${m.tris} + fairy ${f.tris} + pet ${p.tris})`,
       ).toBeLessThanOrEqual(60_000);
       expect(
         total.calls,
-        `mobile draw-call budget: ${total.calls} > 80 (manor ${m.calls} + fairy ${f.calls})`,
+        `mobile draw-call budget: ${total.calls} > 80 (manor ${m.calls} + fairy ${f.calls} + pet ${p.calls})`,
       ).toBeLessThanOrEqual(80);
       for (const itemGroup of manor.itemGroups.values()) {
         const item = measureVisible(itemGroup);
@@ -138,9 +146,12 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
         expect(item.calls, `${itemGroup.name}: ${item.calls} calls`).toBeLessThanOrEqual(3);
       }
       expect(f.tris, `mobile fairy: ${f.tris} tris`).toBeLessThanOrEqual(5_000);
+      expect(p.calls, 'mobile pet draw calls').toBe(1);
+      expect(p.tris, 'mobile pet triangles').toBeLessThanOrEqual(240);
     } finally {
       manor.dispose();
       fairy.dispose();
+      pet.dispose();
     }
   });
 
@@ -150,10 +161,17 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
       pointLightBudget: 0,
     });
     const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy, { tier: 'software' });
+    const pet = buildVoxelPetRig('owl');
     try {
       expect(countPointLights(manor.root)).toBe(0);
       const fairyBudget = measureVisible(fairy.root);
+      const manorBudget = measureVisible(manor.root);
+      const petBudget = measureVisible(pet.root);
       expect(fairyBudget.tris, `software fairy: ${fairyBudget.tris} tris`).toBeLessThanOrEqual(2_000);
+      expect(manorBudget.tris + fairyBudget.tris + petBudget.tris).toBeLessThanOrEqual(60_000);
+      expect(manorBudget.calls + fairyBudget.calls + petBudget.calls).toBeLessThanOrEqual(80);
+      expect(petBudget.calls).toBe(1);
+      expect(petBudget.tris).toBeLessThanOrEqual(240);
       for (const expression of ['normal', 'curious', 'happy'] as const) {
         fairy.update(0, 1, 1, false, expression);
         const expressionTriangles = measureVisible(fairy.root).tris;
@@ -165,6 +183,7 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
     } finally {
       manor.dispose();
       fairy.dispose();
+      pet.dispose();
     }
   });
 

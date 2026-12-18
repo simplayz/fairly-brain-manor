@@ -1,10 +1,13 @@
 export const CHILD_PIP_SIDE_DOCK_MIN_WIDTH = 768;
 export const CHILD_PIP_HIT_CENTER_HEIGHT = 0.85;
+export const CHILD_PET_HIT_RADIUS = 0.45;
+export const CHILD_PET_HIT_CENTER_HEIGHT = CHILD_PET_HIT_RADIUS;
 
 const FAIRY_HIT_RADIUS = 0.95;
 const CAMERA_HALF_FOV_TANGENT = Math.tan((18 * Math.PI) / 180);
 const SCREEN_MARGIN_PX = 24;
-const MOBILE_HEADER_CLEARANCE_PX = 80;
+const SIDE_DOCK_MARGIN_PX = 48;
+export const CHILD_CHAT_BOTTOM_DOCK_HEIGHT_PX = 200;
 
 export interface ChildPipDockLayout {
   /** Screen-space position of the fairy's hit-target center, in CSS pixels. */
@@ -19,58 +22,102 @@ export interface ChildPipDockLayout {
   sideDock: boolean;
 }
 
+export interface ChildPetDockLayout {
+  x: number;
+  y: number;
+  distance: number;
+  hitRadius: number;
+  rootScale: number;
+}
+
+function pixelsPerWorldUnit(height: number, distance: number): number {
+  return height / (2 * distance * CAMERA_HALF_FOV_TANGENT);
+}
+
+function getSidePipDockLayout(
+  width: number,
+  height: number,
+  fairyScale: number,
+): ChildPipDockLayout {
+  const distance = 12;
+  const unscaledHitRadius =
+    FAIRY_HIT_RADIUS * fairyScale * pixelsPerWorldUnit(height, distance);
+  const maxHitDiameter = Math.min(180, height * 0.3);
+  const rootScale = Math.min(1, maxHitDiameter / (2 * unscaledHitRadius));
+  const hitRadius = unscaledHitRadius * rootScale;
+  return {
+    x: width - hitRadius - SIDE_DOCK_MARGIN_PX,
+    y: height - hitRadius - SIDE_DOCK_MARGIN_PX,
+    distance,
+    hitRadius,
+    rootScale,
+    sideDock: true,
+  };
+}
+
 /**
- * Places Pip in free space rather than over the child launcher's controls.
- * Wide screens use a bottom-right dock beside the card. Narrow screens put
- * Pip immediately above the card, still aligned to the right of the visible
- * scene. Pip scales down when necessary instead of moving into manor walls.
+ * Places Pip beside the launcher on wide screens or in the reserved bottom
+ * dock on narrow screens. Pip scales down instead of moving into manor walls.
  */
 export function getChildPipDockLayout(
   viewportWidth: number,
   viewportHeight: number,
-  launcherTop: number,
+  fairyScale = 1,
+): ChildPipDockLayout {
+  return getChildChatPipDockLayout(viewportWidth, viewportHeight, fairyScale);
+}
+
+/**
+ * Chat reserves the bottom 200px on phones and a right-hand column on wide
+ * screens, keeping Pip visible instead of behind the conversation surface.
+ */
+export function getChildChatPipDockLayout(
+  viewportWidth: number,
+  viewportHeight: number,
   fairyScale = 1,
 ): ChildPipDockLayout {
   const width = Math.max(1, viewportWidth);
   const height = Math.max(1, viewportHeight);
   const scale = Math.max(0.1, fairyScale);
-  const sideDock = width >= CHILD_PIP_SIDE_DOCK_MIN_WIDTH;
-  const distance = sideDock ? 12 : 14;
-  const pixelsPerWorldUnit =
-    height / (2 * distance * CAMERA_HALF_FOV_TANGENT);
-  const unscaledHitRadius = FAIRY_HIT_RADIUS * scale * pixelsPerWorldUnit;
-  const availableMobileDiameter = Math.max(
-    24,
-    launcherTop - MOBILE_HEADER_CLEARANCE_PX - 2 * SCREEN_MARGIN_PX,
-  );
-  const maxHitDiameter = sideDock
-    ? Math.min(180, height * 0.3)
-    : Math.min(160, height * 0.25, availableMobileDiameter);
-  const rootScale = Math.min(1, maxHitDiameter / (2 * unscaledHitRadius));
-  const hitRadius = unscaledHitRadius * rootScale;
-  const screenMargin = sideDock ? 48 : SCREEN_MARGIN_PX;
-
-  const x = width - hitRadius - screenMargin;
-  if (sideDock) {
-    return {
-      x,
-      y: height - hitRadius - screenMargin,
-      distance,
-      hitRadius,
-      rootScale,
-      sideDock,
-    };
+  if (width >= CHILD_PIP_SIDE_DOCK_MIN_WIDTH) {
+    return getSidePipDockLayout(width, height, scale);
   }
 
-  const maxY = height - hitRadius - SCREEN_MARGIN_PX;
-  const desiredY = launcherTop - hitRadius - SCREEN_MARGIN_PX;
-  const minY = MOBILE_HEADER_CLEARANCE_PX + hitRadius;
+  const distance = 14;
+  const unscaledHitRadius =
+    FAIRY_HIT_RADIUS * scale * pixelsPerWorldUnit(height, distance);
+  const maxHitDiameter = Math.min(
+    136,
+    height * 0.22,
+    CHILD_CHAT_BOTTOM_DOCK_HEIGHT_PX - 2 * SCREEN_MARGIN_PX,
+  );
+  const rootScale = Math.min(1, maxHitDiameter / (2 * unscaledHitRadius));
+  const hitRadius = unscaledHitRadius * rootScale;
   return {
-    x,
-    y: Math.min(maxY, Math.max(minY, desiredY)),
+    x: width - hitRadius - SCREEN_MARGIN_PX,
+    y: height - hitRadius - SCREEN_MARGIN_PX,
     distance,
     hitRadius,
     rootScale,
-    sideDock,
+    sideDock: false,
+  };
+}
+
+/** Places the pet just left of Pip, leaving room for a small play bob. */
+export function getChildPetDockLayout(
+  pip: ChildPipDockLayout,
+  viewportHeight: number,
+): ChildPetDockLayout {
+  const height = Math.max(1, viewportHeight);
+  const hitRadius = Math.min(40, pip.hitRadius * 0.5);
+  const rootScale =
+    hitRadius /
+    (CHILD_PET_HIT_RADIUS * pixelsPerWorldUnit(height, pip.distance));
+  return {
+    x: pip.x - pip.hitRadius - hitRadius - 12,
+    y: pip.y,
+    distance: pip.distance,
+    hitRadius,
+    rootScale,
   };
 }

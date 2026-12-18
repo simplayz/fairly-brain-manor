@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { BookOpen, Brain, Home, Lightbulb, Sparkles } from 'lucide-react';
+import { BookOpen, Brain, Home, Lightbulb, Sparkles, X } from 'lucide-react';
 import type { ChildAvatar } from '@/lib/application/child-preferences';
 import type { ManorRoom } from '@/lib/types';
 import type { ManorThemePreset } from '@/lib/themes';
@@ -41,6 +41,7 @@ interface ChildLauncherProps {
   onBackToActivities: () => void;
   onCycleAvatar: () => void;
   onToggleBigText: () => void;
+  onHide: () => void;
 }
 
 export function nextChildAvatar(avatar: ChildAvatar): ChildAvatar {
@@ -63,6 +64,7 @@ export function ChildLauncher({
   onBackToActivities,
   onCycleAvatar,
   onToggleBigText,
+  onHide,
 }: ChildLauncherProps) {
   const ui = theme.ui;
   const friend = CHILD_AVATARS[avatar];
@@ -91,7 +93,17 @@ export function ChildLauncher({
               <Home aria-hidden="true" size={22} />
               Back
             </button>
-            <h2 className="child-heading font-bold">Pick a room</h2>
+            <h2 className="child-heading min-w-0 flex-1 font-bold">Pick a room</h2>
+            <button
+              type="button"
+              aria-label="Hide activity menu"
+              title="Hide menu and explore"
+              onClick={onHide}
+              className="child-secondary inline-flex shrink-0 items-center justify-center rounded-xl border px-3 font-bold"
+              style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+            >
+              <X aria-hidden="true" size={22} />
+            </button>
           </div>
           <div className="child-choice-grid grid grid-cols-2">
             {rooms.map((room) => (
@@ -115,24 +127,36 @@ export function ChildLauncher({
         </>
       ) : (
         <>
-          <div className="flex items-center justify-between gap-3">
-            <div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
               <h2 className="child-heading font-bold">What should we do?</h2>
               <p className="child-copy" style={{ color: ui.textMuted }}>
                 Pick one thing to learn.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onCycleAvatar}
-              aria-label={`Choose animal friend. Current friend: ${friend.label}`}
-              title="Choose your animal friend"
-              className="child-secondary flex shrink-0 items-center justify-center gap-1 rounded-xl border px-3 font-bold"
-              style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
-            >
-              <span aria-hidden="true" className="text-2xl">{friend.emoji}</span>
-              <span>{friend.label}</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={onCycleAvatar}
+                aria-label={`Choose animal friend. Current friend: ${friend.label}`}
+                title="Choose your animal friend"
+                className="child-secondary flex items-center justify-center gap-1 rounded-xl border px-3 font-bold"
+                style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+              >
+                <span aria-hidden="true" className="text-2xl">{friend.emoji}</span>
+                <span className="child-avatar-label">{friend.label}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Hide activity menu"
+                title="Hide menu and explore"
+                onClick={onHide}
+                className="child-secondary inline-flex items-center justify-center rounded-xl border px-3 font-bold"
+                style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
+              >
+                <X aria-hidden="true" size={22} />
+              </button>
+            </div>
           </div>
 
           <div className="child-choice-grid child-activity-grid grid grid-cols-2">
