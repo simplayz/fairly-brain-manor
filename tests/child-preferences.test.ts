@@ -19,6 +19,7 @@ describe('local child preferences', () => {
       avatar: 'fox',
       activityCounts: { homework: 3, riddle: 2, fact: -1, unknown: 90 },
       privacyNoticeAcknowledged: true,
+      navigationPadVisible: false,
       email: 'child@example.com',
     }))).toEqual({
       soundEnabled: false,
@@ -26,6 +27,7 @@ describe('local child preferences', () => {
       avatar: 'fox',
       activityCounts: { homework: 3, riddle: 2 },
       privacyNoticeAcknowledged: true,
+      navigationPadVisible: false,
     });
   });
 

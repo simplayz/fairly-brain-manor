@@ -41,6 +41,8 @@ import {
   type ChildPipDockLayout,
 } from '@/lib/application/child-pip-dock';
 import type { ChildAvatar } from '@/lib/application/child-preferences';
+import type { TouchNavigationDirection } from '@/lib/application/touch-navigation';
+import { applyRoomItemTransform } from '@/lib/three/item-transform';
 import { buildVoxelPetRig, type VoxelPetRig } from '@/lib/three/pet-avatar';
 
 export interface ManorViewportHandle {
@@ -68,6 +70,9 @@ interface ManorRendererProfile {
   interactionMode: FairyInteractionMode;
   pipScreenX: number;
   pipScreenY: number;
+  pipWorldX: number;
+  pipWorldY: number;
+  pipWorldZ: number;
   pipHitRadius: number;
   petScreenX: number;
   petScreenY: number;
@@ -90,6 +95,7 @@ interface ManorViewportProps {
   fairyExpression: FairyExpression;
   fairyInteractionMode: FairyInteractionMode;
   petAvatar: ChildAvatar | null;
+  touchDirectionsRef?: React.RefObject<Partial<Record<TouchNavigationDirection, boolean>>>;
   onSelectRoom: (roomId: string) => void;
   onSelectItem: (itemId: string | null, roomId?: string) => void;
   onClickFairy: () => void;
@@ -249,6 +255,7 @@ const ManorViewportInner = React.forwardRef<
     fairyExpression,
     fairyInteractionMode,
     petAvatar,
+    touchDirectionsRef,
     onSelectRoom,
     onSelectItem,
     onClickFairy,
@@ -306,6 +313,8 @@ const ManorViewportInner = React.forwardRef<
   const activePipDockRef = useRef<ChildPipDockLayout | null>(null);
   const camTransitionRef = useRef(false);
   const keysRef = useRef<Record<string, boolean>>({});
+  const touchDirectionsRefRef = useRef(touchDirectionsRef);
+  touchDirectionsRefRef.current = touchDirectionsRef;
   const lightsRef = useRef<{
     key: THREE.DirectionalLight;
     hemi: THREE.HemisphereLight;
@@ -533,6 +542,9 @@ const ManorViewportInner = React.forwardRef<
       interactionMode: fairyModeRef.current,
       pipScreenX: 0,
       pipScreenY: 0,
+      pipWorldX: 0,
+      pipWorldY: 0,
+      pipWorldZ: 0,
       pipHitRadius: 0,
       petScreenX: 0,
       petScreenY: 0,
@@ -805,10 +817,18 @@ const ManorViewportInner = React.forwardRef<
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current[e.code] = false;
     };
-    // F-12: alt-tabbing mid-flight must not leave keys stuck down — the
-    // keyup event goes to the window that regains focus.
+    const clearTouchDirections = () => {
+      const directions = touchDirectionsRefRef.current?.current;
+      if (!directions) return;
+      (Object.keys(directions) as TouchNavigationDirection[]).forEach((direction) => {
+        directions[direction] = false;
+      });
+    };
+    // F-12: alt-tabbing mid-flight must not leave keys or touch directions
+    // stuck down — the keyup/pointerup event may go to another window.
     const onWindowBlur = () => {
       keysRef.current = {};
+      clearTouchDirections();
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -919,6 +939,8 @@ const ManorViewportInner = React.forwardRef<
     const handleVisibility = () => {
       if (document.hidden) {
         rafPaused = true;
+        keysRef.current = {};
+        clearTouchDirections();
         clearPending();
       } else if (rafPaused && !disposed) {
         rafPaused = false;
@@ -943,6 +965,11 @@ const ManorViewportInner = React.forwardRef<
       if (keys['Space'] || keys['KeyE']) _moveDir.y += 1;
       if (keys['ShiftLeft'] || keys['ShiftRight'] || keys['KeyQ'])
         _moveDir.y -= 1;
+      const touchDirections = touchDirectionsRefRef.current?.current;
+      if (touchDirections?.up) _moveDir.z -= 1;
+      if (touchDirections?.down) _moveDir.z += 1;
+      if (touchDirections?.left) _moveDir.x -= 1;
+      if (touchDirections?.right) _moveDir.x += 1;
 
       const fairy = fairyRigRef.current;
       const mode = fairyModeRef.current;
@@ -1199,6 +1226,9 @@ const ManorViewportInner = React.forwardRef<
         const fairy = fairyRigRef.current;
         if (fairy) {
           fairy.hitProxy.getWorldPosition(_profileWorld);
+          profile.pipWorldX = _profileWorld.x;
+          profile.pipWorldY = _profileWorld.y;
+          profile.pipWorldZ = _profileWorld.z;
           _profileWorld.project(camera);
           profile.pipScreenX = rect.left + ((_profileWorld.x + 1) * rect.width) / 2;
           profile.pipScreenY = rect.top + ((1 - _profileWorld.y) * rect.height) / 2;
@@ -1242,6 +1272,7 @@ const ManorViewportInner = React.forwardRef<
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
+      clearTouchDirections();
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
@@ -1325,12 +1356,15 @@ const ManorViewportInner = React.forwardRef<
     if (renderTierRef.current === 'desktop' && rendererRef.current) {
       rendererRef.current.shadowMap.needsUpdate = true;
     }
+    const rooms = new Map(stateRef.current.rooms.map((room) => [room.id, room]));
     for (const it of stateRef.current.items) {
       const g = m.itemGroups.get(it.id);
-      if (!g) continue;
-      g.position.set(it.x, it.y, it.z);
-      g.rotation.y = it.rotationY;
-      g.scale.setScalar(it.scale);
+      const room = rooms.get(it.roomId);
+      if (!g || !room) continue;
+      // Item offsets are room-local. The initial builder adds the room's
+      // world-space center; live slider/reset patches must do the same or
+      // furniture jumps away from its room and the manor looks empty.
+      applyRoomItemTransform(g, it, room);
     }
     for (const r of stateRef.current.rooms) {
       const light = m.roomGlowLights.get(r.id);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ManorRoom, ManorState, RoomItem } from '../types';
 import { buildFurnitureItem } from './furniture';
+import { applyRoomItemTransform } from './item-transform';
 import { mergeMobileStaticByMaterial, mergeStaticByMaterial } from './batching';
 import { applyMobileGeometryLod, trimToTriangleBudget } from './mobile-lod';
 import {
@@ -2721,11 +2722,7 @@ export function buildStorybookManor(
     const room = roomMap.get(item.roomId);
     if (!room || room.hidden) return;
     const itemGroup = buildFurnitureItem(item, textures.contactShadow);
-    itemGroup.position.set(
-      room.bounds.cx + item.x,
-      room.bounds.cy + item.y,
-      room.bounds.cz + item.z,
-    );
+    applyRoomItemTransform(itemGroup, item, room);
     if (isMobileTier) {
       itemGroup.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(itemGroup);

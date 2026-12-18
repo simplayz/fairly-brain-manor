@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, Copy, Plus, Trash2, X } from 'lucide-react';
+import { Check, Copy, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { ITEM_CATALOG, ROOM_SWATCHES } from '@/lib/default-data';
 import { MANOR_THEMES, ManorThemeId } from '@/lib/themes';
 import {
@@ -23,6 +23,7 @@ interface CustomizeDrawerProps {
   onUpdateItem: (itemId: string, updater: (item: RoomItem) => RoomItem) => void;
   onDuplicateItem: (itemId: string) => void;
   onDeleteItem: (itemId: string) => void;
+  onResetItemLayout: () => void;
   onToggleFloor3: () => void;
   onAddCustomRoom: () => void;
   onDeleteCustomRoom: (roomId: string) => void;
@@ -51,6 +52,7 @@ export function CustomizeDrawer({
   onUpdateItem,
   onDuplicateItem,
   onDeleteItem,
+  onResetItemLayout,
   onToggleFloor3,
   onAddCustomRoom,
   onDeleteCustomRoom,
@@ -122,6 +124,23 @@ export function CustomizeDrawer({
       </div>
 
       <div className="flex-1 overflow-y-auto manor-scroll p-4 space-y-5">
+        <section
+          aria-label="Furniture layout"
+          className="rounded-xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] p-3 space-y-2"
+        >
+          <button
+            type="button"
+            onClick={onResetItemLayout}
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[var(--m-border)] bg-[var(--m-surface)] px-3 text-xs font-semibold text-[var(--m-text)]"
+          >
+            <RotateCcw aria-hidden="true" className="h-4 w-4" />
+            Reset furniture positions
+          </button>
+          <p className="text-[11px] leading-relaxed text-[var(--m-text-muted)]">
+            Restore built-in furniture to its original room, position, rotation, and scale. Notes, tasks, colors, links, and custom items are kept.
+          </p>
+        </section>
+
         {tab === 'room' && room && (
           <>
             {/* Color Theme Presets */}

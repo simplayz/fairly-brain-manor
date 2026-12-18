@@ -52,6 +52,11 @@ import {
 } from '@/lib/adapters/glb-storage';
 import { CustomizeDrawer } from './CustomizeDrawer';
 import { ChildLauncher, nextChildAvatar } from './ChildLauncher';
+import { TouchNavigationPad } from './TouchNavigationPad';
+import {
+  detectTouchNavigation,
+  type TouchNavigationDirection,
+} from '@/lib/application/touch-navigation';
 import { ParentalGate } from './ParentalGate';
 import { FairyChatBox } from './FairyChatBox';
 import { FairyDrawer } from './FairyDrawer';
@@ -81,6 +86,7 @@ import {
 } from '@/lib/application/child-scope-contract';
 import { CHILD_DELETION_CAVEAT } from '@/lib/application/child-privacy-copy';
 import { createChildDefaultState } from '@/lib/application/child-default-state';
+import { resetBuiltInItemLayout } from '@/lib/application/item-layout';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 type ParentGateAction = () => void | Promise<void>;
@@ -121,6 +127,8 @@ export function ManorApp() {
   const [saveConflict, setSaveConflict] = useState(false);
   const [childPreferences, setChildPreferences] = useState<ChildPreferences>(DEFAULT_CHILD_PREFERENCES);
   const [childPreferencesLoaded, setChildPreferencesLoaded] = useState(false);
+  const [touchNavigationDetected, setTouchNavigationDetected] = useState(false);
+  const touchDirectionsRef = useRef<Partial<Record<TouchNavigationDirection, boolean>>>({});
 
   const [activeRoomId, setActiveRoomId] = useState<string>('atelier');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -196,6 +204,22 @@ export function ManorApp() {
       // Child preferences are optional if browser storage is unavailable.
     }
   }, [childPreferences, childPreferencesLoaded]);
+
+  useEffect(() => {
+    const queries = ['(pointer: coarse)', '(any-pointer: coarse)'].map((query) =>
+      window.matchMedia(query),
+    );
+    const updateDetection = () => {
+      setTouchNavigationDetected(
+        detectTouchNavigation(window.navigator, (query) => window.matchMedia(query)),
+      );
+    };
+    updateDetection();
+    queries.forEach((query) => query.addEventListener('change', updateDetection));
+    return () => {
+      queries.forEach((query) => query.removeEventListener('change', updateDetection));
+    };
+  }, []);
 
   // P7: briefly show the happy/celebration expression + sparkle burst on kid wins.
   const celebrate = useCallback(() => {
@@ -292,6 +316,10 @@ export function ManorApp() {
     !fairyChatOpen &&
     openDrawer === null &&
     !showTour;
+  // Offer movement only while roaming; launchers, chat, and drawers stay clear.
+  const touchNavigationAvailable = childLauncherReopenVisible;
+  const navigationPadVisible =
+    childPreferences.navigationPadVisible ?? touchNavigationDetected;
   const childChatDocked = kidMode && !parentAccessOpen && fairyChatOpen;
 
   const fairyInteractionMode: FairyInteractionMode = childLauncherVisible
@@ -886,6 +914,20 @@ export function ManorApp() {
     setChildPreferences((previous) => ({ ...previous, bigText: !previous.bigText }));
   }, []);
 
+  const handleToggleNavigationPad = useCallback(() => {
+    setChildPreferences((previous) => ({
+      ...previous,
+      navigationPadVisible: !(previous.navigationPadVisible ?? touchNavigationDetected),
+    }));
+  }, [touchNavigationDetected]);
+
+  const handleTouchDirectionChange = useCallback((
+    direction: TouchNavigationDirection,
+    pressed: boolean,
+  ) => {
+    touchDirectionsRef.current[direction] = pressed;
+  }, []);
+
   const handleCycleChildAvatar = useCallback(() => {
     setChildPreferences((previous) => ({ ...previous, avatar: nextChildAvatar(previous.avatar) }));
   }, []);
@@ -953,6 +995,11 @@ export function ManorApp() {
       items: prev.items.filter((i) => i.id !== itemId),
     }));
     setSelectedItemId(null);
+  }, []);
+
+  const handleResetItemLayout = useCallback(() => {
+    setState((prev) => resetBuiltInItemLayout(prev));
+    setNudge('Furniture positions restored. Notes, tasks, colors, and custom items are still here.');
   }, []);
 
   const handleToggleFloor3 = useCallback(() => {
@@ -1694,6 +1741,7 @@ export function ManorApp() {
         fairyExpression={fairyExpression}
         fairyInteractionMode={fairyInteractionMode}
         petAvatar={kidMode && !parentAccessOpen ? childPreferences.avatar : null}
+        touchDirectionsRef={touchDirectionsRef}
         onSelectRoom={(rid) => {
           const adultSurface = surfaceRef.current === 'adult' && parentAccessOpen;
           if (!adultSurface && !isChildRoomId(rid)) return;
@@ -1794,6 +1842,7 @@ export function ManorApp() {
           onBackToActivities={() => setRoomPickerOpen(false)}
           onCycleAvatar={handleCycleChildAvatar}
           onToggleBigText={handleToggleBigText}
+          onResetItemLayout={handleResetItemLayout}
           onHide={() => {
             setLauncherHidden(true);
             setRoomPickerOpen(false);
@@ -1809,7 +1858,8 @@ export function ManorApp() {
           className="child-mode-surface child-secondary fixed z-20 inline-flex items-center justify-center gap-2 rounded-2xl border px-4 font-bold shadow-lg"
           style={{
             left: 'max(16px, env(safe-area-inset-left))',
-            bottom: 'max(16px, env(safe-area-inset-bottom))',
+            top: 'max(80px, calc(env(safe-area-inset-top) + 68px))',
+            bottom: 'auto',
             backgroundColor: ui.surface,
             borderColor: ui.border,
             color: ui.text,
@@ -1818,6 +1868,17 @@ export function ManorApp() {
           <Sparkles aria-hidden="true" size={22} />
           Activities
         </button>
+      )}
+
+      {touchNavigationAvailable && (
+        <TouchNavigationPad
+          visible={navigationPadVisible}
+          autoDetected={touchNavigationDetected}
+          override={childPreferences.navigationPadVisible}
+          theme={activeTheme}
+          onDirectionChange={handleTouchDirectionChange}
+          onToggleVisibility={handleToggleNavigationPad}
+        />
       )}
 
       {/* Error Notice — Retry re-runs hydration while auto-save is disarmed */}
@@ -1879,6 +1940,7 @@ export function ManorApp() {
           onUpdateItem={handleUpdateItem}
           onDuplicateItem={handleDuplicateItem}
           onDeleteItem={handleDeleteItem}
+          onResetItemLayout={handleResetItemLayout}
           onToggleFloor3={handleToggleFloor3}
           onAddCustomRoom={handleAddCustomRoom}
           onDeleteCustomRoom={handleDeleteCustomRoom}
