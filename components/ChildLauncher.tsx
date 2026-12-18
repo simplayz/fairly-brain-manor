@@ -71,12 +71,8 @@ export function ChildLauncher({
     <aside
       data-testid="child-launcher"
       aria-label={roomPickerOpen ? 'Choose a room' : 'Choose an activity'}
-      className="child-mode-surface fixed z-20 flex flex-col gap-4 overflow-y-auto rounded-3xl border p-4 shadow-2xl"
+      className="child-launcher child-mode-surface fixed z-20 flex flex-col gap-3 overflow-y-auto overscroll-contain rounded-3xl border p-4 shadow-2xl"
       style={{
-        left: 'max(16px, env(safe-area-inset-left))',
-        right: 'max(16px, env(safe-area-inset-right))',
-        bottom: 'max(16px, env(safe-area-inset-bottom))',
-        maxHeight: 'calc(100dvh - max(96px, env(safe-area-inset-top) + 88px) - max(16px, env(safe-area-inset-bottom)))',
         backgroundColor: ui.surface,
         borderColor: ui.border,
         color: ui.text,
@@ -139,7 +135,7 @@ export function ChildLauncher({
             </button>
           </div>
 
-          <div className="child-choice-grid grid grid-cols-2">
+          <div className="child-choice-grid child-activity-grid grid grid-cols-2">
             {CHILD_ACTIVITIES.map(({ id, label, prompt, icon: Icon }) => (
               <button
                 key={id}
@@ -155,7 +151,7 @@ export function ChildLauncher({
             ))}
           </div>
 
-          <div className="flex gap-4">
+          <div className="flex gap-3">
             <button
               type="button"
               data-testid="child-primary-choice"

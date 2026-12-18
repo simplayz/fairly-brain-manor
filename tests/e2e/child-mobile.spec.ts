@@ -5,8 +5,11 @@ import {
   waitForSessionReady,
 } from './auth-helpers';
 
-async function openChildManor(page: Page) {
-  await page.setViewportSize({ width: 360, height: 800 });
+async function openChildManor(
+  page: Page,
+  viewport = { width: 360, height: 800 },
+) {
+  await page.setViewportSize(viewport);
   await page.addInitScript(() => localStorage.setItem('manor.tourDone', '1'));
   await page.goto('/');
   await waitForSessionReady(page);
@@ -74,6 +77,55 @@ test('360×800 child launcher has large, spaced choices and no page overflow', a
   await page.reload();
   await expect(page.getByTestId('child-launcher')).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole('button', { name: 'Turn sound on' })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('wide child launcher stays compact and reserves the bottom-right Pip dock', async ({
+  page,
+}) => {
+  await openChildManor(page, { width: 1540, height: 693 });
+
+  const metrics = await page.getByTestId('child-launcher').evaluate((root) => {
+    const rect = root.getBoundingClientRect();
+    const buttons = Array.from(root.querySelectorAll('button')).map((button) => {
+      const buttonRect = button.getBoundingClientRect();
+      return {
+        left: buttonRect.left,
+        top: buttonRect.top,
+        right: buttonRect.right,
+        bottom: buttonRect.bottom,
+      };
+    });
+    const activityRows = new Set(
+      Array.from(root.querySelectorAll('.child-activity-grid button')).map(
+        (button) => Math.round(button.getBoundingClientRect().top),
+      ),
+    );
+    return {
+      card: {
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      },
+      buttons,
+      activityRows: activityRows.size,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    };
+  });
+
+  expect(metrics.card.width).toBeLessThanOrEqual(920);
+  expect(metrics.card.height).toBeLessThanOrEqual(340);
+  expect(metrics.card.top).toBeGreaterThan(340);
+  expect(metrics.card.bottom).toBeLessThanOrEqual(metrics.viewport.height - 16);
+  expect(metrics.card.right).toBeLessThan(metrics.viewport.width - 500);
+  expect(metrics.activityRows).toBe(1);
+  for (const button of metrics.buttons) {
+    expect(button.left).toBeGreaterThanOrEqual(16);
+    expect(button.right).toBeLessThanOrEqual(metrics.card.right);
+    expect(button.top).toBeGreaterThanOrEqual(metrics.card.top);
+    expect(button.bottom).toBeLessThanOrEqual(metrics.card.bottom);
+  }
 });
 
 test('360×800 coarse-pointer WebGL scene stays within mobile render budgets', async ({ browser }, testInfo) => {

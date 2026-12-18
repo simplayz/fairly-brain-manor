@@ -275,12 +275,21 @@ export function ManorApp() {
       .reverse()
       .find((m) => m.hitl && m.hitl.status === 'pending') ?? null;
   const hasPendingHitl = Boolean(pendingHitlMessage);
+  const childLauncherVisible =
+    kidMode &&
+    childPreferencesLoaded &&
+    !parentAccessOpen &&
+    !fairyChatOpen &&
+    openDrawer === null &&
+    !showTour;
 
-  const fairyInteractionMode: FairyInteractionMode = hasPendingHitl
-    ? 'hitl'
-    : fairyChatOpen
-      ? 'chat'
-      : 'roam';
+  const fairyInteractionMode: FairyInteractionMode = childLauncherVisible
+    ? 'launcher'
+    : hasPendingHitl
+      ? 'hitl'
+      : fairyChatOpen
+        ? 'chat'
+        : 'roam';
 
   const fairyExpression: FairyExpression = hasPendingHitl
     ? 'curious'
@@ -1755,7 +1764,7 @@ export function ManorApp() {
         </header>
       )}
 
-      {kidMode && childPreferencesLoaded && !parentAccessOpen && !fairyChatOpen && openDrawer === null && !showTour && (
+      {childLauncherVisible && (
         <ChildLauncher
           rooms={visibleRooms}
           activeRoomId={activeRoomId}

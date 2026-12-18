@@ -32,6 +32,10 @@ import {
 import { countObjectTriangles } from '@/lib/three/mobile-lod';
 import { createManorTextures, ManorTextureSet } from '@/lib/three/textures';
 import { shortestArcDelta } from '@/lib/three/math-helpers';
+import {
+  CHILD_PIP_HIT_CENTER_HEIGHT,
+  getChildPipDockLayout,
+} from '@/lib/application/child-pip-dock';
 
 export interface ManorViewportHandle {
   exportCurrentFairyGlb: () => Promise<ArrayBuffer>;
@@ -39,7 +43,7 @@ export interface ManorViewportHandle {
   focusCameraPreset: (preset: CameraPreset) => void;
 }
 
-export type FairyInteractionMode = 'roam' | 'chat' | 'hitl';
+export type FairyInteractionMode = 'roam' | 'launcher' | 'chat' | 'hitl';
 
 interface ManorViewportProps {
   state: ManorState;
@@ -67,6 +71,8 @@ const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _closeTarget = new THREE.Vector3();
+const _dockNdc = new THREE.Vector3();
+const _dockDirection = new THREE.Vector3();
 
 function publishFairyTriangleCount(root: THREE.Object3D): void {
   const profileWindow = window as unknown as {
@@ -242,6 +248,7 @@ const ManorViewportInner = React.forwardRef<
   const fairyRigRef = useRef<FairyAvatarRig | null>(null);
   const fairyPosRef = useRef(new THREE.Vector3(-0.35, 2.25, 4.35));
   const fairyTargetRef = useRef(_fairyTarget.clone());
+  const launcherTopRef = useRef<number | null>(null);
   const camTransitionRef = useRef(false);
   const keysRef = useRef<Record<string, boolean>>({});
   const lightsRef = useRef<{
@@ -361,6 +368,34 @@ const ManorViewportInner = React.forwardRef<
       camTransitionRef.current = true;
     },
   }));
+
+  // Track the launcher without reading layout on every animation frame.
+  // ResizeObserver also catches room-picker and Big Text content changes.
+  useEffect(() => {
+    if (fairyInteractionMode !== 'launcher') {
+      launcherTopRef.current = null;
+      return;
+    }
+    const launcher = document.querySelector<HTMLElement>(
+      '[data-testid="child-launcher"]',
+    );
+    if (!launcher) return;
+
+    const updateLauncherTop = () => {
+      launcherTopRef.current = launcher.getBoundingClientRect().top;
+    };
+    updateLauncherTop();
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(updateLauncherTop);
+    observer?.observe(launcher);
+    window.addEventListener('resize', updateLauncherTop);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateLauncherTop);
+    };
+  }, [fairyInteractionMode]);
 
   // 1. Initialize Three.js renderer, scene, lights, controls ONCE
   useEffect(() => {
@@ -861,21 +896,53 @@ const ManorViewportInner = React.forwardRef<
       const mode = fairyModeRef.current;
       const fairySpeed = 4.6;
 
-      if (mode === 'hitl' || mode === 'chat') {
-        // Bring the fairy close to the camera on the left of the open chat box!
-        camera.getWorldDirection(_camForward);
-        _camRight.crossVectors(_camForward, _worldUp).normalize();
-        const forwardDist = mode === 'hitl' ? 4.3 : 5.5;
-        const leftShift = mode === 'hitl' ? -0.95 : -1.15;
-        const yDrop = mode === 'hitl' ? -0.78 : -0.82;
-        _closeTarget
-          .copy(camera.position)
-          .addScaledVector(_camForward, forwardDist)
-          .addScaledVector(_camRight, leftShift)
-          .addScaledVector(_worldUp, yDrop);
+      if (mode === 'hitl' || mode === 'chat' || mode === 'launcher') {
+        if (mode === 'launcher') {
+          // Project a camera-relative target so Pip stays inside the free
+          // bottom-right dock instead of disappearing behind the launcher.
+          const width = renderer.domElement.clientWidth || window.innerWidth;
+          const height = renderer.domElement.clientHeight || window.innerHeight;
+          const dock = getChildPipDockLayout(
+            width,
+            height,
+            launcherTopRef.current ?? height * 0.55,
+            stateRef.current.fairy.scale,
+          );
+          fairy?.root.scale.setScalar(dock.rootScale);
+          camera.updateMatrixWorld();
+          _dockNdc
+            .set((dock.x / width) * 2 - 1, 1 - (dock.y / height) * 2, 0.5)
+            .unproject(camera);
+          _dockDirection.copy(_dockNdc).sub(camera.position).normalize();
+          _closeTarget
+            .copy(camera.position)
+            .addScaledVector(_dockDirection, dock.distance);
+          // The layout targets the hit sphere's center; the rig root sits
+          // below it. This keeps the visible model inside the reserved dock.
+          _closeTarget.y -=
+            CHILD_PIP_HIT_CENTER_HEIGHT * dock.rootScale;
+        } else {
+          // Bring the fairy close to the camera on the left of the open chat box!
+          camera.getWorldDirection(_camForward);
+          _camRight.crossVectors(_camForward, _worldUp).normalize();
+          const forwardDist = mode === 'hitl' ? 4.3 : 5.5;
+          const leftShift = mode === 'hitl' ? -0.95 : -1.15;
+          const yDrop = mode === 'hitl' ? -0.78 : -0.82;
+          _closeTarget
+            .copy(camera.position)
+            .addScaledVector(_camForward, forwardDist)
+            .addScaledVector(_camRight, leftShift)
+            .addScaledVector(_worldUp, yDrop);
+        }
 
-        const damp = 1 - Math.exp(-(mode === 'hitl' ? 5.2 : 4.2) * dt);
-        fairyPosRef.current.lerp(_closeTarget, damp);
+        const damp =
+          mode === 'launcher'
+            ? 1
+            : 1 - Math.exp(-(mode === 'hitl' ? 5.2 : 4.2) * dt);
+        // Docking is exact from the first frame: a slow device must not leave
+        // Pip behind the card while a long world-space transition finishes.
+        if (mode === 'launcher') fairyPosRef.current.copy(_closeTarget);
+        else fairyPosRef.current.lerp(_closeTarget, damp);
         if (fairy) {
           const faceYaw = Math.atan2(
             camera.position.x - fairyPosRef.current.x,
@@ -914,9 +981,12 @@ const ManorViewportInner = React.forwardRef<
       }
 
       if (fairy) {
+        if (mode !== 'launcher' && fairy.root.scale.x !== 1) {
+          fairy.root.scale.setScalar(1);
+        }
         fairy.root.position.copy(fairyPosRef.current);
         const vel =
-          mode === 'hitl' || mode === 'chat'
+          mode === 'hitl' || mode === 'chat' || mode === 'launcher'
             ? fairyPosRef.current.distanceTo(_closeTarget)
             : fairyPosRef.current.distanceTo(fairyTargetRef.current);
         const activeExpr: FairyExpression =
