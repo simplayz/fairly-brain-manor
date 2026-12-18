@@ -209,15 +209,25 @@ test('clean load: WebGL2 scene within §5.1 budgets, zero console errors', async
   const render = await page.evaluate(() => {
     const w = window as unknown as {
       __manorRendererInfo?: { render: { calls: number; triangles: number } };
+      __manorRendererProfile?: {
+        fairyTier: 'desktop' | 'mobile' | 'software';
+        fairyTriangleCount: number;
+      };
     };
-    return w.__manorRendererInfo
-      ? { ...w.__manorRendererInfo.render }
+    return w.__manorRendererInfo && w.__manorRendererProfile
+      ? {
+          ...w.__manorRendererInfo.render,
+          ...w.__manorRendererProfile,
+        }
       : null;
   });
-  if (!render) throw new Error('renderer.info missing after first frame');
+  if (!render) throw new Error('renderer.info/profile missing after first frame');
   // §5.1 desktop budgets (F-08): ≤180 draw calls, ≤250k triangles.
   expect(render.calls).toBeLessThanOrEqual(180);
   expect(render.triangles).toBeLessThanOrEqual(250_000);
+  const fairyTriangleBudget =
+    render.fairyTier === 'software' ? 2_000 : render.fairyTier === 'mobile' ? 5_000 : 12_000;
+  expect(render.fairyTriangleCount).toBeLessThanOrEqual(fairyTriangleBudget);
 
   const webgl2 = await page.evaluate(() => {
     const canvas = document.querySelector('canvas');
@@ -232,6 +242,69 @@ test('clean load: WebGL2 scene within §5.1 budgets, zero console errors', async
     (p) => !/favicon/i.test(p) && !/fonts\.(googleapis|gstatic)\.com/.test(p),
   );
   expect(noise).toEqual([]);
+});
+
+test('desktop-tier browser profile keeps the built-in fairy within 12k triangles', async ({ page }) => {
+  // Playwright uses SwiftShader in this sandbox. Override only its renderer
+  // identity so the real viewport initialization exercises the desktop tier.
+  await page.addInitScript(() => {
+    const prototype = WebGL2RenderingContext.prototype;
+    const getParameter = prototype.getParameter;
+    prototype.getParameter = function (parameter) {
+      if (parameter === 0x9246 || parameter === 0x1f01) {
+        return 'Arena desktop profile test adapter';
+      }
+      return getParameter.call(this, parameter);
+    };
+  });
+
+  await gotoManor(page);
+  await page.waitForFunction(() => {
+    const w = window as unknown as {
+      __manorRendererInfo?: { render: { calls: number } };
+      __manorRendererProfile?: {
+        fairyTier: 'desktop' | 'mobile' | 'software';
+        fairyTriangleCount: number;
+      };
+    };
+    return w.__manorRendererProfile?.fairyTier === 'desktop' &&
+      w.__manorRendererProfile.fairyTriangleCount > 0 &&
+      (w.__manorRendererInfo?.render.calls ?? 0) > 0;
+  }, undefined, { timeout: 90_000 });
+  // The first desktop frame builds the static shadow map. Check the regular
+  // cached-shadow render after several animation frames have elapsed.
+  await page.waitForTimeout(350);
+
+  const profile = await page.evaluate(() => {
+    const w = window as unknown as {
+      __manorRendererInfo?: { render: { calls: number; triangles: number } };
+      __manorRendererProfile?: {
+        pointerTier: 'mobile' | 'desktop';
+        sceneTier: 'mobile' | 'desktop';
+        isSoftwareGl: boolean;
+        pointLightBudget: 0 | 2 | 4;
+        pointLightCount: number;
+        fairyTier: 'desktop' | 'mobile' | 'software';
+        fairyTriangleCount: number;
+      };
+    };
+    return w.__manorRendererInfo && w.__manorRendererProfile
+      ? { ...w.__manorRendererInfo.render, ...w.__manorRendererProfile }
+      : null;
+  });
+  if (!profile) throw new Error('Desktop WebGL renderer profile was unavailable.');
+
+  const desktopSceneProfile =
+    `desktop steady-state scene: ${profile.triangles} triangles / ${profile.calls} calls`;
+  expect(profile.triangles, desktopSceneProfile).toBeLessThanOrEqual(250_000);
+  expect(profile.calls, desktopSceneProfile).toBeLessThanOrEqual(180);
+  expect(profile.pointerTier).toBe('desktop');
+  expect(profile.sceneTier).toBe('desktop');
+  expect(profile.isSoftwareGl).toBe(false);
+  expect(profile.pointLightBudget).toBe(4);
+  expect(profile.pointLightCount).toBe(4);
+  expect(profile.fairyTier).toBe('desktop');
+  expect(profile.fairyTriangleCount).toBeLessThanOrEqual(12_000);
 });
 
 test('concurrent tabs do not overwrite a newer manor snapshot', async ({ page, context }) => {

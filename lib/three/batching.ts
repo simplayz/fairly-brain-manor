@@ -9,7 +9,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
  * (the subtree's own dispose() sweep still releases the merged results).
  *
  * Skipped automatically: InstancedMeshes, multi-material meshes,
- * invisible (raycast-only) materials, meshes flagged with `userData.roomId`
+ * invisible objects/materials, meshes flagged with `userData.roomId`
  * / `userData.itemId` (per-item raycast targets), and anything the caller
  * lists in `skip` (animated handles such as smoke puffs and indicator
  * rings).
@@ -133,6 +133,7 @@ export function mergeStaticByMaterial(root: THREE.Group, opts: MergeOptions = {}
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     if ((mesh as THREE.InstancedMesh).isInstancedMesh) return;
+    if (hasInvisibleAncestor(mesh, root)) return;
     if (Array.isArray(mesh.material)) return;
     const mat = mesh.material;
     if (!mat || mat.visible === false) return; // raycast-only helpers

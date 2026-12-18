@@ -9,8 +9,8 @@ import type { ManorTextureSet } from '@/lib/three/textures';
  * F-08 — §5.1 render budgets, verified node-side (WebGL cannot run in the
  * headless test environment, so the built scene graph is traversed and its
  * triangles / draw calls are counted with the same rules the renderer uses):
- *   - desktop: ≤ 250,000 triangles and ≤ 180 draw calls for the default
- *     scene (manor + fairy),
+ *   - desktop: ≤ 250,000 triangles / ≤ 180 draw calls; desktop fairy LOD0
+ *     ≤ 12,000 triangles,
  *   - mobile/software quality: ≤ 60,000 triangles and ≤ 80 draw calls,
  *     with per-item furniture ≤ 1,200 triangles / 3 calls,
  *   - a draw call = one visible mesh rendered with a non-array material
@@ -96,7 +96,6 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
       tris: m.tris + f.tris,
       calls: m.calls + f.calls,
     };
-
     // Guarded messages carry the measured numbers for the PR evidence.
     expect(
       total.tris,
@@ -169,12 +168,59 @@ describe('F-08 render budgets (node-side scene traverse)', () => {
     }
   });
 
-  it('keeps the fairy hero avatar lean (visible rig ≤ 40k tris)', () => {
-    // §5.1's per-LOD tiers need the runtime LOD system; as a static guard
-    // the default rig must stay far below the old 143k-triangle worst case.
-    const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy);
-    const f = measureVisible(fairy.root);
-    expect(f.tris, `fairy rig: ${f.tris} tris`).toBeLessThanOrEqual(40_000);
-    expect(f.calls, `fairy rig: ${f.calls} calls`).toBeLessThanOrEqual(40);
+  it('keeps desktop fairy LOD0 within 12k triangles across expressions', () => {
+    const fairy = buildVoxelFairyRig(DEFAULT_MANOR_STATE.fairy, { tier: 'desktop' });
+    try {
+      let coreBodyVoxels = 0;
+      let originalCoreBodyVoxels = 0;
+      let originalAccentVoxels = 0;
+      let retainedAccentVoxels = 0;
+      fairy.root.traverse((object) => {
+        const mesh = object as THREE.InstancedMesh;
+        if (
+          !mesh.isInstancedMesh ||
+          mesh.userData.fairyVoxelRun !== true ||
+          mesh.userData.fairyVoxelPart !== 'fairy-voxel-body'
+        ) {
+          return;
+        }
+        const originalCount = Number(mesh.userData.fairyVoxelOriginalCount ?? mesh.count);
+        if (mesh.userData.fairyVoxelRole === 'core') {
+          coreBodyVoxels += mesh.count;
+          originalCoreBodyVoxels += originalCount;
+        } else if (mesh.userData.fairyVoxelRole === 'accent') {
+          originalAccentVoxels += originalCount;
+          retainedAccentVoxels += mesh.visible ? mesh.count : 0;
+        }
+      });
+      expect(coreBodyVoxels).toBeGreaterThan(0);
+      expect(coreBodyVoxels).toBe(originalCoreBodyVoxels);
+      expect(retainedAccentVoxels).toBeLessThan(originalAccentVoxels);
+      expect(retainedAccentVoxels).toBeLessThanOrEqual(originalAccentVoxels * 0.6);
+
+      for (const name of [
+        'fairy-head-group',
+        'fairy-eye-left',
+        'fairy-eye-right',
+        'fairy-brow-left',
+        'fairy-brow-right',
+      ]) {
+        expect(fairy.root.getObjectByName(name)?.visible, `${name} stays visible`).toBe(true);
+      }
+      expect(fairy.leftWing.visible).toBe(true);
+      expect(fairy.rightWing.visible).toBe(true);
+      expect(fairy.crownRing?.visible).toBe(true);
+      expect(fairy.wandGlow).not.toBeNull();
+
+      for (const expression of ['normal', 'curious', 'happy'] as const) {
+        fairy.update(0, 1, 1, false, expression);
+        const f = measureVisible(fairy.root);
+        expect(f.tris, `desktop fairy (${expression}): ${f.tris} tris`).toBeLessThanOrEqual(12_000);
+        expect(f.calls, `desktop fairy (${expression}): ${f.calls} calls`).toBeLessThanOrEqual(40);
+        expect(fairy.curiousBadge.visible).toBe(expression === 'curious');
+      }
+    } finally {
+      fairy.dispose();
+    }
   });
 });

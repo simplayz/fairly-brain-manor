@@ -77,6 +77,13 @@ function publishFairyTriangleCount(root: THREE.Object3D): void {
   }
 }
 
+function disableDesktopFairyShadows(root: THREE.Object3D): void {
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (mesh.isMesh) mesh.castShadow = false;
+  });
+}
+
 const LIGHTING_CONFIGS: Record<
   LightingMood,
   {
@@ -428,6 +435,11 @@ const ManorViewportInner = React.forwardRef<
     );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const cacheDesktopShadows = !isMobileTier && !isSoftwareGl;
+    // The manor is static between edits. Render the desktop shadow map on
+    // startup and after scene changes, not again on every animation frame.
+    renderer.shadowMap.autoUpdate = !cacheDesktopShadows;
+    renderer.shadowMap.needsUpdate = cacheDesktopShadows;
     renderer.setSize(width, height);
     rendererRef.current = renderer;
     // E2E observability (F-14): Playwright reads `renderer.info.render` for
@@ -561,6 +573,11 @@ const ManorViewportInner = React.forwardRef<
     const fairyRig = buildVoxelFairyRig(stateRef.current.fairy, {
       tier: fairyTierRef.current,
     });
+    if (renderTierRef.current === 'desktop') {
+      // The animated hero moves every frame; it must not invalidate the
+      // cached static-manor shadow map (mobile keeps its existing behavior).
+      disableDesktopFairyShadows(fairyRig.root);
+    }
     fairyRig.root.position.copy(fairyPosRef.current);
     scene.add(fairyRig.root);
     fairyRigRef.current = fairyRig;
@@ -733,6 +750,7 @@ const ManorViewportInner = React.forwardRef<
     let pendingSync: WebGLSync | null = null;
     const clock = new THREE.Clock();
     let elapsed = 0;
+    let lastShadowFloorView: FloorViewMode | null = null;
 
     const clearPending = () => {
       cancelAnimationFrame(frameId);
@@ -931,6 +949,10 @@ const ManorViewportInner = React.forwardRef<
       const m = manorRef.current;
       if (m) {
         const fv = floorViewRef.current;
+        if (renderTierRef.current === 'desktop' && fv !== lastShadowFloorView) {
+          renderer.shadowMap.needsUpdate = true;
+          lastShadowFloorView = fv;
+        }
         m.floor1Group.visible = fv === 'all' || fv === 'floor1';
         m.floor2Group.visible = fv === 'all' || fv === 'floor2';
         m.floor3Group.visible =
@@ -1057,6 +1079,9 @@ const ManorViewportInner = React.forwardRef<
     });
     scene.add(nextManor.root);
     manorRef.current = nextManor;
+    if (renderTierRef.current === 'desktop' && rendererRef.current) {
+      rendererRef.current.shadowMap.needsUpdate = true;
+    }
     // Apply lighting mood emissive to newly built windows
     const activeTheme = getManorTheme(stateRef.current.themeId);
     const moodCfg =
@@ -1073,6 +1098,9 @@ const ManorViewportInner = React.forwardRef<
   useEffect(() => {
     const m = manorRef.current;
     if (!m) return;
+    if (renderTierRef.current === 'desktop' && rendererRef.current) {
+      rendererRef.current.shadowMap.needsUpdate = true;
+    }
     for (const it of stateRef.current.items) {
       const g = m.itemGroups.get(it.id);
       if (!g) continue;
@@ -1111,6 +1139,9 @@ const ManorViewportInner = React.forwardRef<
       if (cancelled) {
         newRig.dispose();
         return;
+      }
+      if (renderTierRef.current === 'desktop') {
+        disableDesktopFairyShadows(newRig.root);
       }
       if (fairyRigRef.current) {
         scene.remove(fairyRigRef.current.root);
