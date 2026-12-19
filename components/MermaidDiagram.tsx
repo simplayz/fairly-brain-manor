@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { isSafeMermaidFlowchart } from '@/lib/mermaid-safe';
 import { diagramExportSize } from '@/lib/diagram-export';
 import { downloadSvg } from '@/lib/diagram-download';
+import { createUUID } from '@/lib/application/uuid';
 
 /** Render only after a user gesture, inside an SVG image rather than the DOM. */
 export function MermaidDiagram({ source, isDark }: { source: string; isDark: boolean }) {
@@ -25,7 +26,7 @@ export function MermaidDiagram({ source, isDark }: { source: string; isDark: boo
     try {
       const [{ default: mermaid }, { default: DOMPurify }] = await Promise.all([import('mermaid'), import('dompurify')]);
       mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false, maxTextSize: 8000, maxEdges: 100, suppressErrorRendering: true });
-      const result = await mermaid.render(`manor-diagram-${crypto.randomUUID()}`, source);
+      const result = await mermaid.render(`manor-diagram-${createUUID()}`, source);
       const clean = DOMPurify.sanitize(result.svg, {
         USE_PROFILES: { svg: true },
         FORBID_TAGS: ['style', 'script', 'foreignObject', 'image', 'use', 'a', 'animate', 'animateTransform', 'set'],

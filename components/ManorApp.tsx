@@ -87,6 +87,7 @@ import {
 import { CHILD_DELETION_CAVEAT } from '@/lib/application/child-privacy-copy';
 import { createChildDefaultState } from '@/lib/application/child-default-state';
 import { resetBuiltInItemLayout } from '@/lib/application/item-layout';
+import { createUUID } from '@/lib/application/uuid';
 
 type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
 type ParentGateAction = () => void | Promise<void>;
@@ -411,7 +412,22 @@ export function ManorApp() {
     try {
       const res = await fetch('/api/session', { cache: 'no-store' });
       if (generation !== surfaceGenerationRef.current) return false;
-      if (!res.ok) throw new Error('Could not start a scoped Pip session.');
+      if (!res.ok) {
+        if (res.status === 503) {
+          const body = await res.json().catch(() => null) as { error?: unknown } | null;
+          if (body?.error === 'Session authentication is not configured.') {
+            throw new Error(
+              'Pip session authentication is not configured. Set MANOR_API_TOKEN in .env.local and restart the server.',
+            );
+          }
+        }
+        throw new Error('Could not start a scoped Pip session.');
+      }
+      if (!window.isSecureContext) {
+        throw new Error(
+          'Phone chat requires HTTPS. Plain HTTP cannot store the Secure session cookie; open the laptop\'s HTTPS address and retry.',
+        );
+      }
       const data = await res.json() as {
         adultAuthenticated?: boolean;
         childSession?: { expiresAt?: number } | null;
@@ -841,7 +857,7 @@ export function ManorApp() {
     setState((prev) => {
       if (prev.chatHistory.some((m) => m.isIntake)) return prev;
       const intakeMsg: ChatMessage = {
-        id: `msg-intake-${crypto.randomUUID()}`,
+        id: `msg-intake-${createUUID()}`,
         role: 'assistant',
         content:
           prev.fairy.greeting ||
@@ -943,7 +959,7 @@ export function ManorApp() {
       const room = state.rooms.find((r) => r.id === activeRoomId) ?? state.rooms[0];
       if (!room) return;
       const newItem: RoomItem = {
-        id: `item-${crypto.randomUUID()}`,
+        id: `item-${createUUID()}`,
         roomId: room.id,
         type,
         label: entry.name,
@@ -973,7 +989,7 @@ export function ManorApp() {
 
   const handleDuplicateItem = useCallback((itemId: string) => {
     // Generate the ID and select outside the setState updater (React purity).
-    const copyId = `item-${crypto.randomUUID()}`;
+    const copyId = `item-${createUUID()}`;
     setState((prev) => {
       const target = prev.items.find((i) => i.id === itemId);
       if (!target) return prev;
@@ -1031,7 +1047,7 @@ export function ManorApp() {
 
   const handleAddCustomRoom = useCallback(() => {
     const customCount = state.rooms.filter((r) => r.isCustom).length;
-    const id = `annex-${crypto.randomUUID()}`;
+    const id = `annex-${createUUID()}`;
     const side = customCount % 2 === 0 ? -1 : 1;
     const row = Math.floor(customCount / 2);
     const newRoom: ManorRoom = {
@@ -1203,7 +1219,7 @@ export function ManorApp() {
 
       if (!opts?.skipUserBubble) {
         const userMsg: ChatMessage = {
-          id: `msg-${crypto.randomUUID()}`,
+          id: `msg-${createUUID()}`,
           role: 'user',
           content: goal,
           timestamp: new Date().toISOString(),
@@ -1242,7 +1258,7 @@ export function ManorApp() {
               mode: opts?.mode ?? 'intake',
               kidMode,
               ...(opts?.image ? { image: opts.image } : {}),
-              ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: crypto.randomUUID() } : {}),
+              ...(opts?.threadId ? { threadId: opts.threadId } : opts?.allowProfileProposals ? { threadId: createUUID() } : {}),
               ...(opts?.resume ? { resume: opts.resume } : {}),
               ...(opts?.hitlContext ? { hitlContext: opts.hitlContext } : {}),
             } : childResume ?? {
@@ -1320,7 +1336,7 @@ export function ManorApp() {
               let hitl: NonNullable<ChatMessage['hitl']>;
               if (payload.kind === 'review') {
                 hitl = {
-                  id: `hitl-${crypto.randomUUID()}`,
+                  id: `hitl-${createUUID()}`,
                   title: payload.title || 'Review gate',
                   reason: payload.plan
                     ? `Plan awaiting approval: ${String(payload.plan).slice(0, 160)}`
@@ -1340,7 +1356,7 @@ export function ManorApp() {
                   return; // malformed supervisor interrupt — ignore
                 }
                 hitl = {
-                  id: `hitl-${crypto.randomUUID()}`,
+                  id: `hitl-${createUUID()}`,
                   ...supervisorReq,
                   title: supervisorReq.title,
                   reason: supervisorReq.reason || 'A quick decision is needed.',
@@ -1357,7 +1373,7 @@ export function ManorApp() {
               }
               if (!hitl.title) return;
               const assistantMsg: ChatMessage = {
-                id: `msg-${crypto.randomUUID()}`,
+                id: `msg-${createUUID()}`,
                 role: 'assistant',
                 content:
                   payload.kind === 'review'
@@ -1429,7 +1445,7 @@ export function ManorApp() {
               throw new Error('Agent execution returned an invalid response.');
             }
             const assistantMsg: ChatMessage = {
-              id: `msg-${crypto.randomUUID()}`,
+              id: `msg-${createUUID()}`,
               role: 'assistant',
               content: data.finalResponse,
               timestamp: new Date().toISOString(),
@@ -1486,7 +1502,7 @@ export function ManorApp() {
     setIsRunningAgent(true);
     setErrorBanner(null);
     setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
-      id: `msg-${crypto.randomUUID()}`, role: 'user', content: message, timestamp: new Date().toISOString(),
+      id: `msg-${createUUID()}`, role: 'user', content: message, timestamp: new Date().toISOString(),
     }] }));
     try {
       const res = await fetch('/api/planning', {
@@ -1496,7 +1512,7 @@ export function ManorApp() {
       if (!isCurrentRun()) return;
       if (!res.ok || typeof data.response !== 'string') throw new Error(typeof data.error === 'string' ? data.error : 'Planning request failed.');
       setState((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, {
-        id: `msg-${crypto.randomUUID()}`, role: 'assistant', content: data.response, timestamp: new Date().toISOString(),
+        id: `msg-${createUUID()}`, role: 'assistant', content: data.response, timestamp: new Date().toISOString(),
       }] }));
     } catch (err) {
       if (isCurrentRun()) {
@@ -1602,7 +1618,7 @@ export function ManorApp() {
 
   const handleAcceptTask = useCallback((messageId: string, index: number) => {
     if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
-    const id = `task-${crypto.randomUUID()}`;
+    const id = `task-${createUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'task', messageId, index }, id, now));
     celebrate();
@@ -1610,7 +1626,7 @@ export function ManorApp() {
 
   const handleAcceptNote = useCallback((messageId: string) => {
     if (surfaceRef.current !== 'adult' || !parentAccessOpen || !dbHydrated || saveLabel === 'Offline' || saveLabel === 'Conflict') return;
-    const id = `note-${crypto.randomUUID()}`;
+    const id = `note-${createUUID()}`;
     const now = new Date().toISOString();
     setState((prev) => applySuggestedAction(prev, { type: 'note', messageId }, id, now));
     celebrate();
@@ -1643,7 +1659,7 @@ export function ManorApp() {
     setState((prev) => ({
       ...prev,
       chatHistory: [...prev.chatHistory, {
-        id: `msg-${crypto.randomUUID()}`,
+        id: `msg-${createUUID()}`,
         role: 'assistant',
         content: `\`\`\`svg\n${svgSource}\n\`\`\``,
         timestamp: now,
@@ -1883,9 +1899,13 @@ export function ManorApp() {
 
       {/* Error Notice — Retry re-runs hydration while auto-save is disarmed */}
       {errorBanner && (
-        <div className={`fixed top-20 left-5 max-w-sm z-40 px-4 py-2.5 rounded-xl bg-[#f5e1e0] border border-[#d6a5a3] text-[#6e2d2b] text-xs shadow-md flex items-center justify-between gap-3${kidMode ? ' child-mode-surface' : ''}`}>
-          <span>{errorBanner}</span>
-          <span className="flex items-center gap-2 shrink-0">
+        <div
+          role="alert"
+          data-testid="error-banner"
+          className={`fixed top-20 left-5 right-5 z-40 max-w-sm rounded-xl border border-[#d6a5a3] bg-[#f5e1e0] px-4 py-2.5 text-xs text-[#6e2d2b] shadow-md flex flex-col items-stretch gap-2 sm:right-auto sm:flex-row sm:items-center sm:justify-between sm:gap-3${kidMode ? ' child-mode-surface' : ''}`}
+        >
+          <span className="min-w-0 flex-1">{errorBanner}</span>
+          <span className="flex shrink-0 items-center justify-end gap-2">
             {!dbHydrated && (
               <button
                 onClick={() => void (surfaceRef.current === 'adult' ? hydrateManorState() : bootstrapSession())}

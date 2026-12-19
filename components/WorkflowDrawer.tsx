@@ -32,6 +32,7 @@ import {
 } from '@/lib/types';
 import { parseWorkflowImport } from '@/lib/application/dto/schemas';
 import { MarkdownText } from './MarkdownText';
+import { createUUID } from '@/lib/application/uuid';
 import { parseSuggestedTask, parseSuggestedNote, taskSuggestionDone, noteSuggestionDone, parseSuggestedTaskUpdate, parseSuggestedNoteUpdate } from '@/lib/application/actions/suggestions';
 
 interface WorkflowDrawerProps {
@@ -175,7 +176,7 @@ export function WorkflowDrawer({
 
   const handleAddNode = () => {
     const defaultRoom = rooms[0];
-    const id = `node_${Date.now().toString(36)}`;
+    const id = `node_${createUUID()}`;
     const newNode: StateGraphNode = {
       id,
       label: 'Room Sub-Agent',
@@ -215,7 +216,7 @@ export function WorkflowDrawer({
         const edge: StateGraphEdge = {
           // UUIDs stay unique after deletions; length-based counters
           // collided and could overwrite an existing edge (F-11).
-          id: `edge_${crypto.randomUUID()}`,
+          id: `edge_${createUUID()}`,
           source: connectSourceId,
           target: node.id,
           ...(edgeLabelDraft.trim()
@@ -598,6 +599,7 @@ export function WorkflowDrawer({
                             <button
                               type="button"
                               title="Connect edge from this node"
+                              onPointerDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setConnectSourceId(node.id);

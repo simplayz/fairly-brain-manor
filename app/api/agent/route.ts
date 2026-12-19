@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { readBoundedJson, RequestBodyTooLargeError } from '@/lib/adapters/bounded-json';
 import { Command } from '@langchain/langgraph';
@@ -177,7 +178,7 @@ async function handlePost(req: NextRequest) {
 
   const mode = body.mode ?? 'workflow';
   const isResume = Boolean(body.threadId && body.resume);
-  const threadId = body.threadId ?? crypto.randomUUID();
+  const threadId = body.threadId ?? randomUUID();
   const roomMap = new Map(body.rooms.map((r) => [r.id, r]));
   const activeRoom = body.activeRoomId
     ? roomMap.get(body.activeRoomId)
