@@ -41,7 +41,10 @@ import {
   type ChildPipDockLayout,
 } from '@/lib/application/child-pip-dock';
 import type { ChildAvatar } from '@/lib/application/child-preferences';
-import type { TouchNavigationDirection } from '@/lib/application/touch-navigation';
+import {
+  TOUCH_DIRECTION_MOVEMENTS,
+  type TouchNavigationDirection,
+} from '@/lib/application/touch-navigation';
 import { applyRoomItemTransform } from '@/lib/three/item-transform';
 import { buildVoxelPetRig, type VoxelPetRig } from '@/lib/three/pet-avatar';
 
@@ -966,10 +969,9 @@ const ManorViewportInner = React.forwardRef<
       if (keys['ShiftLeft'] || keys['ShiftRight'] || keys['KeyQ'])
         _moveDir.y -= 1;
       const touchDirections = touchDirectionsRefRef.current?.current;
-      if (touchDirections?.up) _moveDir.z -= 1;
-      if (touchDirections?.down) _moveDir.z += 1;
-      if (touchDirections?.left) _moveDir.x -= 1;
-      if (touchDirections?.right) _moveDir.x += 1;
+      for (const { id, axis, delta } of TOUCH_DIRECTION_MOVEMENTS) {
+        if (touchDirections?.[id]) _moveDir[axis] += delta;
+      }
 
       const fairy = fairyRigRef.current;
       const mode = fairyModeRef.current;
