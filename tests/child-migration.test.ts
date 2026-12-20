@@ -53,6 +53,7 @@ describe('child thread migration bootstrap', () => {
     const client = dbModule.getLibsqlClient();
 
     expect(await tableNames(client)).toContain('child_threads');
+    expect(await tableNames(client)).toContain('video_library');
     expect(await indexNames(client)).toEqual(expect.arrayContaining([
       'idx_child_threads_session',
       'idx_child_threads_expiry',
@@ -60,10 +61,11 @@ describe('child thread migration bootstrap', () => {
     const migrations = await client.execute(
       'SELECT name FROM __drizzle_migrations ORDER BY name',
     );
-    expect(migrations.rows).toHaveLength(5);
-    expect(migrations.rows.map((row) => String(row.name))).toContain(
+    expect(migrations.rows).toHaveLength(6);
+    expect(migrations.rows.map((row) => String(row.name))).toEqual(expect.arrayContaining([
       '20261218054617_child_session_threads',
-    );
+      '20261218120000_parent_video_library',
+    ]));
 
     const state = await dbModule.readManorStateFromDb();
     expect(state.rooms.some((room) => room.id === 'observatory' && room.hidden)).toBe(true);
@@ -72,7 +74,7 @@ describe('child thread migration bootstrap', () => {
     // A second bootstrap in the same process is a no-op, not a DDL rerun.
     await dbModule.ensureManorDb();
     const repeated = await client.execute('SELECT name FROM __drizzle_migrations');
-    expect(repeated.rows).toHaveLength(5);
+    expect(repeated.rows).toHaveLength(6);
   });
 
   it('upgrades the previous four-migration legacy schema without losing sentinel data', async () => {
@@ -136,6 +138,7 @@ describe('child thread migration bootstrap', () => {
     await dbModule.ensureManorDb();
     const client = dbModule.getLibsqlClient();
     expect(await tableNames(client)).toContain('child_threads');
+    expect(await tableNames(client)).toContain('video_library');
     expect(await indexNames(client)).toEqual(expect.arrayContaining([
       'idx_child_threads_session',
       'idx_child_threads_expiry',
@@ -143,7 +146,8 @@ describe('child thread migration bootstrap', () => {
     const migrations = await client.execute(
       'SELECT name FROM __drizzle_migrations ORDER BY name',
     );
-    expect(migrations.rows).toHaveLength(5);
+    expect(migrations.rows).toHaveLength(6);
+    expect(migrations.rows.map((row) => String(row.name))).toContain('20261218120000_parent_video_library');
 
     const state = await dbModule.readManorStateFromDb();
     expect(state.manorName).toBe('Legacy sentinel manor');

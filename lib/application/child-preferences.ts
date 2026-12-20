@@ -1,5 +1,5 @@
 export type ChildAvatar = 'bunny' | 'fox' | 'owl' | 'cat';
-export type ChildActivityId = 'homework' | 'fact' | 'story' | 'riddle';
+export type ChildActivityId = 'homework' | 'fact' | 'story' | 'riddle' | 'video';
 
 /** Local-only, non-identifying child preferences; never add these to ManorState. */
 export interface ChildPreferences {
@@ -23,7 +23,7 @@ export const DEFAULT_CHILD_PREFERENCES: ChildPreferences = {
 };
 
 const AVATARS = new Set<ChildAvatar>(['bunny', 'fox', 'owl', 'cat']);
-const ACTIVITIES: ChildActivityId[] = ['homework', 'fact', 'story', 'riddle'];
+const ACTIVITIES: ChildActivityId[] = ['homework', 'fact', 'story', 'riddle', 'video'];
 
 /** Parse only the small allow-listed preference shape from localStorage. */
 export function parseChildPreferences(raw: string | null): ChildPreferences {

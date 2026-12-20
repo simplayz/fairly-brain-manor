@@ -131,6 +131,13 @@ async function bootstrapSchema(client: Client, db: LibSQLDatabase): Promise<void
     );`,
     `CREATE INDEX IF NOT EXISTS idx_child_threads_session ON child_threads (session_id);`,
     `CREATE INDEX IF NOT EXISTS idx_child_threads_expiry ON child_threads (expires_at);`,
+    `CREATE TABLE IF NOT EXISTS video_library (
+      id TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL DEFAULT 0,
+      settings_json TEXT NOT NULL,
+      entries_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );`,
   ];
   for (const migration of additiveMigrations) {
     try {

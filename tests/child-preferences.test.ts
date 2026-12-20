@@ -17,15 +17,16 @@ describe('local child preferences', () => {
       soundEnabled: false,
       bigText: true,
       avatar: 'fox',
-      activityCounts: { homework: 3, riddle: 2, fact: -1, unknown: 90 },
+      activityCounts: { homework: 3, riddle: 2, video: 4, fact: -1, unknown: 90 },
       privacyNoticeAcknowledged: true,
       navigationPadVisible: false,
       email: 'child@example.com',
+      videoRestrictions: 'must not be stored locally',
     }))).toEqual({
       soundEnabled: false,
       bigText: true,
       avatar: 'fox',
-      activityCounts: { homework: 3, riddle: 2 },
+      activityCounts: { homework: 3, riddle: 2, video: 4 },
       privacyNoticeAcknowledged: true,
       navigationPadVisible: false,
     });
