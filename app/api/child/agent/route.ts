@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { Command } from '@langchain/langgraph';
 import { SpanStatusCode } from '@opentelemetry/api';
@@ -252,7 +253,7 @@ async function handlePost(req: NextRequest) {
     mode = 'hitl_reply';
   } else {
     scope = createChildScope(body.roomId ?? CHILD_DEFAULT_ROOM_ID);
-    threadId = crypto.randomUUID();
+    threadId = randomUUID();
     goal = body.goal.trim();
     image = body.image ?? null;
     const now = Date.now();

@@ -74,6 +74,21 @@ async function waitForRenderedFrames(page: Page, frame: number) {
   );
 }
 
+async function waitForMovementSettled(page: Page) {
+  await page.waitForFunction(() =>
+    (window as unknown as { __manorRendererProfile?: MovementProfile })
+      .__manorRendererProfile?.interactionMode === 'roam',
+  );
+  let previous = await readMovement(page);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await waitForRenderedFrames(page, previous.frame);
+    const current = await readMovement(page);
+    if (distance(current, previous) < 0.001) return;
+    previous = current;
+  }
+  throw new Error('Fairy movement did not settle after leaving the launcher dock.');
+}
+
 async function expectHitTarget(page: Page, locator: ReturnType<Page['getByRole']>) {
   const metrics = await locator.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -226,6 +241,53 @@ test.describe('touch navigation', () => {
     await expect(page.getByTestId('touch-navigation-pad')).toHaveCount(0);
     await expect(page.locator('.touch-navigation')).toHaveAttribute('data-override', 'hide');
   });
+
+  test('maps all six touch controls to independent X, Y, and Z world axes', async ({ page }) => {
+    test.setTimeout(120_000);
+    await openChild(page);
+    await hideLauncher(page);
+    await expect(page.getByRole('group', { name: 'Vertical movement' })).toBeVisible();
+
+    const cases = [
+      { name: 'Move left', axis: 'pipWorldX', sign: -1, label: 'X−' },
+      { name: 'Move right', axis: 'pipWorldX', sign: 1, label: 'X+' },
+      { name: 'Move down', axis: 'pipWorldY', sign: -1, label: 'Y−' },
+      { name: 'Move up', axis: 'pipWorldY', sign: 1, label: 'Y+' },
+      { name: 'Move forward', axis: 'pipWorldZ', sign: -1, label: 'Z−' },
+      { name: 'Move backward', axis: 'pipWorldZ', sign: 1, label: 'Z+' },
+    ] as const;
+    const touch = await page.context().newCDPSession(page);
+
+    for (const [index, testCase] of cases.entries()) {
+      await waitForMovementSettled(page);
+      const button = page.getByRole('button', { name: testCase.name, exact: true });
+      await expect(button).toHaveAttribute('data-axis', testCase.label);
+      await expectHitTarget(page, button);
+      const box = await button.boundingBox();
+      if (!box) throw new Error(`${testCase.name} rectangle is unavailable.`);
+      const before = await readMovement(page);
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2, id: index + 10 }],
+      });
+      try {
+        await expect.poll(async () => {
+          const after = await readMovement(page);
+          return (after[testCase.axis] - before[testCase.axis]) * testCase.sign;
+        }, { timeout: 15_000 }).toBeGreaterThan(0.05);
+        const after = await readMovement(page);
+        for (const axis of ['pipWorldX', 'pipWorldY', 'pipWorldZ'] as const) {
+          if (axis !== testCase.axis) {
+            expect(after[axis], `${testCase.name} must not change ${axis}`).toBeCloseTo(before[axis], 3);
+          }
+        }
+      } finally {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      }
+      const released = await readMovement(page);
+      await waitForRenderedFrames(page, released.frame);
+    }
+  });
 });
 
 test('a fine-pointer device can manually show the pad at 320px and keep the choice', async ({ page }) => {
@@ -244,7 +306,7 @@ test('a fine-pointer device can manually show the pad at 320px and keep the choi
   expect(metrics.left).toBeGreaterThanOrEqual(0);
   expect(metrics.right).toBeLessThanOrEqual(metrics.viewport);
   expect(metrics.bottom).toBeLessThanOrEqual(568);
-  for (const name of ['Move forward', 'Move backward', 'Move left', 'Move right']) {
+  for (const name of ['Move forward', 'Move backward', 'Move left', 'Move right', 'Move up', 'Move down']) {
     const target = page.getByRole('button', { name, exact: true });
     const box = await target.boundingBox();
     if (!box) throw new Error(`${name} rectangle is unavailable.`);

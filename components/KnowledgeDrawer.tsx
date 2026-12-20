@@ -19,6 +19,7 @@ import {
   RoomTask,
 } from '@/lib/types';
 import { MarkdownText } from './MarkdownText';
+import { createUUID } from '@/lib/application/uuid';
 
 interface KnowledgeDrawerProps {
   rooms: ManorRoom[];
@@ -86,7 +87,7 @@ export function KnowledgeDrawer({
   const handleAddNote = () => {
     if (!canEdit) return;
     const newNote: KnowledgeNote = {
-      id: `note-${crypto.randomUUID()}`,
+      id: `note-${createUUID()}`,
       title: 'Untitled Note',
       content: '',
       tags: [],
@@ -101,7 +102,7 @@ export function KnowledgeDrawer({
     e.preventDefault();
     if (!canEdit || !resTitle.trim() || !resUrl.trim()) return;
     const item: KnowledgeResource = {
-      id: `res-${crypto.randomUUID()}`,
+      id: `res-${createUUID()}`,
       title: resTitle.trim(),
       kind: resKind,
       urlOrRef: resUrl.trim(),
@@ -117,7 +118,7 @@ export function KnowledgeDrawer({
     e.preventDefault();
     if (!canEdit || !taskTitle.trim()) return;
     const t: RoomTask = {
-      id: `task-${crypto.randomUUID()}`,
+      id: `task-${createUUID()}`,
       title: taskTitle.trim(),
       completed: false,
       priority: taskPriority,

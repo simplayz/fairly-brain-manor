@@ -615,9 +615,37 @@ npm run dev
 ```
 Open [http://localhost:3000](http://localhost:3000). Initial browser hydration requests `GET /api/session` for the scoped child capability. The first adult-authenticated `GET /api/manor` creates `./data/manor.db`, runs the schema DDL/migrations, and seeds the default manor; failed adult hydration never arms child/adult autosave.
 
+#### Test from a phone on the same Wi-Fi
+
+Plain-HTTP LAN pages are not secure browser contexts. The app can generate IDs with `getRandomValues()` there, but browsers will not store the mandatory `Secure` session cookie, so chat authentication requires HTTPS. For local phone testing, start Next.js with its development certificate:
+
+```bash
+npm run dev:https -- --hostname 0.0.0.0
+```
+
+Open `https://<laptop-LAN-ip>:3000` on the phone and trust the development certificate, or use a trusted HTTPS tunnel/reverse proxy. Check that the startup output says `https://`; if Next.js cannot obtain `mkcert`, it can fall back to HTTP, which will not authenticate phone chat.
+
+If automatic certificate setup is unavailable, macOS/Linux users can provide a temporary OpenSSL certificate explicitly (replace the example address with the laptop's LAN IP):
+
+```bash
+LAN_IP=192.168.1.20
+HTTPS_CERT_DIR="$(mktemp -d)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+  -keyout "$HTTPS_CERT_DIR/key.pem" \
+  -out "$HTTPS_CERT_DIR/cert.pem" \
+  -subj "/CN=$LAN_IP" \
+  -addext "subjectAltName=IP:$LAN_IP,DNS:localhost"
+npm run dev:https -- --hostname 0.0.0.0 \
+  --experimental-https-key "$HTTPS_CERT_DIR/key.pem" \
+  --experimental-https-cert "$HTTPS_CERT_DIR/cert.pem"
+```
+
+Install and trust `cert.pem` on the phone (on iOS, also enable full trust for the certificate), then open `https://192.168.1.20:3000`. Keep the private key on the laptop. If `GET /api/session` returns 503, set a long random `MANOR_API_TOKEN` in `.env.local` and restart the server. Live answers also require `OPENCODE_API_KEY`. Plain `http://<laptop-LAN-ip>:3000` intentionally shows HTTPS guidance and keeps agent sending disabled; `http://localhost:3000` on the laptop remains supported.
+
 ### Available Scripts
 ```bash
 npm run dev        # Start Next.js dev server
+npm run dev:https  # Start Next.js dev server with a self-signed certificate
 npm run build      # Production build
 npm run start      # Serve production build
 npm run lint       # Run ESLint across the repo

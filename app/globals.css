@@ -222,6 +222,7 @@ body {
 
 .touch-navigation-direction {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   width: 52px;
@@ -240,10 +241,29 @@ body {
   filter: brightness(0.94);
 }
 
-.touch-navigation-up { grid-column: 2; grid-row: 1; }
+.touch-navigation-forward { grid-column: 2; grid-row: 1; }
 .touch-navigation-left { grid-column: 1; grid-row: 2; }
 .touch-navigation-right { grid-column: 3; grid-row: 2; }
-.touch-navigation-down { grid-column: 2; grid-row: 3; }
+.touch-navigation-backward { grid-column: 2; grid-row: 3; }
+
+.touch-navigation-axis {
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 12px;
+}
+
+.touch-navigation-vertical {
+  position: absolute;
+  top: -60px;
+  left: 0;
+  display: flex;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.touch-navigation-vertical .touch-navigation-direction {
+  pointer-events: auto;
+}
 
 .touch-navigation-center {
   grid-column: 2;

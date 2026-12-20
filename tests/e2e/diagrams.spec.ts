@@ -238,11 +238,14 @@ test('task/note update suggestions review before/after and apply once with recei
   await resetChatHistory(page);
 });
 
-test('Mermaid diagrams render on demand and export a sanitized SVG download', async ({ page }) => {
+test('Mermaid diagrams render without randomUUID and export a sanitized SVG download', async ({ page }) => {
   await resetChatHistory(page);
   const source = 'flowchart TD\n  A[Start here] --> B[Next step]';
   const response = `Diagram:\n\n\`\`\`mermaid\n${source}\n\`\`\`\n`;
   await mockAgent(page, 'Open mermaid svg chat', { finalResponse: response, steps: [], visitedRooms: [], suggestedTasks: [] });
+  await page.addInitScript(() => {
+    Object.defineProperty(window.crypto, 'randomUUID', { configurable: true, value: undefined });
+  });
   await gotoManor(page);
   await openChat(page, 'Open mermaid svg chat');
   await sendChat(page, 'Show a diagram');
