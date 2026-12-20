@@ -22,6 +22,7 @@ import {
   Volume2,
   VolumeX,
   ShieldCheck,
+  Youtube,
 } from 'lucide-react';
 import {
   ITEM_CATALOG,
@@ -62,6 +63,8 @@ import { FairyChatBox } from './FairyChatBox';
 import { FairyDrawer } from './FairyDrawer';
 import { KnowledgeDrawer } from './KnowledgeDrawer';
 import { ProfileDrawer } from './ProfileDrawer';
+import { VideoSettingsDrawer } from './VideoSettingsDrawer';
+import { ChildVideoPlayer } from './ChildVideoPlayer';
 import {
   FairyInteractionMode,
   ManorViewport,
@@ -89,7 +92,7 @@ import { createChildDefaultState } from '@/lib/application/child-default-state';
 import { resetBuiltInItemLayout } from '@/lib/application/item-layout';
 import { createUUID } from '@/lib/application/uuid';
 
-type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | null;
+type OpenDrawer = 'knowledge' | 'customize' | 'fairy' | 'workflow' | 'profile' | 'video' | null;
 type ParentGateAction = () => void | Promise<void>;
 
 /** A fresh, non-persisted child surface; never use saved manor chat/history. */
@@ -139,6 +142,7 @@ export function ManorApp() {
   const [openDrawer, setOpenDrawer] = useState<OpenDrawer>(null);
   const [fairyChatOpen, setFairyChatOpen] = useState(false);
   const [roomPickerOpen, setRoomPickerOpen] = useState(false);
+  const [videoPlayerOpen, setVideoPlayerOpen] = useState(false);
   const [launcherHidden, setLauncherHidden] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(true);
@@ -307,6 +311,7 @@ export function ManorApp() {
     !launcherHidden &&
     !parentAccessOpen &&
     !fairyChatOpen &&
+    !videoPlayerOpen &&
     openDrawer === null &&
     !showTour;
   const childLauncherReopenVisible =
@@ -315,13 +320,14 @@ export function ManorApp() {
     launcherHidden &&
     !parentAccessOpen &&
     !fairyChatOpen &&
+    !videoPlayerOpen &&
     openDrawer === null &&
     !showTour;
   // Offer movement only while roaming; launchers, chat, and drawers stay clear.
   const touchNavigationAvailable = childLauncherReopenVisible;
   const navigationPadVisible =
     childPreferences.navigationPadVisible ?? touchNavigationDetected;
-  const childChatDocked = kidMode && !parentAccessOpen && fairyChatOpen;
+  const childChatDocked = kidMode && !parentAccessOpen && !videoPlayerOpen && fairyChatOpen;
 
   const fairyInteractionMode: FairyInteractionMode = childLauncherVisible
     ? 'launcher'
@@ -746,6 +752,7 @@ export function ManorApp() {
       saveTimerRef.current = null;
     }
     setParentAccessOpen(false);
+    setVideoPlayerOpen(false);
     setState(child);
     setDbHydrated(false);
     setSaveConflict(false);
@@ -790,6 +797,7 @@ export function ManorApp() {
     const open = async () => {
       if (!parentAccessOpen && !(await openAdultWorkspace())) return;
       setFairyChatOpen(false);
+      setVideoPlayerOpen(false);
       setThemeMenuOpen(false);
       setOpenDrawer(drawer);
     };
@@ -800,6 +808,8 @@ export function ManorApp() {
   const openParentPanel = useCallback(() => {
     const open = async () => {
       if (!parentAccessOpen) await openAdultWorkspace();
+      setVideoPlayerOpen(false);
+      setFairyChatOpen(false);
     };
     if (!parentAccessOpen) requestParentGate(open);
     else void open();
@@ -853,6 +863,7 @@ export function ManorApp() {
   const handleClickFairy = useCallback(() => {
     setThemeMenuOpen(false);
     setOpenDrawer(null);
+    setVideoPlayerOpen(false);
     setFairyChatOpen(true);
     setState((prev) => {
       if (prev.chatHistory.some((m) => m.isIntake)) return prev;
@@ -873,8 +884,10 @@ export function ManorApp() {
   }, []);
 
   const handleStartChildActivity = useCallback((prompt: string, activityId: ChildActivityId) => {
-    launcherPromptIdRef.current += 1;
-    setLauncherPrompt({ id: launcherPromptIdRef.current, text: prompt });
+    if (activityId === 'video' && !sessionReady) {
+      setErrorBanner('Video is still getting ready. Please try again in a moment.');
+      return;
+    }
     setChildPreferences((previous) => ({
       ...previous,
       activityCounts: {
@@ -883,8 +896,18 @@ export function ManorApp() {
       },
     }));
     setRoomPickerOpen(false);
+    if (activityId === 'video') {
+      setLauncherPrompt(null);
+      setFairyChatOpen(false);
+      setOpenDrawer(null);
+      setThemeMenuOpen(false);
+      setVideoPlayerOpen(true);
+      return;
+    }
+    launcherPromptIdRef.current += 1;
+    setLauncherPrompt({ id: launcherPromptIdRef.current, text: prompt });
     handleClickFairy();
-  }, [handleClickFairy]);
+  }, [handleClickFairy, sessionReady]);
 
   const handleAskPip = useCallback(() => {
     setLauncherPrompt(null);
@@ -901,6 +924,10 @@ export function ManorApp() {
   }, [handleSelectRoom]);
 
   const handleHomeBack = useCallback(() => {
+    if (videoPlayerOpen) {
+      setVideoPlayerOpen(false);
+      return;
+    }
     if (parentAccessOpen) {
       closeParentAccess();
       return;
@@ -920,7 +947,7 @@ export function ManorApp() {
     }
     setCameraPreset('diorama');
     viewportRef.current?.focusCameraPreset('diorama');
-  }, [parentAccessOpen, closeParentAccess, fairyChatOpen, openDrawer, roomPickerOpen]);
+  }, [videoPlayerOpen, parentAccessOpen, closeParentAccess, fairyChatOpen, openDrawer, roomPickerOpen]);
 
   const handleToggleSound = useCallback(() => {
     setChildPreferences((previous) => ({ ...previous, soundEnabled: !previous.soundEnabled }));
@@ -1808,12 +1835,12 @@ export function ManorApp() {
           <button
             type="button"
             onClick={handleHomeBack}
-            aria-label={fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}
+            aria-label={videoPlayerOpen || fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}
             className="child-secondary pointer-events-auto inline-flex items-center justify-center gap-2 rounded-xl border px-3 font-bold shadow-md"
             style={{ backgroundColor: ui.surface, borderColor: ui.border, color: ui.text }}
           >
             <Home aria-hidden="true" size={22} />
-            <span className="child-header-label">{fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}</span>
+            <span className="child-header-label">{videoPlayerOpen || fairyChatOpen || openDrawer || roomPickerOpen ? 'Back' : 'Home'}</span>
           </button>
           <div className="flex items-center gap-4 pointer-events-auto">
             <button
@@ -1863,6 +1890,13 @@ export function ManorApp() {
             setLauncherHidden(true);
             setRoomPickerOpen(false);
           }}
+        />
+      )}
+
+      {videoPlayerOpen && !parentAccessOpen && (
+        <ChildVideoPlayer
+          onClose={() => setVideoPlayerOpen(false)}
+          onExternalLink={handleOpenExternalLink}
         />
       )}
 
@@ -1946,6 +1980,11 @@ export function ManorApp() {
 
       {(!kidMode || parentAccessOpen) && openDrawer === 'profile' && (
         <ProfileDrawer onClose={closeParentAccess} />
+      )}
+
+      {(!kidMode || parentAccessOpen) && openDrawer === 'video' && (
+        // Match the other adult settings drawers: closing also locks parent tools.
+        <VideoSettingsDrawer onClose={closeParentAccess} />
       )}
 
       {(!kidMode || parentAccessOpen) && openDrawer === 'customize' && (
@@ -2069,7 +2108,7 @@ export function ManorApp() {
           >
             <h2 className="child-heading font-bold">Welcome to Storybook Manor! 👋</h2>
             <ul className="space-y-3 child-copy leading-relaxed">
-              <li>🌟 <strong>Pick Homework, Facts, Stories, or Riddles.</strong></li>
+              <li>🌟 <strong>Pick Homework, Facts, Stories, Riddles, or Video.</strong></li>
               <li>💬 <strong>Tap Ask Pip</strong> to write or talk.</li>
               <li>🏠 <strong>Choose Rooms</strong> to see notes and tasks.</li>
             </ul>
@@ -2321,6 +2360,14 @@ export function ManorApp() {
             >
               <UserRound className="w-3.5 h-3.5" />
               Profile
+            </button>
+            <button
+              onClick={() => openParentTool('video')}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-current/10"
+              aria-pressed={openDrawer === 'video'}
+            >
+              <Youtube className="w-3.5 h-3.5" />
+              Video
             </button>
             <button
               onClick={() => openParentTool('customize')}

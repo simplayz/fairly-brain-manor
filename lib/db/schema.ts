@@ -171,3 +171,12 @@ export const childThreads = sqliteTable('child_threads', {
   index('idx_child_threads_session').on(t.sessionId),
   index('idx_child_threads_expiry').on(t.expiresAt),
 ]);
+
+/** Parent-controlled video skill and approved sources, stored as one bounded document. */
+export const videoLibrary = sqliteTable('video_library', {
+  id: text('id').primaryKey(),
+  revision: integer('revision').notNull().default(0),
+  settingsJson: text('settings_json').notNull(),
+  entriesJson: text('entries_json').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});

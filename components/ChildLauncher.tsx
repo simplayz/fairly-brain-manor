@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { BookOpen, Brain, Home, Lightbulb, RotateCcw, Sparkles, X } from 'lucide-react';
+import { BookOpen, Brain, Home, Lightbulb, RotateCcw, Sparkles, X, Youtube } from 'lucide-react';
 import type { ChildAvatar } from '@/lib/application/child-preferences';
 import type { ManorRoom } from '@/lib/types';
 import type { ManorThemePreset } from '@/lib/themes';
@@ -15,6 +15,7 @@ const CHILD_ACTIVITIES = [
   { id: 'fact', label: 'Fun fact', prompt: 'Tell me a fun fact about space', icon: Lightbulb },
   { id: 'story', label: 'Story', prompt: 'Make up a story with me', icon: Sparkles },
   { id: 'riddle', label: 'Riddle', prompt: 'Tell me a fun riddle', icon: Brain },
+  { id: 'video', label: 'Video', prompt: '', icon: Youtube },
 ] as const;
 
 const CHILD_AVATARS: Record<ChildAvatar, { emoji: string; label: string }> = {

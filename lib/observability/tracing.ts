@@ -42,7 +42,7 @@ export async function withSpan<T>(
 export async function withHttpTrace<T extends Response>(
   request: Request | undefined,
   method: 'GET' | 'PUT' | 'POST' | 'DELETE',
-  route: '/api/manor' | '/api/agent' | '/api/profile' | '/api/planning' | '/api/session' | '/api/parent/session' | '/api/child/session' | '/api/child/agent',
+  route: '/api/manor' | '/api/agent' | '/api/profile' | '/api/planning' | '/api/session' | '/api/parent/session' | '/api/child/session' | '/api/child/agent' | '/api/video/library' | '/api/child/video',
   handler: () => Promise<T>,
 ): Promise<T> {
   const carrier = { traceparent: request?.headers.get('traceparent') ?? '', tracestate: request?.headers.get('tracestate') ?? '' };

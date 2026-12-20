@@ -27,10 +27,11 @@ test('360×800 child launcher has large, spaced choices and no page overflow', a
   await expect(page.getByRole('button', { name: 'Fun fact' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Story' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Riddle' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Video', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Profile', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Reset manor' })).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Manor controls' })).toHaveCount(0);
-  await expect(page.getByTestId('child-primary-choice')).toHaveCount(5);
+  await expect(page.getByTestId('child-primary-choice')).toHaveCount(6);
 
   const metrics = await page.getByTestId('child-launcher').evaluate((root) => {
     const cardRects = Array.from(root.querySelectorAll('.child-choice-grid button')).map((button) => {
@@ -57,7 +58,7 @@ test('360×800 child launcher has large, spaced choices and no page overflow', a
 
   expect(metrics.documentWidth).toBeLessThanOrEqual(metrics.viewportWidth);
   expect(metrics.bodyWidth).toBeLessThanOrEqual(metrics.viewportWidth);
-  expect(metrics.primaryRects).toHaveLength(5);
+  expect(metrics.primaryRects).toHaveLength(6);
   for (const rect of metrics.primaryRects) {
     expect(rect.width).toBeGreaterThanOrEqual(60);
     expect(rect.height).toBeGreaterThanOrEqual(60);

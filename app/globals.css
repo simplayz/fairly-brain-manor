@@ -372,7 +372,51 @@ body {
 
 @media (min-width: 1200px) {
   .child-launcher .child-activity-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+/* Video is a distinct child activity, never a chat prompt or parent drawer. */
+.child-video-player {
+  top: max(76px, calc(env(safe-area-inset-top) + 68px));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: max(12px, env(safe-area-inset-left));
+  width: auto;
+  max-width: 960px;
+  margin-inline: auto;
+}
+
+.video-frame-wrap {
+  aspect-ratio: 16 / 9;
+  flex: none;
+}
+
+.video-settings-drawer {
+  max-height: calc(100dvh - 7rem);
+}
+
+@media (max-width: 479px) {
+  .child-video-back-label {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .video-settings-drawer {
+    top: max(76px, calc(env(safe-area-inset-top) + 68px)) !important;
+    right: max(12px, env(safe-area-inset-right)) !important;
+    bottom: max(12px, env(safe-area-inset-bottom)) !important;
+    left: max(12px, env(safe-area-inset-left)) !important;
+    width: auto !important;
+    max-height: none;
+  }
+}
+
+@media (min-width: 768px) {
+  .child-video-player {
+    top: max(88px, calc(env(safe-area-inset-top) + 76px));
+    bottom: max(16px, env(safe-area-inset-bottom));
   }
 }
 
